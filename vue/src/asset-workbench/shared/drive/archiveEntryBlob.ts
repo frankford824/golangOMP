@@ -1,7 +1,10 @@
+import { archivePreviewHint, hasEmbeddedPreview, usesTIFFEmbeddedPreview } from './archiveThumbnails'
 import { assetWorkbenchApi, type ArchiveVirtualFile } from '@aw/shared/api/assetWorkbenchApi'
 
-export async function createArchiveEntryObjectUrl(fileId: number, file: ArchiveVirtualFile, signal?: AbortSignal, rendition?: 'thumbnail'): Promise<string> {
-  const blob = await assetWorkbenchApi.getArchiveEntryBlob(fileId, file.path, 'inline', signal, rendition)
+export async function createArchiveEntryObjectUrl(fileId: number, file: ArchiveVirtualFile, signal?: AbortSignal, rendition?: 'thumbnail' | 'large-jpeg-thumbnail' | 'embedded-preview'): Promise<string> {
+  if (usesTIFFEmbeddedPreview(file) && !hasEmbeddedPreview(file)) throw new Error(archivePreviewHint(file))
+  const representation = rendition ?? (usesTIFFEmbeddedPreview(file) ? 'embedded-preview' : undefined)
+  const blob = await assetWorkbenchApi.getArchiveEntryBlob(fileId, file.path, 'inline', signal, representation)
   return URL.createObjectURL(blob)
 }
 

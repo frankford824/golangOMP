@@ -172,6 +172,9 @@ func buildArchiveDirectoryIndex(ctx context.Context, file *domain.AssetWorkbench
 		row := ArchiveVirtualFile{Name: name, Path: entry.name, FileSize: entry.size, MimeType: mimeType, FileType: inferFileType(name, mimeType), DownloadURL: archiveEntryURL(file.ID, entry.name, false)}
 		if archiveEntryPreviewable(name, mimeType) {
 			row.PreviewURL = archiveEntryURL(file.ID, entry.name, true)
+			if mimeType == "image/tiff" && entry.size > archiveThumbMaxBytes {
+				row.PreviewURL += "&rendition=embedded-preview"
+			}
 		}
 		dirs[folder].Files = append(dirs[folder].Files, row)
 	}
@@ -367,7 +370,7 @@ func openArchiveReader(ctx context.Context, file *domain.AssetWorkbenchSubmissio
 		if err == nil {
 			r.source = z
 			r.next = indexedMembers(z.File, func(f *zip.File) virtualMember {
-				return virtualMember{f.Name, int64(f.UncompressedSize64), f.Mode(), f.Open}
+				return virtualMember{archiveZIPMemberName(f), int64(f.UncompressedSize64), f.Mode(), f.Open}
 			})
 		}
 	case "7z":
