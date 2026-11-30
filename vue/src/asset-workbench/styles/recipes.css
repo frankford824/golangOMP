@@ -5070,6 +5070,7 @@ body.aw-submission-dialog-locked {
 }
 
 .aw-bulk-folder-choices__list {
+  user-select: none;
   display: grid;
   gap: var(--aw-space-2);
   max-block-size: 45vh;
