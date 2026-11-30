@@ -242,6 +242,10 @@ func driveListFileOrderBy(filter repo.AssetWorkbenchDriveFilter, orderNo string)
 }
 
 func buildDriveListBase(filter repo.AssetWorkbenchDriveFilter) (string, []interface{}) {
+	return driveFileBase(filter, "FROM asset_workbench_submission_files f")
+}
+
+func driveFileBase(filter repo.AssetWorkbenchDriveFilter, from string) (string, []interface{}) {
 	ownerSQL, ownerArgs := driveOwnerClause(filter)
 	dirSQL, dirArgs := driveDirectoryClause(filter)
 	orderNo := strings.TrimSpace(filter.OrderNo)
@@ -259,7 +263,7 @@ func buildDriveListBase(filter repo.AssetWorkbenchDriveFilter) (string, []interf
 		args = append(args, like, like, like, like, like, like, like, like, like, like, like)
 	}
 
-	base := `FROM asset_workbench_submission_files f
+	base := from + `
 	JOIN asset_workbench_submission_items i ON i.id = f.submission_item_id AND i.voided_at IS NULL
 	JOIN asset_workbench_submissions s ON s.id = f.submission_id
 	LEFT JOIN users u ON u.id = f.owner_user_id
@@ -318,6 +322,9 @@ func (r *assetWorkbenchRepo) DriveSearchFiles(ctx context.Context, filter repo.A
 		if err := r.db.db.QueryRowContext(ctx, `SELECT COUNT(*) `+base, args...).Scan(&total); err != nil {
 			return nil, 0, fmt.Errorf("count drive search files fallback: %w", err)
 		}
+	}
+	if total == 0 {
+		return []*domain.AssetWorkbenchDriveFile{}, 0, nil
 	}
 	page, pageSize := normalizePage(filter.Page, filter.PageSize)
 	listArgs := append([]interface{}{}, args...)
@@ -415,79 +422,44 @@ func (r *assetWorkbenchRepo) DriveUploadDays(ctx context.Context, filter repo.As
 	return days, err
 }
 
+// Collect IDs from the matching index/table first, then apply visibility and
+// business filters once. MySQL can probe file foreign keys from each parent hit.
 func buildDriveSearchBase(filter repo.AssetWorkbenchDriveFilter, preferFullText bool) (string, []interface{}) {
-	ownerSQL, ownerArgs := driveOwnerClause(filter)
-	dirSQL, dirArgs := driveDirectoryClause(filter)
-	args := append([]interface{}{}, ownerArgs...)
-	args = append(args, dirArgs...)
-	extraSQL, extraArgs := driveSearchExtraClauses(filter)
-	args = append(args, extraArgs...)
 	keyword := strings.TrimSpace(filter.Keyword)
-	keywordSQL := ""
-	if keyword != "" {
-		if fullText := externalAssetBooleanQuery(keyword); preferFullText && fullText != "" {
-			idQuery, idArgs := buildDriveSearchFullTextIDQuery(filter, fullText)
-			base := `FROM asset_workbench_submission_files f
-	JOIN asset_workbench_submission_items i ON i.id = f.submission_item_id AND i.voided_at IS NULL
-	JOIN asset_workbench_submissions s ON s.id = f.submission_id
-	LEFT JOIN users u ON u.id = f.owner_user_id
-	LEFT JOIN asset_workbench_profiles p ON p.user_id = f.owner_user_id` + driveSupplementJoin + `
-	WHERE f.id IN (` + idQuery + `)`
-			return base, idArgs
-		} else {
-			like := "%" + keyword + "%"
-			keywordSQL = `
-	  AND (f.original_filename LIKE ? OR f.display_name LIKE ? OR f.relative_path LIKE ? OR i.order_no LIKE ? OR s.submission_no LIKE ? OR COALESCE(p.real_name, '') LIKE ? OR COALESCE(u.display_name, '') LIKE ? OR COALESCE(u.username, '') LIKE ?)`
-			args = append(args, like, like, like, like, like, like, like, like)
+	if keyword == "" {
+		return buildDriveListBase(filter)
+	}
+	var candidates string
+	var args []interface{}
+	if fullText := externalAssetBooleanQuery(keyword); preferFullText && fullText != "" {
+		candidates = `SELECT f.id FROM asset_workbench_submission_files f WHERE ` + assetWorkbenchFileFullTextMatch + `
+            UNION DISTINCT SELECT f.id FROM asset_workbench_submission_items i
+            STRAIGHT_JOIN asset_workbench_submission_files f ON f.submission_item_id = i.id WHERE ` + assetWorkbenchItemFullTextMatch + `
+            UNION DISTINCT SELECT f.id FROM asset_workbench_submissions s
+            STRAIGHT_JOIN asset_workbench_submission_files f ON f.submission_id = s.id WHERE ` + assetWorkbenchSubmissionFullTextMatch
+		args = []interface{}{fullText, fullText, fullText}
+	} else {
+		like := "%" + keyword + "%"
+		candidates = `SELECT f.id FROM asset_workbench_submission_files f
+            WHERE f.original_filename LIKE ? OR f.display_name LIKE ? OR f.relative_path LIKE ?
+            UNION DISTINCT SELECT f.id FROM asset_workbench_submission_items i
+            STRAIGHT_JOIN asset_workbench_submission_files f ON f.submission_item_id = i.id WHERE i.order_no LIKE ?
+            UNION DISTINCT SELECT f.id FROM asset_workbench_submissions s
+            STRAIGHT_JOIN asset_workbench_submission_files f ON f.submission_id = s.id WHERE s.submission_no LIKE ?
+            UNION DISTINCT SELECT f.id FROM asset_workbench_profiles p
+            STRAIGHT_JOIN asset_workbench_submission_files f ON f.owner_user_id = p.user_id WHERE p.real_name LIKE ?
+            UNION DISTINCT SELECT f.id FROM users u
+            STRAIGHT_JOIN asset_workbench_submission_files f ON f.owner_user_id = u.id WHERE u.display_name LIKE ? OR u.username LIKE ?`
+		// COALESCE(missing owner, '') also matched wildcard-only LIKE queries.
+		if strings.Trim(keyword, "%") == "" {
+			filter.Keyword = ""
+			return buildDriveListBase(filter)
 		}
+		args = []interface{}{like, like, like, like, like, like, like, like}
 	}
-	base := `FROM asset_workbench_submission_files f
-	JOIN asset_workbench_submission_items i ON i.id = f.submission_item_id AND i.voided_at IS NULL
-	JOIN asset_workbench_submissions s ON s.id = f.submission_id
-	LEFT JOIN users u ON u.id = f.owner_user_id
-	LEFT JOIN asset_workbench_profiles p ON p.user_id = f.owner_user_id` + driveSupplementJoin + `
-	WHERE f.deleted_at IS NULL` + ownerSQL + dirSQL + extraSQL + keywordSQL
-	return base, args
-}
-
-func buildDriveSearchFullTextIDQuery(filter repo.AssetWorkbenchDriveFilter, fullText string) (string, []interface{}) {
-	ownerSQL, ownerArgs := driveOwnerClause(filter)
-	dirSQL, dirArgs := driveDirectoryClause(filter)
-	extraSQL, extraArgs := driveSearchExtraClauses(filter)
-	queries := []string{
-		`SELECT f.id
-		FROM asset_workbench_submission_files f
-		JOIN asset_workbench_submission_items i ON i.id = f.submission_item_id AND i.voided_at IS NULL
-		JOIN asset_workbench_submissions s ON s.id = f.submission_id
-		LEFT JOIN users u ON u.id = f.owner_user_id
-		LEFT JOIN asset_workbench_profiles p ON p.user_id = f.owner_user_id` + driveSupplementJoin + `
-		WHERE f.deleted_at IS NULL` + ownerSQL + dirSQL + extraSQL + ` AND ` + assetWorkbenchFileFullTextMatch,
-		`SELECT f.id
-		FROM asset_workbench_submission_items i
-		JOIN asset_workbench_submission_files f ON f.submission_item_id = i.id
-		JOIN asset_workbench_submissions s ON s.id = f.submission_id
-		LEFT JOIN users u ON u.id = f.owner_user_id
-		LEFT JOIN asset_workbench_profiles p ON p.user_id = f.owner_user_id` + driveSupplementJoin + `
-		WHERE i.voided_at IS NULL AND f.deleted_at IS NULL` + ownerSQL + dirSQL + extraSQL + ` AND ` + assetWorkbenchItemFullTextMatch,
-		`SELECT f.id
-		FROM asset_workbench_submissions s
-		JOIN asset_workbench_submission_files f ON f.submission_id = s.id
-		JOIN asset_workbench_submission_items i ON i.id = f.submission_item_id AND i.voided_at IS NULL
-		LEFT JOIN users u ON u.id = f.owner_user_id
-		LEFT JOIN asset_workbench_profiles p ON p.user_id = f.owner_user_id` + driveSupplementJoin + `
-		WHERE f.deleted_at IS NULL` + ownerSQL + dirSQL + extraSQL + ` AND ` + assetWorkbenchSubmissionFullTextMatch,
-	}
-	filterArgs := append([]interface{}{}, ownerArgs...)
-	filterArgs = append(filterArgs, dirArgs...)
-	filterArgs = append(filterArgs, extraArgs...)
-	args := make([]interface{}, 0, len(filterArgs)*len(queries)+len(queries))
-	for range queries {
-		args = append(args, filterArgs...)
-		args = append(args, fullText)
-	}
-	return strings.Join(queries, `
-		UNION DISTINCT
-		`), args
+	filter.Keyword = ""
+	base, filterArgs := driveFileBase(filter, "FROM ("+candidates+") hits JOIN asset_workbench_submission_files f ON f.id = hits.id")
+	return base, append(args, filterArgs...)
 }
 
 func driveSearchExtraClauses(filter repo.AssetWorkbenchDriveFilter) (string, []interface{}) {

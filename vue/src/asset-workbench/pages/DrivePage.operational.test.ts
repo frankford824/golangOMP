@@ -73,6 +73,39 @@ describe('DrivePage operational browsing', () => {
     } as never)
   })
 
+  it('shows early search results, retains them on partial failure and ignores superseded responses', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    useAssetWorkbenchSessionStore().setBootstrap({ actor: { id: 1 }, is_admin: true, capabilities: ['asset.workbench.manage'] } as never)
+    const pending = new Map<string, { resolve: (value: unknown) => void; reject: (error: Error) => void }>()
+    overviewSearch.mockImplementation(({ q, scope }) => new Promise((resolve, reject) => pending.set(q + scope, { resolve, reject })))
+    const wrapper = shallowMount(DrivePage, { global: { plugins: [pinia], stubs: { RouterLink: { template: '<a><slot /></a>' } } } })
+    const form = wrapper.get('form.aw-drive__search--global')
+    const search = async (q: string) => {
+      await form.get('input').setValue(q)
+      await form.trigger('submit')
+      await flushPromises()
+    }
+    const results = (title: string) => ({ items: [{ id: 1, source: 'submission_file', title, created_at: '2026-11-30T00:00:00Z' }] })
+    await search('first')
+    pending.get('firstfiles')!.resolve(results('first hit'))
+    await flushPromises()
+    expect(wrapper.text()).toContain('first hit')
+    expect(wrapper.text()).toContain('继续搜索中')
+    await search('second')
+    pending.get('secondfiles')!.resolve(results('second hit'))
+    pending.get('secondorders')!.resolve({ items: [] })
+    pending.get('secondoperational')!.reject(new Error('timeout'))
+    pending.get('firstoperational')!.resolve(results('stale hit'))
+    pending.get('firstorders')!.resolve({ items: [] })
+    await flushPromises()
+    expect(wrapper.text()).toContain('second hit')
+    expect(wrapper.text()).toContain('timeout')
+    expect(wrapper.text()).not.toContain('stale hit')
+    expect(wrapper.text()).not.toContain('first hit')
+    wrapper.unmount()
+  })
+
   it('switches from canonical resource groups to path browsing with normal/customization filters', async () => {
     const pinia = createPinia()
     setActivePinia(pinia)
@@ -300,7 +333,7 @@ describe('DrivePage operational browsing', () => {
     await wrapper.get('form.aw-drive__search--global').trigger('submit')
     await flushPromises()
 
-    expect(overviewSearch).toHaveBeenCalledWith(expect.objectContaining({ q: 'DZK000394', scope: 'all' }), expect.any(AbortSignal))
+    expect(overviewSearch).toHaveBeenCalledWith(expect.objectContaining({ q: 'DZK000394', scope: 'operational' }), expect.any(AbortSignal))
     expect(wrapper.text()).toContain('DZK000394 已上架素材')
     expect(wrapper.text()).not.toContain('未发布主工程素材')
     expect(wrapper.text()).toContain('共 1 条')

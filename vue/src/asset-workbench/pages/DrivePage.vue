@@ -45,7 +45,7 @@ import { useAssetWorkbenchSessionStore } from '@aw/app/session.store'
 import ArchiveVirtualThumb from '@aw/shared/drive/ArchiveVirtualThumb.vue'
 import { batchMutationFailureMessage, hasSupplementRecordFailure } from '@aw/shared/drive/batchMutationFeedback'
 import { archiveEntryError, archivePreviewHint, usesTIFFEmbeddedPreview } from '@aw/shared/drive/archiveThumbnails'
-import { createArchiveEntryObjectUrl, downloadArchiveEntryBlob } from '@aw/shared/drive/archiveEntryBlob'
+import { loadArchivePreview, downloadArchiveEntryBlob } from '@aw/shared/drive/archiveEntryBlob'
 import DriveThumb from '@aw/shared/drive/DriveThumb.vue'
 import DriveDeleteConfirmDialog from '@aw/shared/drive/DriveDeleteConfirmDialog.vue'
 import { collectFolderFiles, resolveWholeWorks, type PendingWorkDeletion, type WorkSelectionFile } from '@aw/shared/drive/workSelection'
@@ -1867,23 +1867,29 @@ async function runUnifiedSearch() {
   searchError.value = ''
   searchResults.value = []
   searchTotal.value = 0
-  try {
-    const result = await assetWorkbenchApi.overviewSearch({ q, scope: searchScope.value, page: 1, page_size: 60 }, searchAbortController.signal)
-    if (requestID !== searchRequestSeq) return
-    // Main-project system resources stay in ResourceLibraryPanel. Client users
-    // keep enabled client_material hits because those rows are the published
-    // catalog they are allowed to search and download.
-    const items = (Array.isArray(result.items) ? result.items : []).filter(includeUnifiedSearchHit)
-    searchResults.value = items
-    searchTotal.value = items.length
-  } catch (err) {
-    if (requestID !== searchRequestSeq || isAbortError(err)) return
-    searchResults.value = []
-    searchTotal.value = 0
-    searchError.value = err instanceof Error ? err.message : '统一检索失败'
-  } finally {
-    if (requestID === searchRequestSeq) searchLoading.value = false
-  }
+  const signal = searchAbortController.signal
+  const scopes: SearchScope[] = searchScope.value === 'all' ? ['files', 'orders', 'operational'] : [searchScope.value]
+  const found = new Map<string, OverviewSearchRow>()
+  const failures: string[] = []
+  await Promise.all(scopes.map(async scope => {
+    try {
+      const result = await assetWorkbenchApi.overviewSearch({ q, scope, page: 1, page_size: 60 }, signal)
+      if (requestID !== searchRequestSeq) return
+      for (const row of result.items ?? []) {
+        if (includeUnifiedSearchHit(row)) found.set(`${row.source}-${row.id}`, row)
+      }
+      searchResults.value = [...found.values()].sort((a, b) =>
+        Date.parse(b.created_at) - Date.parse(a.created_at) || a.source.localeCompare(b.source) || b.id - a.id,
+      ).slice(0, 60)
+      searchTotal.value = searchResults.value.length
+    } catch (err) {
+      if (requestID !== searchRequestSeq || signal.aborted) return
+      const label = { files: '文件', orders: '订单', operational: '素材', all: '全部' }[scope]
+      failures.push(`${label}：${err instanceof Error ? err.message : '检索失败'}`)
+      searchError.value = failures.join('；')
+    }
+  }))
+  if (requestID === searchRequestSeq) searchLoading.value = false
 }
 
 async function ensureSearchResultMaterialPreview(asset: SystemAssetRow) {
@@ -1946,6 +1952,7 @@ function scheduleUnifiedSearch() {
     resetSearchState(true)
     return
   }
+  resetSearchState(true)
   searchDebounceTimer = window.setTimeout(() => {
     searchDebounceTimer = null
     void runUnifiedSearch()
@@ -2443,16 +2450,14 @@ async function openArchiveVirtualFile(file: ArchiveVirtualFile) {
   try {
     await nextTick()
     if (request.signal.aborted) return
-    const objectUrl = await createArchiveEntryObjectUrl(source.id, file, request.signal)
-    if (request.signal.aborted) {
-      URL.revokeObjectURL(objectUrl)
-      return
-    }
-    archivePreviewObjectUrl = objectUrl
-    previewUrl.value = objectUrl
-    previewEmptyLabel.value = ''
+    await loadArchivePreview(source.id, file, request.signal, (url, isCover) => {
+      if (archivePreviewObjectUrl) URL.revokeObjectURL(archivePreviewObjectUrl)
+      archivePreviewObjectUrl = url
+      previewUrl.value = url
+      previewEmptyLabel.value = isCover ? '正在加载高清图…' : ''
+    })
   } catch (err) {
-    if (!request.signal.aborted) previewEmptyLabel.value = archiveEntryError(err)
+    if (!request.signal.aborted) previewEmptyLabel.value = archivePreviewObjectUrl ? '高清图加载失败，当前显示封面预览' : archiveEntryError(err)
   } finally {
     if (archiveEntryRequest.value === request) archiveEntryRequest.value = null
   }
@@ -3467,11 +3472,11 @@ onBeforeUnmount(() => {
     <section v-if="searchActive" class="aw-drive-search-results">
       <div class="aw-drive-search-results__head">
         <span>统一检索「{{ searchQuery }}」</span>
-        <span class="aw-drive-search-results__count">{{ searchLoading ? '搜索中…' : `共 ${searchTotal} 条` }}</span>
+        <span class="aw-drive-search-results__count">{{ searchLoading ? (searchTotal ? `已找到 ${searchTotal} 条，继续搜索中…` : '搜索中…') : `共 ${searchTotal} 条` }}</span>
       </div>
       <p v-if="searchError" class="aw-drive-empty">{{ searchError }}</p>
       <p v-else-if="!searchLoading && searchResults.length === 0" class="aw-drive-empty">没有匹配内容</p>
-      <ul v-else class="aw-drive-hit-list">
+      <ul v-if="searchResults.length" class="aw-drive-hit-list">
         <li v-for="hit in searchResults" :key="`${hit.source}-${hit.id}`" class="aw-drive-hit">
           <button
             class="aw-drive-hit__thumb"
@@ -4439,6 +4444,7 @@ onBeforeUnmount(() => {
       :mime-type="previewMimeType"
       :filename="previewFilename"
       :meta-rows="canViewAmounts ? previewRows : previewRows.filter(([label]) => label !== '计件金额')"
+      :status-label="archivePreviewObjectUrl && previewUrl ? previewEmptyLabel : undefined"
       :empty-label="previewEmptyLabel"
       download-label="下载"
       windowed

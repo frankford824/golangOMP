@@ -7,6 +7,7 @@ import (
 	"image/png"
 	"io"
 	"math/rand"
+	"os/exec"
 	"testing"
 )
 
@@ -27,7 +28,7 @@ func TestArchiveTileRepresentation(t *testing.T) {
 			}
 			stream := ArchiveEntryStream{Body: io.NopCloser(bytes.NewReader(raw.Bytes())), FileSize: int64(raw.Len()), MimeType: mime}
 			defer stream.Close()
-			if err := stream.PrepareThumbnail(); err != nil {
+			if err := stream.PrepareThumbnail(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 			tile, err := io.ReadAll(stream.Body)
@@ -51,13 +52,46 @@ func TestArchiveTileOriginalFallback(t *testing.T) {
 	} {
 		raw := bytes.Repeat([]byte("x"), tc.size)
 		s := ArchiveEntryStream{Body: io.NopCloser(bytes.NewReader(raw)), FileSize: int64(len(raw)), MimeType: tc.mime}
-		if err := s.PrepareThumbnail(); err != nil {
+		if err := s.PrepareThumbnail(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 		got, err := io.ReadAll(s.Body)
 		s.Close()
 		if err != nil || !bytes.Equal(raw, got) || s.FileSize != int64(len(got)) {
 			t.Fatalf("fallback corrupted %s (%d bytes)", tc.mime, tc.size)
+		}
+	}
+}
+
+func TestLongJPEGScaledCoverAndDisplay(t *testing.T) {
+	if _, err := exec.LookPath("convert"); err != nil {
+		t.Skip("ImageMagick converter not installed")
+	}
+	var original bytes.Buffer
+	if err := jpeg.Encode(&original, image.NewGray(image.Rect(0, 0, 256, 19016)), nil); err != nil {
+		t.Fatal(err)
+	}
+	payload := append(original.Bytes(), make([]byte, archiveThumbMaxBytes)...)
+	cache := &archiveTempCacheEntry{}
+	for _, edge := range []int{320, 320, 2560} {
+		s := &ArchiveEntryStream{Body: io.NopCloser(bytes.NewReader(payload)), FileSize: int64(len(payload)), MimeType: "image/jpeg", cache: cache, memberPath: "poster.jpg"}
+		var ok bool
+		var err error
+		if edge == archiveThumbEdge {
+			ok, err = s.PrepareLargeJPEGThumbnail(t.Context())
+		} else {
+			ok, err = s.PrepareDisplayJPEG(t.Context())
+		}
+		if err != nil || !ok {
+			t.Fatalf("edge %d ready=%v err=%v", edge, ok, err)
+		}
+		cfg, err := jpeg.DecodeConfig(s.Body)
+		s.Close()
+		if err != nil || cfg.Height != edge {
+			t.Fatalf("edge %d got %+v err=%v", edge, cfg, err)
+		}
+		if len(cache.jpegTiles) != 1 {
+			t.Fatal("expected reusable cover")
 		}
 	}
 }

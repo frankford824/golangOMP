@@ -311,7 +311,7 @@ func TestUpdateSubmissionFileDisplayName(t *testing.T) {
 func TestBuildDriveSearchBaseUsesFullTextWhenPreferred(t *testing.T) {
 	base, args := buildDriveSearchBase(repo.AssetWorkbenchDriveFilter{Keyword: "海报"}, true)
 
-	if !strings.Contains(base, "WHERE f.id IN (") || !strings.Contains(base, "UNION DISTINCT") {
+	if !strings.Contains(base, "hits JOIN asset_workbench_submission_files f ON f.id = hits.id") || !strings.Contains(base, "UNION DISTINCT") {
 		t.Fatalf("drive search base should anchor fulltext branches through an id union: %s", base)
 	}
 	if !strings.Contains(base, "MATCH(f.original_filename, f.display_name, f.relative_path, f.file_type, f.mime_type, f.upload_directory_name) AGAINST (? IN BOOLEAN MODE)") {
@@ -343,7 +343,7 @@ func TestBuildDriveSearchBaseKeepsUploadOverviewFiltersOnFullTextPath(t *testing
 	}, true)
 
 	checks := []string{
-		"WHERE f.id IN (",
+		"hits JOIN asset_workbench_submission_files f ON f.id = hits.id",
 		"f.owner_user_id = ?",
 		"f.upload_directory_id IN (?, ?)",
 		"COALESCE(p.real_name, '') LIKE ?",
@@ -359,9 +359,7 @@ func TestBuildDriveSearchBaseKeepsUploadOverviewFiltersOnFullTextPath(t *testing
 		}
 	}
 	wantArgs := []interface{}{
-		ownerID, firstDir, secondDir, "%张三%", "%张三%", "%张三%", createdFrom, createdTo, "+海报*",
-		ownerID, firstDir, secondDir, "%张三%", "%张三%", "%张三%", createdFrom, createdTo, "+海报*",
-		ownerID, firstDir, secondDir, "%张三%", "%张三%", "%张三%", createdFrom, createdTo, "+海报*",
+		"+海报*", "+海报*", "+海报*", ownerID, firstDir, secondDir, "%张三%", "%张三%", "%张三%", createdFrom, createdTo,
 	}
 	if len(args) != len(wantArgs) {
 		t.Fatalf("args len = %d (%#v), want %d", len(args), args, len(wantArgs))
@@ -379,8 +377,10 @@ func TestBuildDriveSearchBaseFallbackUsesContainsLike(t *testing.T) {
 	if strings.Contains(base, "MATCH(") {
 		t.Fatalf("fallback drive search should not use fulltext: %s", base)
 	}
-	if !strings.Contains(base, "f.original_filename LIKE ? OR f.display_name LIKE ? OR f.relative_path LIKE ? OR i.order_no LIKE ? OR s.submission_no LIKE ? OR COALESCE(p.real_name, '') LIKE ? OR COALESCE(u.display_name, '') LIKE ? OR COALESCE(u.username, '') LIKE ?") {
-		t.Fatalf("fallback drive search should use contains LIKE including uploader identity: %s", base)
+	for _, column := range []string{"f.original_filename", "f.display_name", "f.relative_path", "i.order_no", "s.submission_no", "p.real_name", "u.display_name", "u.username"} {
+		if !strings.Contains(base, column+" LIKE ?") {
+			t.Fatalf("missing contains filter on %s", column)
+		}
 	}
 	if len(args) != 8 {
 		t.Fatalf("args = %#v, want eight LIKE args", args)

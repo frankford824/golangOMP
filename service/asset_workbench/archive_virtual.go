@@ -58,6 +58,8 @@ type ArchiveVirtualFile struct {
 }
 
 type ArchiveEntryStream struct {
+	cache       *archiveTempCacheEntry
+	memberPath  string
 	Body        io.ReadCloser
 	Filename    string
 	MimeType    string
@@ -71,6 +73,7 @@ type archiveTempCacheEntry struct {
 	indexMu     sync.Mutex
 	indexReady  chan struct{}
 	directories map[string]*ArchiveBrowseResult
+	jpegTiles   map[string][]byte
 	tmpPath     string
 	ready       chan struct{}
 	loading     bool
@@ -174,6 +177,8 @@ func buildArchiveDirectoryIndex(ctx context.Context, file *domain.AssetWorkbench
 			row.PreviewURL = archiveEntryURL(file.ID, entry.name, true)
 			if mimeType == "image/tiff" && entry.size > archiveThumbMaxBytes {
 				row.PreviewURL += "&rendition=embedded-preview"
+			} else if mimeType == "image/jpeg" && entry.size <= archiveLargeJPEGMaxBytes {
+				row.PreviewURL += "&rendition=display-jpeg"
 			}
 		}
 		dirs[folder].Files = append(dirs[folder].Files, row)
@@ -229,7 +234,7 @@ func (s *Service) OpenArchiveEntry(ctx context.Context, actor domain.RequestActo
 			reader.Close()
 			return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "压缩包内文件无法打开，请检查是否加密或损坏", err.Error())
 		}
-		return &ArchiveEntryStream{Body: body, Filename: path.Base(target), MimeType: archiveEntryMimeType(target), FileSize: entry.size, ArchiveBody: reader}, nil
+		return &ArchiveEntryStream{cache: reader.lease.entry, memberPath: target, Body: body, Filename: path.Base(target), MimeType: archiveEntryMimeType(target), FileSize: entry.size, ArchiveBody: reader}, nil
 	}
 }
 
