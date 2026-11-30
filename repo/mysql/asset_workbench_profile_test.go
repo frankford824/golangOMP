@@ -75,14 +75,14 @@ func TestProfileInsertAndUpdateStayBoundToUserID(t *testing.T) {
 			}
 			now := time.Now()
 			mock.ExpectQuery(regexp.QuoteMeta(assetWorkbenchProfileSelect() + ` WHERE user_id = ?`)).WithArgs(int64(77)).WillReturnRows(sqlmock.NewRows([]string{
-				"id", "user_id", "worker_type", "job_grade", "real_name", "phone", "province", "city", "id_card", "gender", "alipay_account", "onboarded_at", "grade_hidden", "status", "pii_completed", "created_by", "updated_by", "created_at", "updated_at", "settlement_visible", "personnel_no",
-			}).AddRow(12, 77, "parttime", "J1", "测试", nil, "", "", nil, "", "", nil, false, "active", false, 1, 1, now, now, true, nil))
+				"id", "user_id", "worker_type", "job_grade", "real_name", "phone", "province", "city", "id_card", "gender", "alipay_account", "onboarded_at", "grade_hidden", "status", "pii_completed", "created_by", "updated_by", "created_at", "updated_at", "settlement_visible", "personnel_no", "access_disabled",
+			}).AddRow(12, 77, "parttime", "J1", "测试", nil, "", "", nil, "", "", nil, false, "active", false, 1, 1, now, now, true, nil, true))
 			mock.ExpectCommit()
 			mysqlDB := New(db)
 			actorID := int64(1)
 			err = mysqlDB.RunInTx(context.Background(), func(tx repo.Tx) error {
 				profile, err := NewAssetWorkbenchRepo(mysqlDB).UpsertProfile(context.Background(), tx, &domain.AssetWorkbenchProfile{UserID: 77, WorkerType: "parttime", JobGrade: "J1", RealName: "测试", Status: "active", CreatedBy: &actorID, UpdatedBy: &actorID})
-				if err == nil && (profile.UserID != 77 || profile.ID != 12) {
+				if err == nil && (profile.UserID != 77 || profile.ID != 12 || !profile.AccessDisabled) {
 					t.Fatal("saved profile returned wrong user")
 				}
 				return err

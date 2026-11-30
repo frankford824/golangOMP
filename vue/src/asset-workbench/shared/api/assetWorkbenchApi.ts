@@ -24,6 +24,7 @@ function mediaPreviewInfo(assetId: number, info: MediaDeliveryInfo): SystemAsset
 }
 
 export interface PersonnelSuggestion {
+  access_disabled?: boolean
   user_id: number
   name: string
   username: string
@@ -36,6 +37,7 @@ export interface PersonnelSuggestion {
 export type PersonnelSuggestionScope = 'upload_owner' | 'payee' | 'member' | 'main_account' | 'audit_actor'
 
 export interface AssetWorkbenchProfile {
+  access_disabled?: boolean
   personnel_no?: string
   id: number
   user_id: number

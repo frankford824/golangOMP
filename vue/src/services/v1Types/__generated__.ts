@@ -13440,6 +13440,8 @@ export interface paths {
                                     worker_type?: string;
                                     job_grade?: string;
                                     status?: string;
+                                    /** @description In the payee scope identifies an explicitly disabled user account or workbench membership. */
+                                    readonly access_disabled?: boolean;
                                 }[];
                                 total: number;
                             };
@@ -22221,6 +22223,11 @@ export interface components {
             /** Format: date-time */
             onboarded_at?: string | null;
             grade_hidden: boolean;
+            /**
+             * @description True when the user account or asset workbench membership is explicitly disabled.
+             * @default false
+             */
+            readonly access_disabled: boolean;
             /**
              * @description Controls ordinary client income visibility across income pages
              * @default true

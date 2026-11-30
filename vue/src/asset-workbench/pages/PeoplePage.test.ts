@@ -82,6 +82,47 @@ describe('PeoplePage', () => {
     mocks.upsertMyProfile.mockResolvedValue(completeProfile)
   })
 
+  it('excludes disabled access from grading counts and search, and reclassifies on restore', async () => {
+    vi.useFakeTimers()
+    const disabled = { ...maskedProfile, user_id: 363, real_name: '停用测试', status: 'pending', job_grade: '', access_disabled: true }
+    const pending = { ...disabled, user_id: 364, real_name: '待定级测试', access_disabled: false }
+    // A disabled, previously graded account also has its own display state.
+    const disabledReady = { ...maskedProfile, user_id: 365, access_disabled: true }
+    const rows = [disabled, pending, maskedProfile, disabledReady]
+    mocks.listProfiles.mockImplementation(async () => ({ items: rows, total: rows.length }))
+    mocks.getProfile.mockImplementation(async (id: number) => rows.find(row => row.user_id === id))
+    mocks.suggestPersonnel.mockImplementation(async () => ({ items: [{ ...disabled, name: disabled.real_name }], total: 1 }))
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/settings/people', component: PeoplePage }] })
+    await router.push('/settings/people')
+    const wrapper = mount(PeoplePage, { global: { plugins: [router] } })
+    try {
+      await flushPromises()
+      expect(wrapper.get('.aw-grade-console__body').text()).toContain('待定级 1')
+      expect(wrapper.get('.aw-grade-console__body').text()).toContain('可计价 1')
+      const disabledButton = wrapper.findAll('.aw-grade-queue__item').find(button => button.text().includes('停用测试'))!
+      expect(disabledButton.text()).toContain('已停用')
+      await disabledButton.trigger('click')
+      await flushPromises()
+      expect(wrapper.get('.aw-grade-editor').text()).toContain('已停用')
+      expect(wrapper.get('.aw-grade-editor').text()).not.toContain('该人员尚未定级')
+      await wrapper.get('[aria-label="定级状态"]').setValue('pending')
+      expect(wrapper.findAll('.aw-grade-queue__item')).toHaveLength(1)
+      expect(wrapper.get('.aw-grade-queue__item').text()).toContain('待定级测试')
+      await wrapper.get('[aria-label="搜索人员名单"]').setValue('停用测试')
+      await vi.advanceTimersByTimeAsync(240)
+      await flushPromises()
+      expect(wrapper.findAll('.aw-grade-queue__item')).toHaveLength(0)
+      disabled.access_disabled = false
+      await wrapper.get('.aw-page-bar__actions .aw-secondary-button').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('.aw-grade-console__body').text()).toContain('待定级 2')
+      expect(wrapper.get('.aw-grade-queue__item').text()).toContain('停用测试')
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+
   it('searches beyond the loaded roster and fetches full details only after a result is chosen', async () => {
     vi.useFakeTimers()
     const suggested = { user_id: 331, name: '测试张明', username: 'qa-331', personnel_no: 'Q-331', worker_type: 'fulltime', job_grade: 'P1', status: 'active' }
