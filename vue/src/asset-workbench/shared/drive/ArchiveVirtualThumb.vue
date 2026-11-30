@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vu
 import { FileArchive, ImageOff } from 'lucide-vue-next'
 
 import type { ArchiveVirtualFile } from '@aw/shared/api/assetWorkbenchApi'
-import { loadArchiveThumbnail, maxAutoThumbnailBytes } from './archiveThumbnails'
+import { archiveTileRendition, loadArchiveThumbnail } from './archiveThumbnails'
 import { createArchiveEntryObjectUrl } from '@aw/shared/drive/archiveEntryBlob'
 
 const props = defineProps<{
@@ -21,12 +21,7 @@ let visible = false
 let controller: AbortController | null = null
 
 
-const canLoadImage = computed(() => {
-  if (!props.file.preview_url || props.file.file_size > maxAutoThumbnailBytes || props.file.file_size <= 0) return false
-  const mime = (props.file.mime_type || '').toLowerCase()
-  if (mime.startsWith('image/')) return true
-  return /\.(jpe?g|png|gif|webp|bmp|svg)$/i.test(props.file.name || props.file.path || '')
-})
+const rendition = computed(() => archiveTileRendition(props.file))
 
 function revokePreviewUrl() {
   if (!previewUrl.value) return
@@ -34,13 +29,18 @@ function revokePreviewUrl() {
   previewUrl.value = ''
 }
 
+function onImageError() {
+  failed.value = true
+  revokePreviewUrl()
+}
+
 async function loadPreview() {
-  if (props.paused || !visible || controller || previewUrl.value || failed.value || !canLoadImage.value) return
+  if (props.paused || !visible || controller || previewUrl.value || failed.value || !rendition.value) return
   loading.value = true
   const request = new AbortController()
   controller = request
   try {
-    const url = await loadArchiveThumbnail(() => createArchiveEntryObjectUrl(props.fileId, props.file, request.signal, 'thumbnail'), request.signal)
+    const url = await loadArchiveThumbnail(() => createArchiveEntryObjectUrl(props.fileId, props.file, request.signal, rendition.value), request.signal)
     if (request.signal.aborted) URL.revokeObjectURL(url)
     else previewUrl.value = url
   } catch {
@@ -65,7 +65,7 @@ watch(() => props.paused, (paused) => {
 })
 
 onMounted(() => {
-  if (!rootRef.value || !canLoadImage.value) return
+  if (!rootRef.value || !rendition.value) return
   observer = new IntersectionObserver(
     (entries) => {
       for (const entry of entries) {
@@ -92,8 +92,10 @@ onBeforeUnmount(() => {
 
 <template>
   <span ref="rootRef" class="aw-archive-virtual-thumb">
-    <img v-if="previewUrl" :src="previewUrl" :alt="file.name" decoding="async" />
+    <img v-if="previewUrl" :src="previewUrl" :alt="file.name" decoding="async" @error="onImageError" />
     <span v-else-if="loading" class="aw-drive-thumb__ph" aria-hidden="true" />
+    <small v-else-if="(failed || !rendition) && file.mime_type === 'image/tiff'">下载查看 TIFF</small>
+    <small v-else-if="file.preview_url && file.mime_type?.startsWith('image/') && (failed || !rendition)">点击查看原图</small>
     <ImageOff v-else-if="failed" :size="24" aria-hidden="true" />
     <FileArchive v-else :size="26" aria-hidden="true" />
   </span>

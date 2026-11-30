@@ -6,6 +6,7 @@ import { assetWorkbenchApi, type SubmissionFileRow, type ArchiveVirtualFile, typ
 import { formatFileSize } from '@aw/shared/format/number'
 import WorkbenchPreviewDialog from '@aw/shared/preview/WorkbenchPreviewDialog.vue'
 import ArchiveVirtualThumb from './ArchiveVirtualThumb.vue'
+import { archiveEntryError, archivePreviewHint, usesTIFFEmbeddedPreview } from '@aw/shared/drive/archiveThumbnails'
 import { createArchiveEntryObjectUrl, downloadArchiveEntryBlob } from './archiveEntryBlob'
 import { canOpenArchive } from './archiveFormat'
 
@@ -76,7 +77,7 @@ async function openArchiveVirtualFile(member: ArchiveVirtualFile, event: MouseEv
   selectedTile = event.currentTarget as HTMLElement
   closeEntry()
   entry.value = member
-  previewHint.value = '该格式暂不能在线预览，可下载后查看'
+  previewHint.value = archivePreviewHint(member)
   if (!member.preview_url) return
   const controller = new AbortController()
   preview = controller
@@ -88,7 +89,7 @@ async function openArchiveVirtualFile(member: ArchiveVirtualFile, event: MouseEv
     if (controller.signal.aborted) URL.revokeObjectURL(url)
     else previewUrl.value = url
   } catch (err) {
-    if (!controller.signal.aborted) previewHint.value = err instanceof Error ? err.message : '预览加载失败'
+    if (!controller.signal.aborted) previewHint.value = archiveEntryError(err)
   }
 }
 
@@ -175,7 +176,7 @@ onBeforeUnmount(() => { listing?.abort(); closeEntry() })
       </div>
     </article>
   </section>
-  <WorkbenchPreviewDialog v-if="entry" :key="entry.path" :open="true" eyebrow="压缩包内容" download-label="下载文件" :title="entry.name"
+  <WorkbenchPreviewDialog v-if="entry" :key="entry.path" :open="true" :eyebrow="usesTIFFEmbeddedPreview(entry) ? 'TIFF 内嵌预览' : '压缩包内容'" download-label="下载文件" :title="entry.name"
     :preview-url="previewUrl" :empty-label="previewHint" :mime-type="entry.mime_type"
     :meta-rows="[['内部路径', entry.path], ['文件大小', formatFileSize(entry.file_size)]]"
     @close="dismissEntry" @download="downloadArchiveEntryBlob(file.id, entry)" />

@@ -17949,8 +17949,8 @@ export interface paths {
                 query: {
                     path: string;
                     disposition?: "inline" | "attachment";
-                    /** @description With inline disposition, thumbnail requests a reduced JPEG or PNG for directory tiles. Returns original bytes for other formats or when resizing is unsuitable. Downloads always return the original. */
-                    rendition?: "thumbnail";
+                    /** @description With inline disposition, thumbnail requests a reduced JPEG or PNG for directory tiles. Returns original bytes for other formats or when resizing is unsuitable. large-jpeg-thumbnail requests only a reduced JPEG for entries over 2 MiB and up to 48 MiB. embedded-preview requests an embedded JPEG from the first 2 MiB of a TIFF. If the requested representation is unavailable, returns 204. Downloads always return the original. */
+                    rendition?: "thumbnail" | "large-jpeg-thumbnail" | "embedded-preview";
                 };
                 header?: never;
                 path: {
@@ -17968,6 +17968,13 @@ export interface paths {
                     content: {
                         "application/octet-stream": string;
                     };
+                };
+                /** @description Requested preview representation is unavailable */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
                 };
                 /** @description Invalid request */
                 400: {

@@ -44,6 +44,7 @@ import {
 import { useAssetWorkbenchSessionStore } from '@aw/app/session.store'
 import ArchiveVirtualThumb from '@aw/shared/drive/ArchiveVirtualThumb.vue'
 import { batchMutationFailureMessage, hasSupplementRecordFailure } from '@aw/shared/drive/batchMutationFeedback'
+import { archiveEntryError, archivePreviewHint, usesTIFFEmbeddedPreview } from '@aw/shared/drive/archiveThumbnails'
 import { createArchiveEntryObjectUrl, downloadArchiveEntryBlob } from '@aw/shared/drive/archiveEntryBlob'
 import DriveThumb from '@aw/shared/drive/DriveThumb.vue'
 import DriveDeleteConfirmDialog from '@aw/shared/drive/DriveDeleteConfirmDialog.vue'
@@ -2419,7 +2420,7 @@ async function openArchiveVirtualFile(file: ArchiveVirtualFile) {
   const canPreview = canPreviewArchiveVirtualFile(file)
   openPreviewDialog({
     title: file.name,
-    eyebrow: '压缩包内容',
+    eyebrow: usesTIFFEmbeddedPreview(file) ? 'TIFF 内嵌预览' : '压缩包内容',
     url: '',
     mimeType: file.mime_type,
     filename: file.name,
@@ -2428,7 +2429,7 @@ async function openArchiveVirtualFile(file: ArchiveVirtualFile) {
       ['格式', file.file_type || file.mime_type || '文件'],
       ['大小', formatSize(file.file_size)],
     ],
-    emptyLabel: canPreview ? '正在加载预览…' : '该格式暂不能在线预览，可下载后查看',
+    emptyLabel: canPreview ? '正在加载预览…' : archivePreviewHint(file),
     download: () => downloadArchiveVirtualFile(file),
   })
   if (!canPreview) return
@@ -2451,7 +2452,7 @@ async function openArchiveVirtualFile(file: ArchiveVirtualFile) {
     previewUrl.value = objectUrl
     previewEmptyLabel.value = ''
   } catch (err) {
-    if (!request.signal.aborted) previewEmptyLabel.value = err instanceof Error ? err.message : '预览加载失败'
+    if (!request.signal.aborted) previewEmptyLabel.value = archiveEntryError(err)
   } finally {
     if (archiveEntryRequest.value === request) archiveEntryRequest.value = null
   }

@@ -1968,12 +1968,15 @@ export const assetWorkbenchApi = {
     return unwrap(res.data)
   },
 
-  async getArchiveEntryBlob(fileId: number, path: string, disposition: 'inline' | 'attachment' = 'inline', signal?: AbortSignal, rendition?: 'thumbnail'): Promise<Blob> {
+  async getArchiveEntryBlob(fileId: number, path: string, disposition: 'inline' | 'attachment' = 'inline', signal?: AbortSignal, rendition?: 'thumbnail' | 'large-jpeg-thumbnail' | 'embedded-preview'): Promise<Blob> {
     const res = await http.get<Blob>(`/v1/asset-workbench/files/${fileId}/archive/entry`, {
       params: { path, disposition, rendition },
       responseType: 'blob',
       signal,
     })
+    if (res.status === 204) {
+      throw new Error(rendition === 'embedded-preview' ? '此 TIFF 没有可读取的内嵌预览，请下载原件后查看' : '此图片无法生成缩略图，可点击查看原图')
+    }
     return res.data
   },
 
