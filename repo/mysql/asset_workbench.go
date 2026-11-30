@@ -73,12 +73,23 @@ func (r *assetWorkbenchRepo) ListProfiles(ctx context.Context, filter repo.Asset
 	return items, total, rows.Err()
 }
 
+// A legacy profile may have no explicit membership. Only an explicit account
+// or workbench disable removes it from grading work.
+func workbenchAccessDisabledSQL(userIDColumn string) string {
+	return `(EXISTS (SELECT 1 FROM users account WHERE account.id = ` + userIDColumn + ` AND account.status = 'disabled')
+ OR EXISTS (SELECT 1 FROM app_memberships membership WHERE membership.user_id = ` + userIDColumn + `
+ AND membership.app_code = 'asset_workbench' AND membership.status = 'disabled'))`
+}
+
 func (r *assetWorkbenchRepo) ListPersonnelSuggestionCandidates(ctx context.Context, scope, status string) ([]domain.AssetWorkbenchPersonnelSuggestion, error) {
 	where := "WHERE p.id IS NOT NULL"
 	from := "FROM users u LEFT JOIN asset_workbench_profiles p ON p.user_id = u.id"
 	statusSQL := "COALESCE(p.status,'')"
+	disabledSQL := "FALSE"
 	var args []interface{}
 	switch scope {
+	case "payee":
+		disabledSQL = workbenchAccessDisabledSQL("u.id")
 	case "upload_owner":
 		where = `WHERE EXISTS (
 			SELECT 1 FROM asset_workbench_submission_files f
@@ -104,7 +115,7 @@ func (r *assetWorkbenchRepo) ListPersonnelSuggestionCandidates(ctx context.Conte
 	rows, err := r.db.db.QueryContext(ctx, `
 		SELECT u.id, COALESCE(NULLIF(p.real_name,''), NULLIF(u.display_name,''), u.username),
 			u.username, COALESCE(p.personnel_no,''), COALESCE(p.worker_type,''),
-			COALESCE(p.job_grade,''), `+statusSQL+`, COALESCE(u.display_name,'')
+			COALESCE(p.job_grade,''), `+statusSQL+`, COALESCE(u.display_name,''), `+disabledSQL+`
 		`+from+" "+where+` ORDER BY p.updated_at DESC, u.id DESC`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list asset workbench personnel suggestions: %w", err)
@@ -114,7 +125,7 @@ func (r *assetWorkbenchRepo) ListPersonnelSuggestionCandidates(ctx context.Conte
 	for rows.Next() {
 		var item domain.AssetWorkbenchPersonnelSuggestion
 		if err := rows.Scan(&item.UserID, &item.Name, &item.Username, &item.PersonnelNo, &item.WorkerType,
-			&item.JobGrade, &item.Status, &item.AlternateName); err != nil {
+			&item.JobGrade, &item.Status, &item.AlternateName, &item.AccessDisabled); err != nil {
 			return nil, fmt.Errorf("scan asset workbench personnel suggestion: %w", err)
 		}
 		items = append(items, item)
@@ -4640,7 +4651,8 @@ func uniqueExprForAlias(alias, expr string) string {
 
 func assetWorkbenchProfileSelect() string {
 	return `SELECT id, user_id, worker_type, job_grade, real_name, phone, province, city, id_card, gender,
-		alipay_account, onboarded_at, grade_hidden, status, pii_completed, created_by, updated_by, created_at, updated_at, settlement_visible, personnel_no
+		alipay_account, onboarded_at, grade_hidden, status, pii_completed, created_by, updated_by, created_at, updated_at, settlement_visible, personnel_no,
+        ` + workbenchAccessDisabledSQL("asset_workbench_profiles.user_id") + ` AS access_disabled
 		FROM asset_workbench_profiles`
 }
 
@@ -4962,7 +4974,7 @@ func scanAssetWorkbenchProfile(scanner interface{ Scan(...interface{}) error }) 
 	if err := scanner.Scan(
 		&item.ID, &item.UserID, &item.WorkerType, &item.JobGrade, &item.RealName, &phone,
 		&item.Province, &item.City, &idCard, &item.Gender, &item.AlipayAccount, &onboardedAt,
-		&item.GradeHidden, &item.Status, &item.PIICompleted, &createdBy, &updatedBy, &item.CreatedAt, &item.UpdatedAt, &settlementVisible, &personnelNo,
+		&item.GradeHidden, &item.Status, &item.PIICompleted, &createdBy, &updatedBy, &item.CreatedAt, &item.UpdatedAt, &settlementVisible, &personnelNo, &item.AccessDisabled,
 	); err != nil {
 		return nil, err
 	}

@@ -114,6 +114,7 @@ components:
           description: Full value for self/detail responses; masked in the profile list response.
         onboarded_at: { type: string, format: date-time, nullable: true }
         grade_hidden: { type: boolean }
+        access_disabled: { type: boolean, readOnly: true, default: false, description: True when the user account or asset workbench membership is explicitly disabled. }
         settlement_visible: { type: boolean, default: true, description: Controls ordinary client income visibility across income pages, drive, ledger, previews, exports and protected JSON responses. Authorized administrator business views remain available. Changed only through the dedicated administrator endpoint; never affects earned amounts. }
         status: { type: string, enum: [pending, active, suspended] }
         pii_completed: { type: boolean }
@@ -15961,6 +15962,7 @@ paths:
                             worker_type: { type: string }
                             job_grade: { type: string }
                             status: { type: string }
+                            access_disabled: { type: boolean, readOnly: true, description: In the payee scope identifies an explicitly disabled user account or workbench membership. }
                       total: { type: integer, minimum: 0 }
         '400': { description: Invalid scope or query }
         '401': { description: Unauthenticated }

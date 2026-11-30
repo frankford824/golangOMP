@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { assetWorkbenchApi, type AssetWorkbenchProfile, type PersonnelSuggestion } from '@aw/shared/api/assetWorkbenchApi'
@@ -46,12 +46,17 @@ const peopleRequest = usePageRequest(
       return { bootstrap, profiles: [] as AssetWorkbenchProfile[] }
     }
     const focusedUserID = Number(route.query.user_id || 0)
-    const result = await assetWorkbenchApi.listProfiles({
-      page: 1,
-      page_size: focusedUserID > 0 ? 1 : 100,
-      ...(focusedUserID > 0 ? { user_id: focusedUserID } : {}),
-    })
-    return { bootstrap, profiles: result.items }
+    const roster = new Map<number, AssetWorkbenchProfile>()
+    const pageSize = focusedUserID > 0 ? 1 : 100
+    for (let page = 1; ; page++) {
+      const result = await assetWorkbenchApi.listProfiles({
+        page, page_size: pageSize,
+        ...(focusedUserID > 0 ? { user_id: focusedUserID } : {}),
+      })
+      for (const row of result.items) roster.set(row.user_id, row)
+      if (result.items.length < pageSize || page * pageSize >= result.total || focusedUserID > 0) break
+    }
+    return { bootstrap, profiles: [...roster.values()] }
   },
   null,
   '人员资料加载失败',
@@ -97,27 +102,32 @@ const matchingProfiles = computed(() => {
     worker_type: profile.worker_type,
     job_grade: profile.job_grade,
     status: profile.status,
+    access_disabled: profile.access_disabled,
   }))
-  return rows.filter(person => personnelFilter.value === 'all' || profileNeedsGrade(person) === (personnelFilter.value === 'pending'))
+  return rows.filter(matchesGradeFilter)
 })
-const pendingProfiles = computed(() => profiles.value.filter((profile) => profileNeedsGrade(profile)))
-const readyProfiles = computed(() => profiles.value.filter((profile) => !profileNeedsGrade(profile)))
-const selectedProfileNeedsGrade = computed(() => selectedProfile.value ? profileNeedsGrade(selectedProfile.value) : false)
+const pendingProfiles = computed(() => profiles.value.filter(profile => gradingState(profile) === 'pending'))
+const readyProfiles = computed(() => profiles.value.filter(profile => gradingState(profile) === 'ready'))
+const selectedProfileNeedsGrade = computed(() => selectedProfile.value && gradingState(selectedProfile.value) === 'pending')
 const cannotSaveHRProfile = computed(() => !selectedProfile.value || hrSaving.value || profileDetailLoading.value || !!profileDetailError.value || (hrForm.status === 'active' && !hrForm.job_grade))
 let profileDetailRequestID = 0
-type GradeState = Pick<PersonnelSuggestion, 'status' | 'worker_type' | 'job_grade'>
+type GradeState = Pick<PersonnelSuggestion, 'status' | 'worker_type' | 'job_grade' | 'access_disabled'>
 
-function profileNeedsGrade(profile: GradeState) {
-  return profile.status !== 'active' || !profile.worker_type || !profile.job_grade
+function gradingState(profile: GradeState) {
+  if (profile.access_disabled) return 'disabled'
+  return profile.status === 'active' && profile.worker_type && profile.job_grade ? 'ready' : 'pending'
 }
 
-function profilePricingLabel(profile: GradeState) {
-  return profileNeedsGrade(profile) ? '待定级' : '可计价'
+function matchesGradeFilter(profile: GradeState) {
+  return personnelFilter.value === 'all' || gradingState(profile) === personnelFilter.value
 }
 
-function profilePricingTone(profile: GradeState) {
-  return profileNeedsGrade(profile) ? 'warn' : 'success'
-}
+const gradingLabels = { pending: '待定级', ready: '可计价', disabled: '已停用' }
+const gradingTones = { pending: 'warn', ready: 'success', disabled: 'danger' } as const
+
+watch(personnelFilter, () => {
+  if (selectedProfile.value && !matchesGradeFilter(selectedProfile.value)) clearSelectedProfile()
+})
 
 async function loadPeople() {
   const data = await peopleRequest.run()
@@ -138,11 +148,12 @@ async function loadPeople() {
   }
   profiles.value = data.profiles
   const selectedUserID = selectedProfile.value?.user_id
-  const target = profiles.value.find(profile => profile.user_id === selectedUserID) ?? selectedProfile.value ??
-    (focusedUserID.value > 0
-      ? profiles.value.find(profile => profile.user_id === focusedUserID.value)
-      : pendingProfiles.value[0] ?? profiles.value[0])
+  const eligible = profiles.value.filter(matchesGradeFilter)
+  const target = eligible.find(profile => profile.user_id === selectedUserID)
+    ?? eligible.find(profile => gradingState(profile) === 'pending')
+    ?? eligible.find(profile => focusedUserID.value > 0 || gradingState(profile) === 'ready')
   if (target) await selectProfileRecord(target.user_id)
+  else clearSelectedProfile()
   if (searchingPersonnel.value) void personnelSuggestions.search()
 }
 
@@ -217,6 +228,10 @@ async function selectProfileRecord(userID: number) {
   try {
     const detail = await assetWorkbenchApi.getProfile(userID)
     if (requestID !== profileDetailRequestID) return
+    if (!matchesGradeFilter(detail)) {
+      clearSelectedProfile()
+      return
+    }
     selectedProfile.value = detail
     fillHRForm(detail, true)
   } catch (err) {
@@ -375,7 +390,7 @@ onMounted(() => {
             >
               <span class="aw-grade-queue__item-head">
                 <strong>{{ person.name }}</strong>
-                <span :class="chipClass(profilePricingTone(person))">{{ profilePricingLabel(person) }}</span>
+                <span :class="chipClass(gradingTones[gradingState(person)])">{{ gradingLabels[gradingState(person)] }}</span>
               </span>
               <span>{{ workerTypeMeta(person.worker_type).label }} · {{ person.job_grade || '未定级' }} · 编号 {{ person.personnel_no || person.user_id }}</span>
               <span v-if="person.username || person.phone">{{ person.username || maskPhone(person.phone) }}</span>
@@ -396,8 +411,8 @@ onMounted(() => {
               <h3>{{ selectedProfile.real_name || `用户 ${selectedProfile.user_id}` }}</h3>
               <p class="aw-copy">人员编号 {{ selectedProfile.personnel_no || selectedProfile.user_id }} · {{ maskPhone(selectedProfile.phone) }}</p>
             </div>
-            <span :class="chipClass(profilePricingTone(selectedProfile))">
-              {{ profilePricingLabel(selectedProfile) }}
+            <span :class="chipClass(gradingTones[gradingState(selectedProfile)])">
+              {{ gradingLabels[gradingState(selectedProfile)] }}
             </span>
           </div>
           <div v-if="selectedProfileNeedsGrade" class="aw-inline-alert">
