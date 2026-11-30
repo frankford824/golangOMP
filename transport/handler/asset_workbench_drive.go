@@ -317,14 +317,16 @@ func (h *AssetWorkbenchHandler) ServeArchiveEntry(c *gin.Context) {
 		disposition = "inline"
 		switch c.Query("rendition") {
 		case "thumbnail":
-			if err := stream.PrepareThumbnail(); err != nil {
+			if err := stream.PrepareThumbnail(c.Request.Context()); err != nil {
 				respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "无法读取压缩包内图片", err.Error()))
 				return
 			}
-		case "large-jpeg-thumbnail", "embedded-preview":
+		case "large-jpeg-thumbnail", "embedded-preview", "display-jpeg":
 			var ready bool
 			var err error
-			if c.Query("rendition") == "embedded-preview" {
+			if c.Query("rendition") == "display-jpeg" {
+				ready, err = stream.PrepareDisplayJPEG(c.Request.Context())
+			} else if c.Query("rendition") == "embedded-preview" {
 				ready, err = stream.PrepareEmbeddedTIFFPreview()
 			} else {
 				ready, err = stream.PrepareLargeJPEGThumbnail(c.Request.Context())

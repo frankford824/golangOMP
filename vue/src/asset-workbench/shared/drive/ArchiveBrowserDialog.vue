@@ -7,7 +7,7 @@ import { formatFileSize } from '@aw/shared/format/number'
 import WorkbenchPreviewDialog from '@aw/shared/preview/WorkbenchPreviewDialog.vue'
 import ArchiveVirtualThumb from './ArchiveVirtualThumb.vue'
 import { archiveEntryError, archivePreviewHint, usesTIFFEmbeddedPreview } from '@aw/shared/drive/archiveThumbnails'
-import { createArchiveEntryObjectUrl, downloadArchiveEntryBlob } from './archiveEntryBlob'
+import { loadArchivePreview, downloadArchiveEntryBlob } from './archiveEntryBlob'
 import { canOpenArchive } from './archiveFormat'
 
 const props = defineProps<{ file: Pick<SubmissionFileRow, 'id' | 'display_name' | 'original_filename' | 'file_type'>; downloadOriginal?: () => void }>()
@@ -85,11 +85,13 @@ async function openArchiveVirtualFile(member: ArchiveVirtualFile, event: MouseEv
   try {
     await nextTick()
     if (controller.signal.aborted) return
-    const url = await createArchiveEntryObjectUrl(props.file.id, member, controller.signal)
-    if (controller.signal.aborted) URL.revokeObjectURL(url)
-    else previewUrl.value = url
+    await loadArchivePreview(props.file.id, member, controller.signal, (url, isCover) => {
+      if (previewUrl.value) URL.revokeObjectURL(previewUrl.value)
+      previewUrl.value = url
+      previewHint.value = isCover ? '正在加载高清图…' : ''
+    })
   } catch (err) {
-    if (!controller.signal.aborted) previewHint.value = archiveEntryError(err)
+    if (!controller.signal.aborted) previewHint.value = previewUrl.value ? '高清图加载失败，当前显示封面预览' : archiveEntryError(err)
   }
 }
 
@@ -177,7 +179,7 @@ onBeforeUnmount(() => { listing?.abort(); closeEntry() })
     </article>
   </section>
   <WorkbenchPreviewDialog v-if="entry" :key="entry.path" :open="true" :eyebrow="usesTIFFEmbeddedPreview(entry) ? 'TIFF 内嵌预览' : '压缩包内容'" download-label="下载文件" :title="entry.name"
-    :preview-url="previewUrl" :empty-label="previewHint" :mime-type="entry.mime_type"
+    :preview-url="previewUrl" :status-label="previewUrl ? previewHint : undefined" :empty-label="previewHint" :mime-type="entry.mime_type"
     :meta-rows="[['内部路径', entry.path], ['文件大小', formatFileSize(entry.file_size)]]"
     @close="dismissEntry" @download="downloadArchiveEntryBlob(file.id, entry)" />
 </template>

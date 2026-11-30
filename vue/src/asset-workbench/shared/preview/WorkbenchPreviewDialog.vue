@@ -15,6 +15,7 @@ const props = defineProps<{
   filename?: string
   alt?: string
   eyebrow?: string
+  statusLabel?: string
   emptyLabel?: string
   metaRows?: Array<[string, string]>
   downloadLabel?: string
@@ -322,6 +323,7 @@ onBeforeUnmount(() => {
               关闭
             </button>
           </div>
+          <p v-if="statusLabel" role="status">{{ statusLabel }}</p>
           <dl v-if="metaRows?.length" class="aw-material-detail__list">
             <div v-for="[label, value] in metaRows" :key="label">
               <dt>{{ label }}</dt>
