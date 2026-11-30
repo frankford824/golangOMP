@@ -297,6 +297,7 @@ describe('UploadPage simple piecework copy', () => {
     await flushPromises()
     const input = wrapper.get('input[aria-label="选择多个作品所在的上一级文件夹"]')
     const pick = async (paths: string[]) => {
+      await wrapper.get('.aw-dropzone__actions').findAll('button').find(b => b.text() === '批量选择文件夹')!.trigger('click')
       const files = paths.map(path => withDriveUploadRelativePath(new File(['img'], path.slice(path.lastIndexOf('/') + 1)), path))
       Object.defineProperty(input.element, 'files', { configurable: true, value: files })
       await input.trigger('change')
@@ -340,11 +341,32 @@ describe('UploadPage simple piecework copy', () => {
     wrapper.unmount()
   })
 
+  it('opens the web selection area first and scopes Ctrl+A to its folders', async () => {
+    const wrapper = mount(UploadPage, { global: { plugins: [pinia], stubs: { RouterLink: true } } })
+    await flushPromises()
+    const input = wrapper.get('input[aria-label="选择多个作品所在的上一级文件夹"]')
+    const openNative = vi.spyOn(input.element as HTMLInputElement, 'click')
+    await wrapper.get('.aw-dropzone__actions').findAll('button').find(b => b.text() === '批量选择文件夹')!.trigger('click')
+    const panel = wrapper.get('[aria-label="选择作品文件夹和上传目录"]')
+    expect(openNative).not.toHaveBeenCalled()
+    await panel.findAll('button').find(b => b.text() === '选择上一级文件夹')!.trigger('click')
+    expect(openNative).toHaveBeenCalledOnce()
+    Object.defineProperty(input.element, 'files', { value: ['海报', '灯箱'].map(name =>
+      withDriveUploadRelativePath(new File(['ok'], 'a.jpg'), `父/${name}/a.jpg`)) })
+    await input.trigger('change')
+    await panel.get('input[type="checkbox"]').setValue(false)
+    expect(panel.get('.aw-primary-button').attributes('disabled')).toBeDefined()
+    await panel.trigger('keydown', { key: 'a', ctrlKey: true })
+    expect(panel.get('.aw-primary-button').text()).toContain('2 个作品')
+    wrapper.unmount()
+  })
+
   it('cancels bulk folder selection and rejects a parent with no eligible works', async () => {
     const wrapper = mount(UploadPage, { global: { plugins: [pinia], stubs: { RouterLink: true } } })
     await flushPromises()
     const input = wrapper.get('input[aria-label="选择多个作品所在的上一级文件夹"]')
     const select = async (path: string, content: string) => {
+      await wrapper.get('.aw-dropzone__actions').findAll('button').find(b => b.text() === '批量选择文件夹')!.trigger('click')
       Object.defineProperty(input.element, 'files', { configurable: true, value: [withDriveUploadRelativePath(new File([content], 'a.jpg'), path)] })
       await input.trigger('change')
     }

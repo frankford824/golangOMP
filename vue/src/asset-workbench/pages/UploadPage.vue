@@ -57,6 +57,12 @@ const { uploadPageItems: queue } = storeToRefs(uploadCenter)
 const inputRef = ref<HTMLInputElement | null>(null)
 const folderInputRef = ref<HTMLInputElement | null>(null)
 const bulkFolderInput = ref<HTMLInputElement | null>(null)
+const bulkPanel = ref<HTMLElement | null>(null)
+const bulkOpen = ref(false)
+let folderDragAnchor = -1
+let folderDragStarted = false
+let beforeDrag: boolean[] = []
+
 interface FolderChoice {
   name: string
   files: File[]
@@ -179,15 +185,15 @@ const directorySummary = computed(() => {
   return Array.from(byDirectory, ([name, count]) => ({ name, count }))
 })
 const directoryContextReady = computed(() => !contextLoading.value && !contextError.value)
-const canAddFiles = computed(() => !uploading.value && !submitting.value && !readingDrop.value && !folderChoices.value.length && directoryContextReady.value && canUseUploadDirectory.value)
+const canAddFiles = computed(() => !uploading.value && !submitting.value && !readingDrop.value && !bulkOpen.value && directoryContextReady.value && canUseUploadDirectory.value)
 const hasPendingUploads = computed(() => queuedItems.value.length > 0)
 const batchNeedsFiles = computed(() => queue.value.some(item => item.folderSelectionId) &&
   queue.value.some(item => item.status !== 'uploaded' || !item.sessionId))
 const canSubmit = computed(() => !batchNeedsFiles.value && uploadedPieceworkGroups.value.length > 0 && !uploading.value && !submitting.value)
-const canUploadAndSubmit = computed(() => !readingDrop.value && !folderChoices.value.length && !uploading.value && !submitting.value && (
+const canUploadAndSubmit = computed(() => !readingDrop.value && !bulkOpen.value && !uploading.value && !submitting.value && (
   canSubmit.value || (hasPendingUploads.value && directoryContextReady.value)
 ))
-const canRetryFailedUploads = computed(() => !readingDrop.value && !folderChoices.value.length && !uploading.value && !submitting.value && directoryContextReady.value && failedItems.value.length > 0)
+const canRetryFailedUploads = computed(() => !readingDrop.value && !bulkOpen.value && !uploading.value && !submitting.value && directoryContextReady.value && failedItems.value.length > 0)
 const clearableUploadItems = computed(() => queue.value.filter((item) => item.status === 'queued' || item.status === 'failed'))
 const canClearUploadQueue = computed(() => !uploading.value && !submitting.value && clearableUploadItems.value.length > 0)
 const totalPieceworkPages = computed(() =>
@@ -325,16 +331,71 @@ function handleFolderInput(event: Event) {
   target.value = ''
 }
 
+async function openBulkFolders() {
+  if (!canAddFiles.value) return
+  bulkOpen.value = true
+  notice.value = ''
+  error.value = ''
+  await nextTick()
+  bulkPanel.value?.focus()
+}
+
+function closeBulkFolders() {
+  bulkOpen.value = false
+  folderChoices.value = []
+  skippedParentFiles.value = 0
+  beforeDrag = []
+  error.value = ''
+}
+
+function setAllFolders(checked: boolean) {
+  for (const folder of folderChoices.value) folder.selected = checked
+}
+
+function folderShortcut(event: KeyboardEvent) {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a' && folderChoices.value.length) {
+    event.preventDefault()
+    setAllFolders(true)
+  }
+}
+
+function startFolderDrag(event: PointerEvent, index: number) {
+  folderDragAnchor = -1
+  folderDragStarted = false
+  if (event.pointerType !== 'mouse' || event.button !== 0 || (event.target as Element).closest('select')) return
+  folderDragAnchor = index
+  beforeDrag = folderChoices.value.map(folder => folder.selected)
+}
+
+function extendFolderDrag(event: PointerEvent, index: number) {
+  if (event.buttons !== 1) folderDragAnchor = -1
+  if (folderDragAnchor < 0 || (!folderDragStarted && index === folderDragAnchor)) return
+  folderDragStarted = true
+  const low = Math.min(index, folderDragAnchor)
+  const high = Math.max(index, folderDragAnchor)
+  folderChoices.value.forEach((folder, i) => {
+    folder.selected = i >= low && i <= high ? !beforeDrag[folderDragAnchor] : beforeDrag[i]
+  })
+}
+
+function finishFolderClick(event: MouseEvent) {
+  if (folderDragStarted && event.detail > 0) {
+    event.preventDefault()
+    event.stopPropagation()
+  }
+  folderDragStarted = false
+  folderDragAnchor = -1
+}
+
 function handleBulkFolderInput(event: Event) {
   const input = event.target as HTMLInputElement
   const files = Array.from(input.files ?? [])
   input.value = ''
-  if (!canAddFiles.value || !files.length) return
+  if (!bulkOpen.value || readingDrop.value || !files.length) return
 
   // The native directory picker returns paths prefixed with the chosen parent.
   // Remove exactly that prefix, retaining the whole tree of each selected work.
   const folders = new Map<string, FolderChoice>()
-  skippedParentFiles.value = 0
   for (const file of files) {
     const path = driveUploadRelativePath(file)
     const parts = path.split('/')
@@ -350,7 +411,8 @@ function handleBulkFolderInput(event: Event) {
     }
     choice.files.push(withDriveUploadRelativePath(file, parts.slice(1).join('/')))
   }
-  folderChoices.value = Array.from(folders.values())
+  folderChoices.value = folderChoices.value.concat(Array.from(folders.values()))
+  void nextTick(() => bulkPanel.value?.focus())
   notice.value = ''
   error.value = folders.size ? '' : '上一级文件夹里没有含有效文件的子文件夹。要把当前文件夹作为一个作品，请用“选择文件夹”。'
 }
@@ -365,8 +427,42 @@ function confirmFolderChoices() {
     error.value = '请为每个选中的作品选择可用的上传目录。'
     return
   }
-  folderChoices.value = []
+  closeBulkFolders()
   enqueueSelections(selections, true)
+}
+
+async function dropBulkFolders(event: DragEvent) {
+  if (!bulkOpen.value || readingDrop.value) return
+  const directoryId = selectedUploadDirectoryId.value
+  readingDrop.value = true
+  try {
+    const groups = await fileGroupsFromDriveDrop(event.dataTransfer)
+    let added = 0
+    for (const group of groups) {
+      const roots = new Map<string, File[]>()
+      for (const file of group) {
+        const path = driveUploadRelativePath(file)
+        if (!file.size || !isSafeDriveUploadPath(path) || !path.includes('/')) {
+          skippedParentFiles.value++
+          continue
+        }
+        const name = path.slice(0, path.indexOf('/'))
+        const files = roots.get(name)
+        if (files) files.push(file)
+        else roots.set(name, [file])
+      }
+      for (const [name, files] of roots) {
+        folderChoices.value.push({ name, files, directoryId, selected: true })
+        added++
+      }
+    }
+    error.value = added ? '' : '没有读到含有效文件的作品文件夹，请从文件资源管理器拖入文件夹。'
+    bulkPanel.value?.focus()
+  } catch {
+    error.value = '读取文件夹失败，请重新拖入或选择上一级文件夹。'
+  } finally {
+    readingDrop.value = false
+  }
 }
 
 async function handleDrop(event: DragEvent) {
@@ -811,7 +907,7 @@ onActivated(() => {
       </div>
       <div class="aw-page-bar__actions">
         <button v-if="bootstrap?.capabilities.includes('asset.workbench.submit')" class="aw-secondary-button" type="button"
-          :disabled="uploading || submitting || supplementBusy" :aria-expanded="supplementOpen" @click="toggleSupplement">
+          :disabled="uploading || submitting || supplementBusy || bulkOpen || readingDrop" :aria-expanded="supplementOpen" @click="toggleSupplement">
           {{ supplementOpen ? '返回日常上传' : '补交遗漏作品' }}
         </button>
         <button v-if="!supplementOpen" class="aw-secondary-button" type="button" :aria-controls="uploadSpreadsheetOpen ? 'aw-upload-review' : undefined" :aria-expanded="uploadSpreadsheetOpen" @click="toggleUploadReview">
@@ -894,6 +990,7 @@ onActivated(() => {
     </div>
 
     <div
+      v-show="!bulkOpen"
       class="aw-dropzone"
       :class="{ 'aw-dropzone--active': draggingFiles }"
       tabindex="0"
@@ -909,36 +1006,46 @@ onActivated(() => {
       <div class="aw-dropzone__actions">
         <button class="aw-secondary-button" type="button" :disabled="!canAddFiles" @click="openFilePicker">选择文件</button>
         <button class="aw-secondary-button" type="button" :disabled="!canAddFiles" @click="openFolderPicker">选择文件夹</button>
-        <button class="aw-secondary-button" type="button" :disabled="!canAddFiles" @click="bulkFolderInput?.click()">批量选择文件夹</button>
+        <button class="aw-secondary-button" type="button" :disabled="!canAddFiles" @click="openBulkFolders">批量选择文件夹</button>
         <button class="aw-primary-button" type="button" :disabled="!canUploadAndSubmit" @click="submitUploadQueue">
           <FileUp :size="16" aria-hidden="true" />
           {{ primaryUploadLabel }}
         </button>
       </div>
       <small class="aw-dropzone__hint">{{ pieceworkSubmitHint }}</small>
-      <small>批量选夹时请选择上一级文件夹，再勾选作品。也可从电脑一次拖入多个作品文件夹。</small>
+
       <p v-if="uploading" class="aw-dropzone__hint" role="status">
         已上传 {{ formatInt(uploadStats.uploaded) }} / {{ formatInt(uploadStats.total) }} 个文件。上传期间请保留原文件。
       </p>
     </div>
 
-    <section v-if="folderChoices.length" class="aw-panel aw-bulk-folder-choices" aria-label="选择作品文件夹和上传目录">
+    <section v-if="bulkOpen" ref="bulkPanel" class="aw-panel aw-bulk-folder-choices" tabindex="-1"
+      aria-label="选择作品文件夹和上传目录" @keydown="folderShortcut" @dragover.prevent @drop.prevent="dropBulkFolders">
       <div class="aw-panel__head">
         <div>
           <h3>选择作品文件夹和上传目录</h3>
           <p class="aw-copy">每个勾选的文件夹计 1 件，包含其中所有有效文件和子目录。</p>
         </div>
-        <button class="aw-secondary-button" type="button" @click="folderChoices = []">取消添加</button>
+        <button class="aw-secondary-button" type="button" :disabled="readingDrop" @click="closeBulkFolders">取消添加</button>
       </div>
+      <div class="aw-dropzone">
+        <strong>{{ readingDrop ? '正在读取文件夹…' : '把多个作品文件夹一起拖到这里' }}</strong>
+        <span>按 Win+E 打开文件资源管理器，用鼠标框选、Ctrl+单击或 Ctrl+A 选取文件夹，再拖入此处。</span>
+        <button class="aw-secondary-button" type="button" :disabled="readingDrop" @click="bulkFolderInput?.click()">选择上一级文件夹</button>
+        <small>也可选一个父目录，在下方列表中勾选它的子文件夹。</small>
+      </div>
+      <p v-if="error" class="aw-inline-alert aw-inline-alert--error" role="alert">{{ error }}</p>
       <p v-if="skippedParentFiles" class="aw-copy">已跳过 {{ formatInt(skippedParentFiles) }} 个直属文件、空文件或隐藏文件。</p>
-      <label class="aw-inline-actions">
+      <label v-if="folderChoices.length" class="aw-inline-actions">
         <input type="checkbox" :checked="selectedFolders.length === folderChoices.length"
           :indeterminate="selectedFolders.length > 0 && selectedFolders.length < folderChoices.length"
-          @change="folderChoices.forEach(folder => folder.selected = ($event.target as HTMLInputElement).checked)" />
+          @change="setAllFolders(($event.target as HTMLInputElement).checked)" />
         全选文件夹
       </label>
-      <div class="aw-bulk-folder-choices__list">
-        <div v-for="folder in folderChoices" :key="folder.name" class="aw-bulk-folder-choices__row">
+      <small v-if="folderChoices.length" class="aw-copy">可用鼠标逐项勾选或按住划选，也可按 Ctrl+A 全选。</small>
+      <div v-if="folderChoices.length" class="aw-bulk-folder-choices__list" @click.capture="finishFolderClick">
+        <div v-for="(folder, index) in folderChoices" :key="index" class="aw-bulk-folder-choices__row"
+          @pointerdown="startFolderDrag($event, index)" @pointerenter="extendFolderDrag($event, index)">
           <label><input v-model="folder.selected" type="checkbox" :aria-label="`选择文件夹 ${folder.name}`" />
             <span>{{ folder.name }}</span></label>
           <small>{{ formatInt(folder.files.length) }} 个文件</small>
@@ -948,7 +1055,7 @@ onActivated(() => {
         </div>
       </div>
       <div class="aw-inline-actions">
-        <button class="aw-primary-button" type="button" :disabled="!selectedFolders.length || !directoryContextReady || uploading || submitting" @click="confirmFolderChoices">
+        <button class="aw-primary-button" type="button" :disabled="readingDrop || !selectedFolders.length || !directoryContextReady || uploading || submitting" @click="confirmFolderChoices">
           将 {{ formatInt(selectedFolders.length) }} 个作品加入队列
         </button>
       </div>
@@ -960,7 +1067,7 @@ onActivated(() => {
       </li>
     </ul>
 
-    <p v-if="error" class="aw-inline-alert aw-inline-alert--error" role="alert">{{ error }}</p>
+    <p v-if="error && !bulkOpen" class="aw-inline-alert aw-inline-alert--error" role="alert">{{ error }}</p>
     <p v-else-if="notice" class="aw-inline-alert">{{ notice }}</p>
     <p v-if="uploadContinuityHint" class="aw-inline-alert aw-inline-alert--info">{{ uploadContinuityHint }}</p>
 
