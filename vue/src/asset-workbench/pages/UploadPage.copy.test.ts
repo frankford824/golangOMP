@@ -51,7 +51,7 @@ describe('UploadPage simple piecework copy', () => {
     await flushPromises()
 
     const dropzoneButtons = wrapper.get('.aw-dropzone').findAll('button').map((button) => button.text().trim())
-    expect(dropzoneButtons).toEqual(['选择文件', '选择文件夹', '提交上传'])
+    expect(dropzoneButtons).toEqual(['选择文件', '选择文件夹', '批量选择文件夹', '提交上传'])
     expect(wrapper.get('.aw-dropzone > span').text()).toBe('本次添加到「C类」。目录允许：全部格式')
     expect(wrapper.get('.aw-dropzone__hint').text()).toBe('仔细核对作品数量后，点击上传 2个作品=计件数量')
     expect(wrapper.find('.aw-dropzone__piecework-confirmation').exists()).toBe(false)
@@ -115,7 +115,7 @@ describe('UploadPage simple piecework copy', () => {
     await flushPromises()
 
     const dropzone = wrapper.get('.aw-dropzone')
-    expect(dropzone.findAll('button').map((button) => button.text().trim())).toEqual(['选择文件', '选择文件夹', '提交上传'])
+    expect(dropzone.findAll('button').map((button) => button.text().trim())).toEqual(['选择文件', '选择文件夹', '批量选择文件夹', '提交上传'])
     expect(dropzone.get(':scope > span').text()).toBe('本次添加到「C类」。目录允许：全部格式')
     expect(dropzone.get('.aw-dropzone__hint').text()).toBe('仔细核对作品数量后，点击上传 1个作品=计件数量')
     expect(dropzone.text()).not.toContain('上传并生成记录')
@@ -289,6 +289,74 @@ describe('UploadPage simple piecework copy', () => {
     expect(vi.mocked(assetWorkbenchApi.createSubmission).mock.calls[0][0].items.map((item) => item.upload_session_ids)).toEqual([
       ['c.png'], ['a.jpg'],
     ])
+  })
+
+  it.each([false, true])('submits selected sibling folders across directories in one submission, including after a failed file (admin=%s)', async admin => {
+    useAssetWorkbenchSessionStore().setBootstrap({ actor: { id: 22 }, is_admin: admin, capabilities: ['asset.workbench.submit'] } as never)
+    const wrapper = mount(UploadPage, { global: { plugins: [pinia], stubs: { RouterLink: true } } })
+    await flushPromises()
+    const input = wrapper.get('input[aria-label="选择多个作品所在的上一级文件夹"]')
+    const pick = async (paths: string[]) => {
+      const files = paths.map(path => withDriveUploadRelativePath(new File(['img'], path.slice(path.lastIndexOf('/') + 1)), path))
+      Object.defineProperty(input.element, 'files', { configurable: true, value: files })
+      await input.trigger('change')
+    }
+    const panel = () => wrapper.get('[aria-label="选择作品文件夹和上传目录"]')
+    const add = async () => { await panel().get('.aw-primary-button').trigger('click') }
+    const center = useUploadCenterStore()
+    await pick(['总目录/海报/front.jpg', '总目录/海报/源文件/work.jpg', '总目录/灯箱/side.jpg', '总目录/忽略/no.jpg', '总目录/readme.txt', '总目录/.隐藏/no.jpg'])
+    expect(panel().findAll('.aw-bulk-folder-choices__row')).toHaveLength(3)
+    expect(panel().text()).toContain('已跳过 2 个')
+    await panel().get('[aria-label="选择文件夹 忽略"]').setValue(false)
+    await panel().get('[aria-label="海报 的上传目录"]').setValue('9')
+    await add()
+    await pick(['另一个总目录/海报/other.jpg'])
+    await add()
+    expect(center.uploadPageItems.map(item => [item.relativePath, item.uploadDirectoryId])).toEqual([
+      ['海报/front.jpg', 9], ['海报/源文件/work.jpg', 9], ['灯箱/side.jpg', 8], ['海报/other.jpg', 8],
+    ])
+    expect(wrapper.get('[aria-label="队列目录汇总"]').text()).toMatch(/A类 · 1 件.*C类 · 2 件/)
+    let failed = false
+    const upload = vi.mocked(uploadWorkbenchFile)
+    upload.mockImplementation(async file => {
+      if (!failed && file.name === 'work.jpg') { failed = true; throw new Error('network error') }
+      return { sessionId: file.name, filename: file.name }
+    })
+    await wrapper.get('.aw-dropzone__actions .aw-primary-button').trigger('click')
+    await flushPromises()
+    expect(assetWorkbenchApi.createSubmission).not.toHaveBeenCalled()
+    expect(wrapper.get('[role="alert"]').text()).toContain('传齐后一起提交')
+    await wrapper.get('.aw-upload-failure-callout__actions .aw-primary-button').trigger('click')
+    await flushPromises()
+    const batchIds = new Set(upload.mock.calls.map(([, options]) => options?.uploadBatchId))
+    expect(batchIds.size).toBe(1)
+    expect([...batchIds][0]).toBeTruthy()
+    expect(upload.mock.calls.map(([f]) => f.name).sort()).toEqual(['front.jpg', 'other.jpg', 'side.jpg', 'work.jpg', 'work.jpg'])
+    expect(assetWorkbenchApi.createSubmission).toHaveBeenCalledOnce()
+    const submitted = vi.mocked(assetWorkbenchApi.createSubmission).mock.calls[0][0].items
+    expect(submitted.map(item => [item.item_count, item.page_count, item.upload_session_ids])).toEqual([
+      [1, 1, ['front.jpg', 'work.jpg']], [1, 1, ['side.jpg']], [1, 1, ['other.jpg']],
+    ])
+    wrapper.unmount()
+  })
+
+  it('cancels bulk folder selection and rejects a parent with no eligible works', async () => {
+    const wrapper = mount(UploadPage, { global: { plugins: [pinia], stubs: { RouterLink: true } } })
+    await flushPromises()
+    const input = wrapper.get('input[aria-label="选择多个作品所在的上一级文件夹"]')
+    const select = async (path: string, content: string) => {
+      Object.defineProperty(input.element, 'files', { configurable: true, value: [withDriveUploadRelativePath(new File([content], 'a.jpg'), path)] })
+      await input.trigger('change')
+    }
+    await select('父/子/a.jpg', 'ok')
+    const panel = wrapper.get('[aria-label="选择作品文件夹和上传目录"]')
+    await panel.get('input[type="checkbox"]').setValue(false)
+    expect(panel.get('.aw-primary-button').attributes('disabled')).toBeDefined()
+    await panel.get('.aw-secondary-button').trigger('click')
+    await select('父/子/a.jpg', '')
+    expect(wrapper.get('[role="alert"]').text()).toContain('没有含有效文件的子文件夹')
+    expect(useUploadCenterStore().uploadPageItems).toHaveLength(0)
+    wrapper.unmount()
   })
 
   it('bulk-assigns an entire folder, preserving a separate same-name folder and rejecting invalid target formats', async () => {
