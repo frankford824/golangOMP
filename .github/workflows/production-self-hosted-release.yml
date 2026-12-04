@@ -127,6 +127,11 @@ jobs:
       - name: Backend authority gate
         run: ./scripts/agent-check.sh
 
+      - name: Check TIFF print colours with the production renderer
+        env:
+          ASSET_MEDIA_REAL_RENDER_TEST: "1"
+        run: go test ./service -run '^TestRealPrintTIFFChannelAlignment$' -count=1
+
       - name: Deployment process guard tests
         run: |
           bash deploy/tests/deploy-process-guards.test.sh
