@@ -49,6 +49,10 @@
 - After setup succeeds, `deploy.sh` runs without `DEPLOY_PASSWORD` or `sshpass`.
 - **Fallback**: Password auth is compatibility-only. Use `DEPLOY_AUTH_MODE=password` plus `DEPLOY_PASSWORD` if you must keep the old path temporarily.
 
+## Image rendering dependencies
+
+Install ImageMagick and `libvips-tools` on hosts that render previews. The NAS renderer image installs both. The production runner exercises the seven-channel TIFF fixture with these executables before packaging. On a rendering host, run `ASSET_MEDIA_REAL_RENDER_TEST=1 go test ./service -run '^TestRealPrintTIFFChannelAlignment$' -count=1` from the repository root to verify channel alignment and colour at both output sizes.
+
 ## GitHub Self-hosted Production Workflow
 
 The repository-level runner on the production ECS host carries these labels:
