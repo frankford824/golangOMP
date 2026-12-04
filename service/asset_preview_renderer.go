@@ -77,16 +77,21 @@ func (r *ExternalAssetPreviewRenderer) Render(ctx context.Context, sourcePath st
 	defer os.Remove(outPath)
 
 	input := sourcePath
-	pdfCleanup := func() {}
+	cleanupInput := func() {}
 	if isPDFPreviewSource(source.Filename, source.MimeType) {
-		input, pdfCleanup, err = renderPDFPreviewInput(ctx, sourcePath, spec)
+		input, cleanupInput, err = renderPDFPreviewInput(ctx, sourcePath, spec)
+		if err != nil {
+			return nil, err
+		}
+	} else if normalizePreviewFileExtension(source.Filename) == ".tiff" || extensionByMimeType(source.MimeType) == ".tiff" || hasTIFFSignature(sourcePath) {
+		input, cleanupInput, err = prepareTIFFPreview(ctx, sourcePath, spec)
 		if err != nil {
 			return nil, err
 		}
 	} else if shouldReadFirstRenderableFrame(source.Filename, source.MimeType) {
 		input += "[0]"
 	}
-	defer pdfCleanup()
+	defer cleanupInput()
 	geometry := fmt.Sprintf("%dx%d>", spec.MaxWidth, spec.MaxHeight)
 	_ = mode
 	maxBytes := 2 * 1024 * 1024
