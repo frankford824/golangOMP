@@ -42,6 +42,7 @@ const importWarning = ref(false)
 const importError = ref('')
 const importMonthInput = ref<HTMLInputElement | null>(null)
 const importAction = ref<HTMLButtonElement | null>(null)
+const chooseFileAction = ref<HTMLButtonElement | null>(null)
 const importReview = ref<HTMLElement | null>(null)
 const historyPage = ref(1)
 const historyPageSize = 10
@@ -55,6 +56,7 @@ const error = ref('')
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const reviewFile = ref<File | null>(null)
 const importMonth = ref('')
+const chosenHistoryMonth = ref('')
 const latestImportMonth = currentBusinessMonth()
 const importMonthReady = computed(() => isImportBusinessMonth(importMonth.value, latestImportMonth))
 const actualDeductions = ref<Awaited<ReturnType<typeof assetWorkbenchApi.qualityActualDeductions>> | null>(null)
@@ -249,9 +251,11 @@ async function downloadTemplate() {
 async function startQualityImport() {
   importFeedback.value = ''
   importError.value = ''
+  importMonth.value = chosenHistoryMonth.value === month.value && isImportBusinessMonth(month.value, latestImportMonth) ? month.value : ''
   importOpen.value = true
   await nextTick()
-  importMonthInput.value?.focus()
+  if (importMonthReady.value) chooseFileAction.value?.focus()
+  else importMonthInput.value?.focus()
 }
 
 function chooseFile() {
@@ -317,6 +321,7 @@ async function handleQualityImported(result: ErrorImportBatchRow) {
 }
 
 watch(month, () => {
+  chosenHistoryMonth.value = ''
   closeQualityImport()
   importFeedback.value = ''
   importWarning.value = false
@@ -343,7 +348,7 @@ onMounted(refreshQualityPage)
         <div class="aw-inline-actions" id="aw-quality-import">
           <label class="aw-month-control">
             <span>结算月</span>
-            <input v-model="month" type="month" lang="zh-CN" aria-label="出错记录月份" :max="latestImportMonth" :disabled="savingDeduction || !!reviewFile" />
+            <input v-model="month" type="month" lang="zh-CN" aria-label="出错记录月份" @change="chosenHistoryMonth = ($event.target as HTMLInputElement).value" :max="latestImportMonth" :disabled="savingDeduction || !!reviewFile" />
           </label>
           <a v-if="canPreviewSettlement" class="aw-secondary-button" href="#aw-actual-deductions">维护实际扣款</a>
           <a v-if="canViewRules" class="aw-secondary-button" href="#aw-deduction-rules">查看扣款规则</a>
@@ -365,10 +370,15 @@ onMounted(refreshQualityPage)
       <div v-if="importOpen && !reviewFile" class="aw-quality-history__import-tools" aria-label="选择导入文件" role="group">
         <label class="aw-month-control">
           <span>导入结算年月</span>
-          <input ref="importMonthInput" v-model="importMonth" type="month" lang="zh-CN" :max="latestImportMonth" required />
+          <input ref="importMonthInput" v-model="importMonth" type="month" lang="zh-CN" placeholder="YYYY-MM" :max="latestImportMonth" required />
         </label>
+        <button v-if="!importMonthReady && isImportBusinessMonth(month, latestImportMonth)"
+          class="aw-secondary-button" type="button" @click="importMonth = month">
+          使用上方账期 {{ month }}
+        </button>
         <button
           class="aw-secondary-button"
+          ref="chooseFileAction"
           :class="{ 'is-active': dragActive }"
           type="button"
           :disabled="!importMonthReady"
@@ -387,7 +397,7 @@ onMounted(refreshQualityPage)
         :disabled="!importOpen || !importMonthReady || !!reviewFile" @change="handleFileInput" />
       <div role="status" class="aw-quality-history__feedback">
         <p v-if="importFeedback" class="aw-inline-alert" :class="{ 'aw-inline-alert--warning': importWarning }">{{ importFeedback }}</p>
-        <p v-else-if="importOpen && !importMonthReady && !reviewFile" class="aw-copy">先选择结算年月，再选择 Excel。</p>
+        <p v-else-if="importOpen && !importMonthReady && !reviewFile" class="aw-copy">{{ importMonth ? '请选择有效的结算年月，最晚可选 ' + latestImportMonth + '。' : '请选择导入结算年月，或点击「使用上方账期」，再选择 Excel。' }}</p>
       </div>
       <p v-if="importError" class="aw-inline-alert aw-inline-alert--error" role="alert">{{ importError }}</p>
 
