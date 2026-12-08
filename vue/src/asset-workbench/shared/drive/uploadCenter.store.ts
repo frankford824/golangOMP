@@ -18,6 +18,7 @@ export interface UploadCenterItem {
   finalized: boolean
   pageCount: number
   uploadDirectoryId?: number
+  folderSelectionId?: string
   uploadBatchId?: string
   uploadDirectoryName?: string
   difficultyClass?: string
@@ -34,6 +35,7 @@ interface AddUploadCenterItemsOptions {
   difficultyClass?: string
   finalized?: boolean
   pageCount?: number
+  bulkUploadBatchId?: string
   preserveIds?: string[]
 }
 
@@ -91,7 +93,7 @@ export const useUploadCenterStore = defineStore('assetWorkbenchUploadCenter', ()
 
   function addItems(files: File[], options: AddUploadCenterItemsOptions): UploadCenterItem[] {
     const now = Date.now()
-    const uploadBatchId = options.source === 'upload-page' ? crypto.randomUUID?.() ?? `${now}-${Math.random()}` : undefined
+    const selectionId = options.source === 'upload-page' ? crypto.randomUUID?.() ?? `${now}-${Math.random()}` : undefined
     const next = files.map((file, index) => {
       const relativePath = driveUploadRelativePath(file)
       return {
@@ -106,7 +108,8 @@ export const useUploadCenterStore = defineStore('assetWorkbenchUploadCenter', ()
         finalized: options.finalized ?? true,
         pageCount: options.pageCount ?? 1,
         uploadDirectoryId: options.uploadDirectoryId,
-        uploadBatchId,
+        uploadBatchId: options.bulkUploadBatchId ?? selectionId,
+        folderSelectionId: options.bulkUploadBatchId ? selectionId : undefined,
         uploadDirectoryName: options.uploadDirectoryName,
         difficultyClass: options.difficultyClass,
         createdAt: now,
@@ -114,7 +117,7 @@ export const useUploadCenterStore = defineStore('assetWorkbenchUploadCenter', ()
       }
     })
     for (const item of next) {
-      const index = items.value.findIndex((current) => current.id === item.id)
+      const index = options.preserveIds?.length ? items.value.findIndex((current) => current.id === item.id) : -1
       if (index >= 0) items.value[index] = { ...items.value[index], ...item }
       else items.value.push(item)
     }

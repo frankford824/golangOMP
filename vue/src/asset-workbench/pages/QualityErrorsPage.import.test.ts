@@ -1,0 +1,63 @@
+// @vitest-environment jsdom
+import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia } from 'pinia'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { assetWorkbenchApi } from '@aw/shared/api/assetWorkbenchApi'
+import QualityErrorsPage from './QualityErrorsPage.vue'
+
+vi.mock('@aw/shared/api/assetWorkbenchApi', () => ({
+  assetWorkbenchApi: {
+    previewQualityImportExcel: vi.fn().mockResolvedValue([{ sheet: '质检', row: 2, match_status: 'matched', payroll_row_type: 'normal_piecework' }]),
+    importErrorExcel: vi.fn().mockResolvedValue({ business_month: '2025-11', total_rows: 1, matched_rows: 1, unmatched_rows: 0, ambiguous_rows: 0 }),
+  },
+}))
+
+async function render() {
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: QualityErrorsPage }] })
+  await router.push('/?month=2025-10')
+  return mount(QualityErrorsPage, { global: { plugins: [router, createPinia()], stubs: { WorkbenchDataGrid: true, PersonnelPicker: true } } })
+}
+
+// jsdom does not implement page scrolling.
+Element.prototype.scrollIntoView = vi.fn()
+afterEach(() => { vi.clearAllMocks() })
+
+describe('quality import month selection', () => {
+  it('requires an explicit month and allows using the displayed period in one click', async () => {
+    const wrapper = await render()
+    await wrapper.get('#aw-quality-import .aw-primary-button').trigger('click')
+    const file = wrapper.get('input[type=file]')
+    expect(file.attributes('disabled')).toBeDefined()
+    const panel = wrapper.get('[aria-label="选择导入文件"]')
+    await panel.findAll('button').find(b => b.text().includes('使用上方账期 2025-10'))!.trigger('click')
+    expect(file.attributes('disabled')).toBeUndefined()
+    const month = panel.get('input')
+    expect((month.element as HTMLInputElement).value).toBe('2025-10')
+    for (const invalid of ['2099-01', '']) {
+      await month.setValue(invalid)
+      expect(file.attributes('disabled')).toBeDefined()
+    }
+    expect(assetWorkbenchApi.previewQualityImportExcel).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('carries the manually selected history month through review and explicit confirmation', async () => {
+    const wrapper = await render()
+    await wrapper.get('[aria-label="出错记录月份"]').setValue('2025-11')
+    await wrapper.get('#aw-quality-import .aw-primary-button').trigger('click')
+    const input = wrapper.get('input[type=file]')
+    expect(input.attributes('disabled')).toBeUndefined()
+    const file = new File(['fixture'], '质检.xlsx')
+    Object.defineProperty(input.element, 'files', { value: [file] })
+    await input.trigger('change')
+    await flushPromises()
+    expect(assetWorkbenchApi.previewQualityImportExcel).toHaveBeenCalledWith('2025-11', file, expect.any(AbortSignal))
+    expect(assetWorkbenchApi.importErrorExcel).not.toHaveBeenCalled()
+    await wrapper.get('[aria-label="质检导入校对"] .aw-primary-button').trigger('click')
+    await flushPromises()
+    expect(assetWorkbenchApi.importErrorExcel).toHaveBeenCalledWith('2025-11', file, undefined, [])
+    expect(wrapper.text()).toContain('2025-11 已导入 1 行')
+    wrapper.unmount()
+  })
+})

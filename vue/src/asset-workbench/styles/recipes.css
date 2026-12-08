@@ -5069,6 +5069,28 @@ body.aw-submission-dialog-locked {
   list-style: none;
 }
 
+.aw-bulk-folder-choices__list {
+  user-select: none;
+  display: grid;
+  gap: var(--aw-space-2);
+  max-block-size: 45vh;
+  overflow: auto;
+}
+
+.aw-bulk-folder-choices__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(8rem, 30%);
+  align-items: center;
+  gap: var(--aw-space-3);
+}
+
+.aw-bulk-folder-choices__row label {
+  display: flex;
+  align-items: center;
+  gap: var(--aw-space-2);
+  overflow-wrap: anywhere;
+}
+
 .aw-queue-assign-directory {
   display: grid;
   gap: var(--aw-space-2);

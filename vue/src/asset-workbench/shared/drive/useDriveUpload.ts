@@ -28,6 +28,7 @@ export interface DriveUploadPieceworkSource {
   relativePath: string
   sessionId?: string
   uploadBatchId?: string
+  folderSelectionId?: string
 }
 
 export interface DriveUploadPieceworkGroup<T extends DriveUploadPieceworkSource> {
@@ -89,13 +90,17 @@ export function withDriveUploadRelativePath(file: File, relativePath: string): F
 }
 
 export async function filesFromDriveDrop(dataTransfer: DataTransfer | null): Promise<File[]> {
+  return (await fileGroupsFromDriveDrop(dataTransfer)).flat()
+}
+
+// Preserve top-level entry identity, including two folders with the same name.
+export async function fileGroupsFromDriveDrop(dataTransfer: DataTransfer | null): Promise<File[][]> {
   if (!dataTransfer) return []
   const entries = Array.from(dataTransfer.items || [])
     .map(entryFromDropItem)
     .filter((entry): entry is DroppedFileSystemEntry => !!entry)
-  if (!entries.length) return Array.from(dataTransfer.files ?? [])
-  const groups = await Promise.all(entries.map((entry) => filesFromEntry(entry)))
-  return groups.flat()
+  if (!entries.length) return [Array.from(dataTransfer.files ?? [])]
+  return Promise.all(entries.map((entry) => filesFromEntry(entry)))
 }
 
 export function driveUploadRelativePath(file: File) {
@@ -118,8 +123,9 @@ export function groupDriveUploadPieceworkItems<T extends DriveUploadPieceworkSou
     const normalized = normalizeRelativePath(item.relativePath)
     const slashIndex = normalized.indexOf('/')
     const isFolder = slashIndex > 0
+    const selectionId = item.folderSelectionId ?? item.uploadBatchId
     const key = isFolder
-      ? `folder:${item.uploadBatchId ? item.uploadBatchId + ':' : ''}${normalized.slice(0, slashIndex).toLowerCase()}`
+      ? `folder:${selectionId ? selectionId + ':' : ''}${normalized.slice(0, slashIndex).toLowerCase()}`
       : `file:${item.sessionId || item.id || index}`
     let group = byKey.get(key)
     if (!group) {
