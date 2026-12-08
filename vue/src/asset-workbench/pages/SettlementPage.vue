@@ -1345,7 +1345,7 @@ onMounted(async () => {
     </section>
     <QualityImportReview
       v-if="qualityImportFile"
-      :file="qualityImportFile"
+      :file="qualityImportFile" @replace="qualityImportFile = $event"
       :business-month="importMonth"
       @close="cancelImportReview()"
       @imported="handleQualityImported"

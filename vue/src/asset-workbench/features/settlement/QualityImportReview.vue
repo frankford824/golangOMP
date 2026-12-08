@@ -5,7 +5,15 @@ import { isImportBusinessMonth } from '@aw/shared/format/businessMonth'
 import { resolveApiUserMessage } from '@/utils/api-message-zh'
 
 const props = defineProps<{ file: File; businessMonth: string }>()
-const emit = defineEmits<{ close: []; imported: [batch: ErrorImportBatchRow] }>()
+const emit = defineEmits<{ close: []; replace: [file: File]; imported: [batch: ErrorImportBatchRow] }>()
+const replacementInput = ref<HTMLInputElement | null>(null)
+function replaceFile(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (file) emit('replace', file)
+}
+
 const rows = ref<QualityImportReviewRow[]>([])
 const choices = ref<Record<string, QualityImportRowOverride['payroll_row_type'] | ''>>({})
 const reviewing = ref(false)
@@ -95,7 +103,13 @@ async function submit() {
     <p v-if="reviewing || submitting" class="aw-copy" role="status">
       {{ reviewing ? '正在核对人员和作品归属…' : '正在导入质检记录…' }}
     </p>
-    <p v-if="error" class="aw-inline-alert aw-inline-alert--error" role="alert">{{ error }}</p>
+    <div v-if="error">
+      <div class="aw-inline-alert aw-inline-alert--error" role="alert">
+        <p v-for="(line, index) in error.split('\n')" :key="index">{{ line }}</p>
+      </div>
+      <input ref="replacementInput" type="file" accept=".xlsx" hidden aria-label="重新选择质检 Excel" @change="replaceFile" />
+      <button class="aw-secondary-button" type="button" @click="replacementInput?.click()">重新选择 Excel</button>
+    </div>
     <template v-if="rows.length">
       <div class="aw-quality-import__summary" aria-live="polite">
         <span>日常计件 <strong>{{ normalCount }}</strong> 行</span>
