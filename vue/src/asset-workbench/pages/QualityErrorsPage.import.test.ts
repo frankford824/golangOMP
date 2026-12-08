@@ -42,6 +42,29 @@ describe('quality import month selection', () => {
     wrapper.unmount()
   })
 
+  it('shows the worksheet correction and rechecks a replacement in the same month', async () => {
+    const message = '工作表「出错记录导入表」：D3「出错张数」填了“测试姓名”，请填写大于或等于 0 的整数。\n请检查 D3 至 D81，共 79 行。'
+    vi.mocked(assetWorkbenchApi.previewQualityImportExcel).mockRejectedValueOnce(new Error(message))
+    const wrapper = await render()
+    await wrapper.get('[aria-label="出错记录月份"]').setValue('2025-11')
+    await wrapper.get('#aw-quality-import .aw-primary-button').trigger('click')
+    async function choose(selector: string, file: File) {
+      const input = wrapper.get(selector)
+      Object.defineProperty(input.element, 'files', { configurable: true, value: [file] })
+      await input.trigger('change')
+      await flushPromises()
+    }
+    await choose('[aria-label="选择出错记录 Excel"]', new File(['bad'], '质检.xlsx'))
+    const alert = wrapper.get('[aria-label="质检导入校对"] [role=alert]')
+    expect(alert.findAll('p').map(p => p.text())).toEqual(message.split('\n'))
+    const fixed = new File(['corrected'], '质检.xlsx')
+    await choose('[aria-label="重新选择质检 Excel"]', fixed)
+    expect(assetWorkbenchApi.previewQualityImportExcel).toHaveBeenLastCalledWith('2025-11', fixed, expect.any(AbortSignal))
+    expect(wrapper.find('[aria-label="质检导入校对"] [role=alert]').exists()).toBe(false)
+    expect(assetWorkbenchApi.importErrorExcel).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('carries the manually selected history month through review and explicit confirmation', async () => {
     const wrapper = await render()
     await wrapper.get('[aria-label="出错记录月份"]').setValue('2025-11')

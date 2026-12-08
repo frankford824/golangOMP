@@ -11925,18 +11925,18 @@ func writeWorkbenchPreviewSourceTempFile(reader io.Reader, filename, mimeType st
 func parseErrorRecordsExcel(reader io.Reader) ([]ImportErrorRecordInput, *domain.AppError) {
 	f, err := excelize.OpenReader(reader)
 	if err != nil {
-		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "Failed to read error Excel file.", err.Error())
+		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "无法读取质检表，请检查文件能否正常打开，并另存为 .xlsx 后重新选择。", err.Error())
 	}
 	defer func() { _ = f.Close() }()
 	sheets := f.GetSheetList()
 	if len(sheets) == 0 {
-		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "Excel file has no readable sheet.", nil)
+		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "没有可读取的工作表，请使用质检导入模板。", nil)
 	}
 	var records []ImportErrorRecordInput
 	for sheetIndex, sheet := range sheets {
 		rows, err := f.GetRows(sheet)
 		if err != nil {
-			return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "Failed to read error Excel rows.", err.Error())
+			return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "无法读取工作表内容，请检查表格并另存为 .xlsx 后重试。", err.Error())
 		}
 		if len(rows) == 0 {
 			continue
@@ -11947,23 +11947,23 @@ func parseErrorRecordsExcel(reader io.Reader) ([]ImportErrorRecordInput, *domain
 			return nil, appErr
 		}
 		if len(records)+len(items) > 50000 {
-			return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "Excel rows exceed error import limit.", map[string]int{"limit": 50000})
+			return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "每次最多导入 50000 条质检记录，请拆分文件。", map[string]int{"limit": 50000})
 		}
 		records = append(records, items...)
 	}
 	if len(records) == 0 {
-		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "Excel file has no valid error rows.", nil)
+		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "未找到有效质检记录，请在表头下填写数据后重试。", nil)
 	}
 	return records, nil
 }
 
 func parseErrorRecordsSheet(rows [][]string, sheetIndex int) ([]ImportErrorRecordInput, *domain.AppError) {
 	if len(rows) < 2 {
-		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "Excel file must include a header row and at least one data row.", nil)
+		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "请保留表头，并在表头下填写至少一条质检记录。", nil)
 	}
 	headerRow, headers, ok := findErrorImportHeaderRow(rows)
 	if !ok {
-		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "Excel file is missing quality error import headers.", nil)
+		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "前 10 行中未识别到质检表头，请核对模板中的「出错人」「出错分类」「出错张数」列名。", nil)
 	}
 	orderIndex, hasOrder := firstExcelColumn(headers, "order_no", "orderno", "订单号", "线上订单号", "线上单号")
 	fileIndex, hasFile := firstExcelColumn(headers, "file_name", "文件名", "作品文件名")
@@ -11983,7 +11983,7 @@ func parseErrorRecordsSheet(rows [][]string, sheetIndex int) ([]ImportErrorRecor
 		row := rows[rowIndex]
 		currentRow := rowIndex + 1
 		if len(records) >= 50000 {
-			return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "Excel rows exceed error import limit.", map[string]int{"limit": 50000})
+			return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "每次最多导入 50000 条质检记录，请拆分文件。", map[string]int{"limit": 50000})
 		}
 		orderNo := excelOptionalCell(row, orderIndex, hasOrder)
 		fileName := excelOptionalCell(row, fileIndex, hasFile)
@@ -11996,13 +11996,13 @@ func parseErrorRecordsSheet(rows [][]string, sheetIndex int) ([]ImportErrorRecor
 			continue
 		}
 		if orderNo == "" && fileName == "" && !isQualityRow {
-			return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "order_no or quality import columns are required.", map[string]int{"row": currentRow})
+			return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, fmt.Sprintf("第 %d 行只有出错张数，缺少归属信息，请核对订单号、文件名或人员和出错分类。", currentRow), map[string]int{"row": currentRow})
 		}
 		errorCount := 1
 		if errorRaw != "" {
 			value, appErr := parseExcelNonNegativeInt(errorRaw, "error_count", currentRow)
 			if appErr != nil {
-				return nil, appErr
+				return nil, qualityCountCellError(rows, rowIndex, errorIndex, payeeNameIndex, hasPayeeName, orderIndex, hasOrder)
 			}
 			errorCount = value
 		}
@@ -12012,6 +12012,8 @@ func parseErrorRecordsSheet(rows [][]string, sheetIndex int) ([]ImportErrorRecor
 			if payeeRaw != "" {
 				value, appErr := parseExcelNonNegativeInt64(payeeRaw, "payee_user_id", currentRow)
 				if appErr != nil {
+					cell, _ := excelize.CoordinatesToCellName(payeeIndex+1, currentRow)
+					appErr.Message = fmt.Sprintf("%s「人员ID」需要填写非负整数，请核对人员编号。", cell)
 					return nil, appErr
 				}
 				payeeUserID = &value
@@ -12051,7 +12053,7 @@ func parseErrorRecordsSheet(rows [][]string, sheetIndex int) ([]ImportErrorRecor
 		})
 	}
 	if len(records) == 0 {
-		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "Excel file has no valid error rows.", nil)
+		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "未找到有效质检记录，请在表头下填写数据后重试。", nil)
 	}
 	return records, nil
 }

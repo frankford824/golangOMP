@@ -462,7 +462,7 @@ onMounted(refreshQualityPage)
         </section>
       </template>
       <div v-if="reviewFile" ref="importReview" class="aw-quality-history__review" tabindex="-1">
-        <QualityImportReview :file="reviewFile" :business-month="importMonth"
+        <QualityImportReview :file="reviewFile" @replace="reviewFile = $event" :business-month="importMonth"
           @close="cancelQualityImport" @imported="handleQualityImported" />
       </div>
     </section>
