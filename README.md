@@ -1,6 +1,6 @@
 # 永箔 OA 后端 · oaback
 
-本分支为永箔 OA 原生客户端提供专属后端。开发和发布在 Linux / WSL 下进行，Go 版本见 `go.mod`（当前 1.24.0）。发布机需要能用 `ssh jst_ecs` 免交互登录并管理现有 OA systemd 服务。
+本分支为永箔 OA 原生客户端提供专属后端。网页源码保存在原网页分支 `codex/oa-live`。开发和发布在 Linux / WSL 下进行，Go 版本见 `go.mod`（当前 1.24.0）。发布机需要能用 `ssh jst_ecs` 免交互登录并管理现有 OA systemd 服务。
 
 | 改什么 | 发布单元 | 主要代码 |
 |---|---|---|
@@ -53,11 +53,11 @@ ssh jst_ecs journalctl -u yongbo-oa-live -n 80 --no-pager
 | office | `/srv/yongbo-oa-live/current` · `yongbo-oa-live` | `127.0.0.1:18095/oa-api/health` |
 | im | `/srv/yongbo-oa-im/current` · `yongbo-oa-im`、`yongbo-oa-im-workflow` | `127.0.0.1:18195/ready`、`127.0.0.1:18198/ready` |
 
-旧 OA 网页位于 office 版本的 `web/`。Centrifugo 与 IM 共用版本目录，通过 `/ws/im` 提供实时连接。常规 Go 发布复用现网的网页、网关、systemd 单元和 Nginx 配置。
+OA 域名当前只提供客户端接口。旧网页静态文件保留在 office 版本的 `web/` 中以便恢复，Nginx 对网页请求返回 404。Centrifugo 与 IM 共用版本目录，通过 `/ws/im` 提供实时连接。常规 Go 发布复用现网的网页、网关、systemd 单元和 Nginx 配置。
 
 ## 只有改到基础设施时才处理
 
 - **数据库**。SQL 放在 `db/migrations/`。先在测试库验证，再单独授权在正式库应用。复用 `deploy/run-pending-migrations.sh`，其迁移目录是脚本上一级的 `db/migrations/`，正式执行时在发布暂存目录中仅放本次已核准的 SQL。先上兼容旧版的表结构，再发 Go；程序回滚只切二进制，数据库修订单独处理。暂存布局为 `<stage>/db/migrations/<批准文件>.sql` 和 `<stage>/deploy/run-pending-migrations.sh`，核准后执行 `bash <stage>/deploy/run-pending-migrations.sh --base-dir /root/ecommerce_ai`。
 - **运行配置**。办公服务的配置在 `/etc/yongbo-oa-live/`，IM 与工作流配置在 `/etc/yongbo-oa-im/`。各服务所读文件及运行账号见 `deploy/oa-live/*.service`，开发配置应连接测试库与开发网关，密钥留在环境中。办公服务和 IM 会复用本机 `8080` 的共享身份服务。
-- **网关、旧网页和告警接收器**。IM 路由见 `deploy/oa-live/im-nginx.inc`，首次安装或网关变更参考 `install-im.sh`。旧网页整包由 `deploy/oa-live/package.sh` 和 `install.sh` 维护。发布脚本本身变更时可运行 `bash deploy/oa-live/tests/backend-release.sh` 在本地演练。Python 告警接收器有自己的[操作说明](deploy/oa-live/dw-alerts/README.md)。
+- **网关和告警接收器**。IM 路由见 `deploy/oa-live/im-nginx.inc`，首次安装或网关变更参考 `install-im.sh`。发布脚本本身变更时可运行 `bash deploy/oa-live/tests/backend-release.sh` 在本地演练。Python 告警接收器有自己的[操作说明](deploy/oa-live/dw-alerts/README.md)。
 - **构建与基线**。只生成本地程序时执行 `bash deploy/oa-live/build-backend.sh /tmp/oa-build`，输出位置选新目录。历史线上哈希、迁移和接口归属见[后端基线](deploy/oa-live/BACKEND_BASELINE.md)。共享后端的独立发布流程见[MAIN 发布文档](deploy/DEPLOYMENT_WORKFLOW.md)。

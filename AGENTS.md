@@ -6,7 +6,7 @@
 
 - 从根目录 README 进入。OA 专属字段查 `docs/api/oa-openapi.yaml`，实际入口查 `transport/http.go:NewOAExtensionRouter`、`cmd/oa-im` 和 `cmd/server/oa_workflow.go`。共享任务或资产的字段查 `docs/api/openapi.yaml`。
 - 在 `oaback` 做小提交。按影响范围运行 `./oa check office` 或 `./oa check im`；改了契约再验证相应 OpenAPI。改动横跨两个发布单元时都测。共享 MAIN 的全量门禁用于共享 MAIN 的发布。
-- OA 的常规二进制发布和回滚走根目录 `./oa`，直接使用已推送的 `oaback`。授权、迁移及线上写入边界仍执行下文约定。旧网页发布流程见 `deploy/oa-live/package.sh`。
+- OA 的常规二进制发布和回滚走根目录 `./oa`，直接使用已推送的 `oaback`。授权、迁移及线上写入边界仍执行下文约定。本分支仅维护后端。下文涉及 `vue/` 的规则适用于含前端的共享分支。
 - 变更范围、测试结果和实际发布版本如实交代。只有涉及共享 MAIN、主站或资产工作台时，才套用相应产品的流程。
 
 > AUTHORITY ONLY
