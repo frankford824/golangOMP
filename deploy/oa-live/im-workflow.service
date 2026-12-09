@@ -1,0 +1,22 @@
+[Unit]
+Description=Yongbo OA task candidate workflow
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=yongbo-oa-live
+Group=yongbo-oa-live
+WorkingDirectory=/srv/yongbo-oa-im/current
+EnvironmentFile=/root/ecommerce_ai/shared/main.env
+EnvironmentFile=/etc/yongbo-oa-im/workflow.env
+Environment=OA_TASK_WORKFLOW_ONLY=1
+Environment=OA_WORKFLOW_ACCEPTANCE_TASK_FILE=/etc/yongbo-oa-im/acceptance-task-id
+ExecStart=/srv/yongbo-oa-im/current/oa-workflow
+Restart=on-failure
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

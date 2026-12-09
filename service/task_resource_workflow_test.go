@@ -934,6 +934,8 @@ type bindingRollbackRepo struct {
 	group                    domain.TaskAssetGroup
 	staged                   map[int64]domain.StagedTaskAssetBinding
 	createCalls              int
+	createdInput             domain.SubmitResourceGroupInput
+	finalizeCalls            int
 	createErr                error
 	completeCalls            int
 	customizationReadyErr    error
@@ -983,8 +985,9 @@ func (r *bindingRollbackRepo) GetRevisionForUpdate(context.Context, repo.Tx, int
 	return &copyRevision, nil
 }
 
-func (r *bindingRollbackRepo) CreateRevision(context.Context, repo.Tx, domain.TaskAssetGroup, domain.SubmitResourceGroupInput, domain.TaskAssetGroupRevisionStatus, domain.TaskAssetSourceStage, int64, string) (int64, error) {
+func (r *bindingRollbackRepo) CreateRevision(_ context.Context, _ repo.Tx, _ domain.TaskAssetGroup, input domain.SubmitResourceGroupInput, _ domain.TaskAssetGroupRevisionStatus, _ domain.TaskAssetSourceStage, _ int64, _ string) (int64, error) {
 	r.createCalls++
+	r.createdInput = input
 	if r.createErr != nil {
 		return 0, r.createErr
 	}
@@ -1064,6 +1067,69 @@ func TestAuditDecisionAllowsModeChangeButRejectsBoundDesignFinals(t *testing.T) 
 			t.Fatalf("error/create/rollback = %+v/%d/%d", appErr, repository.createCalls, runner.rolledBack)
 		}
 	})
+}
+
+func (r *bindingRollbackRepo) FinalizeGroup(context.Context, repo.Tx, int64, int64, int64, int64) error {
+	r.finalizeCalls++
+	return errors.New("injected finalization failure")
+}
+
+func TestCandidateDesignReusesUnchangedOrderedFiles(t *testing.T) {
+	actor, source, reused, changed, groupID := int64(7), int64(1), int64(2), int64(9), int64(20)
+	fixture := &bindingRollbackRepo{
+		task:  &domain.TaskWorkflowLock{TaskID: 10, TaskType: domain.TaskTypeNewProductDevelopment, Status: domain.TaskStatusInProgress, WorkflowRevision: 7, DesignerID: &actor},
+		group: domain.TaskAssetGroup{ID: groupID, TaskID: 10, ScopeKind: domain.TaskAssetGroupScopeTask},
+		staged: map[int64]domain.StagedTaskAssetBinding{
+			source:  {TaskID: 10, BindingState: "bound", BoundGroupID: &groupID, BoundRole: "source"},
+			reused:  {TaskID: 10, BindingState: "bound", BoundGroupID: &groupID, BoundRole: "final"},
+			changed: {TaskID: 10, BindingState: "staged", StagedBy: &actor, StagedRole: "final"},
+		},
+		createErr: errors.New("stop after recording the ordered revision"),
+	}
+	runner := &recordingResourceWorkflowTxRunner{}
+	svc := NewTaskResourceWorkflowService(fixture, runner, nil)
+	_, err := svc.SubmitDesign(context.Background(), 10, globalCapabilityActor(actor, domain.PermissionTaskDesignSubmit),
+		domain.SubmitDesignV2Request{SubmitCandidates: true, ExpectedWorkflowRevision: 7, IdempotencyKey: "candidate",
+			Groups: []domain.SubmitResourceGroupInput{{GroupID: groupID, Mode: domain.TaskAssetGroupModeSet,
+				SourceTaskAssetID: &source, FinalTaskAssetIDs: []int64{reused, changed}}}})
+	if err == nil || fixture.createCalls != 1 || !reflect.DeepEqual(fixture.createdInput.FinalTaskAssetIDs, []int64{reused, changed}) || runner.rolledBack != 1 {
+		t.Fatalf("unexpected ordered candidates or transaction status: %+v, %+v", fixture.createdInput, err)
+	}
+}
+
+func TestCandidateAuditRequiresCurrentVersionAndNeverRestagesFiles(t *testing.T) {
+	actor, source, revisionID, groupID := int64(7), int64(1), int64(90), int64(20)
+	for _, tc := range []struct {
+		name     string
+		lock     int64
+		confirm  bool
+		replaces []int64
+		finalize int
+	}{
+		{name: "stale group", lock: 2, confirm: true},
+		{name: "legacy approve cannot replace candidates", lock: 3},
+		{name: "candidate approve cannot replace files", lock: 3, confirm: true, replaces: []int64{3}},
+		{name: "confirm existing ordered revision", lock: 3, confirm: true, finalize: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := &bindingRollbackRepo{
+				task:  &domain.TaskWorkflowLock{TaskID: 10, TaskType: domain.TaskTypeNewProductDevelopment, Status: domain.TaskStatusPendingAudit, WorkflowRevision: 4},
+				group: domain.TaskAssetGroup{ID: groupID, TaskID: 10, ScopeKind: domain.TaskAssetGroupScopeTask, LockVersion: 3, WorkingRevisionID: &revisionID},
+				revision: &domain.TaskAssetGroupRevision{ID: revisionID, GroupID: groupID, Status: domain.TaskAssetGroupRevisionSubmitted,
+					Mode: domain.TaskAssetGroupModeSet, SourceTaskAssetID: &source, SourceStage: domain.TaskAssetSourceDesign,
+					Items: []domain.TaskAssetGroupRevisionItem{{TaskAssetID: 2}, {TaskAssetID: 9}}},
+			}
+			runner := &recordingResourceWorkflowTxRunner{}
+			svc := NewTaskResourceWorkflowService(fixture, runner, nil)
+			_, err := svc.AuditDecision(context.Background(), 10, globalCapabilityActor(actor, domain.PermissionTaskAuditDecision),
+				domain.AuditDecisionRequest{Decision: domain.TaskAuditDecisionApprove, ConfirmCandidates: tc.confirm, ExpectedWorkflowRevision: 4,
+					IdempotencyKey: "candidate-review", Groups: []domain.SubmitResourceGroupInput{
+						{GroupID: groupID, ExpectedGroupLockVersion: tc.lock, FinalTaskAssetIDs: tc.replaces}}})
+			if err == nil || fixture.finalizeCalls != tc.finalize || fixture.createCalls != 0 || runner.rolledBack != 1 {
+				t.Fatalf("error=%+v finalized=%d restaged=%d rolledBack=%d", err, fixture.finalizeCalls, fixture.createCalls, runner.rolledBack)
+			}
+		})
+	}
 }
 
 func TestSubmitDesignRejectsCustomizationBeforeReadyForSubmit(t *testing.T) {

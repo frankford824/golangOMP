@@ -270,6 +270,7 @@ def render(text,root,previous=None):
         client_max_body_size 12m;
         proxy_read_timeout 65s;
     }
+    include /etc/nginx/oa-im.d/*.inc;
     location = /oa.html { return 302 /; }
     location = /oa-work.html { return 302 /tasks; }
     location = /oa-assets.html { return 410; }

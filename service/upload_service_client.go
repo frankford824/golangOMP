@@ -760,7 +760,12 @@ func (c *httpUploadServiceClient) OpenStoredFile(ctx context.Context, req Remote
 		return nil, fmt.Errorf("upload service open_stored_file requires storage_key")
 	}
 	ctx, cancel := context.WithTimeout(ctx, c.cfg.Timeout)
-	defer cancel()
+	keep := false
+	defer func() {
+		if !keep {
+			cancel()
+		}
+	}()
 
 	requestURL, err := domain.BuildAbsoluteEscapedURLPath(c.cfg.BaseURL, "/files", storageKey)
 	if err != nil {
@@ -784,7 +789,18 @@ func (c *httpUploadServiceClient) OpenStoredFile(ctx context.Context, req Remote
 			Body:       string(raw),
 		}
 	}
-	return resp.Body, nil
+	keep = true
+	return cancelOnClose{ReadCloser: resp.Body, cancel: cancel}, nil
+}
+
+type cancelOnClose struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (r cancelOnClose) Close() error {
+	defer r.cancel()
+	return r.ReadCloser.Close()
 }
 
 func (c *httpUploadServiceClient) ensureEnabled() error {

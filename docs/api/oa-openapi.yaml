@@ -2,7 +2,7 @@ openapi: 3.0.3
 info:
   title: Yongbo OA 扩展 API
   version: 1.0.0
-  description: 仅描述 cmd/oa-extension 挂载的 OA 扩展接口。浏览器通过 OA 专属会话 Cookie 使用主站身份，扩展进程仍按正式账号与数据范围判定业务权限。任务、成本、库存及资产业务仍使用原生 /v1 合同。
+  description: 描述 cmd/oa-extension 与 cmd/oa-im 挂载的 OA 接口。浏览器通过 OA 专属会话 Cookie 使用主站身份，扩展进程仍按正式账号与数据范围判定业务权限。任务、成本、库存及资产业务仍使用原生 /v1 合同。
 servers:
 - url: /
 externalDocs:
@@ -18,6 +18,3735 @@ x-oa-error-format:
   schema:
     $ref: '#/components/schemas/Error'
 paths:
+  /oa-api/scm/order-timeline:
+    get:
+      summary: 订单事件与资金时间线
+      description: 仅具有有效全局授权的超级管理员可读。
+      parameters:
+      - name: shop_id
+        in: query
+        required: true
+        schema:
+          type: string
+      - name: biz_order_no
+        in: query
+        required: true
+        schema:
+          type: string
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 10000
+      responses:
+        '200':
+          description: 查询成功。Decimal 金额以十进制字符串返回。
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required:
+                    - rows
+                    - has_more
+                    properties:
+                      rows:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            shop_id:
+                              type: string
+                            biz_order_no:
+                              type: string
+                            event_time:
+                              type: string
+                            event_seq:
+                              type: string
+                            source_kind:
+                              type: string
+                            event_code:
+                              type: string
+                            event_title:
+                              type: string
+                            event_detail:
+                              type: string
+                            amount_delta:
+                              type: string
+                              nullable: true
+                            account_balance_after:
+                              type: string
+                              nullable: true
+                            ref_id:
+                              type: string
+                      has_more:
+                        type: boolean
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+  /oa-api/scm/alipay-flows:
+    get:
+      summary: 店铺支付宝流水
+      description: 限全局管理员，按交易时间、账房日志编号正序返回。
+      parameters:
+      - name: shop_id
+        in: query
+        required: true
+        schema:
+          type: string
+      - name: biz_order_no
+        in: query
+        required: true
+        schema:
+          type: string
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 10000
+      responses:
+        '200':
+          description: 查询成功。Decimal 金额以十进制字符串返回。
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required:
+                    - rows
+                    - has_more
+                    properties:
+                      rows:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            shop_id:
+                              type: string
+                            account_log_id:
+                              type: string
+                            trans_dt:
+                              type: string
+                            direction:
+                              type: string
+                            trans_amount:
+                              type: string
+                            balance:
+                              type: string
+                            type:
+                              type: string
+                            biz_code:
+                              type: string
+                            biz_desc:
+                              type: string
+                            trans_memo:
+                              type: string
+                            bill_source:
+                              type: string
+                            alipay_order_no:
+                              type: string
+                            merchant_order_no:
+                              type: string
+                            biz_order_no:
+                              type: string
+                            fund_bucket:
+                              type: string
+                            is_penalty:
+                              type: integer
+                      has_more:
+                        type: boolean
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+  /oa-api/scm/shop-fund-snapshot:
+    get:
+      summary: 店铺资金快照
+      description: 仅具有有效全局授权的超级管理员可读。
+      parameters:
+      - name: shop_id
+        in: query
+        required: true
+        schema:
+          type: string
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 10000
+      responses:
+        '200':
+          description: 查询成功。Decimal 金额以十进制字符串返回。
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required:
+                    - rows
+                    - has_more
+                    properties:
+                      rows:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            shop_id:
+                              type: string
+                            alipay_enabled:
+                              type: integer
+                            available_balance:
+                              type: string
+                              nullable: true
+                            freeze_amount:
+                              type: string
+                              nullable: true
+                            total_balance:
+                              type: string
+                              nullable: true
+                            bail_balance:
+                              type: string
+                              nullable: true
+                            escrow_in_transit_orders:
+                              type: string
+                            escrow_in_transit_amount:
+                              type: string
+                            balance_updated_at:
+                              type: string
+                              nullable: true
+                            balance_check_ok:
+                              type: integer
+                            latest_closed_period:
+                              type: string
+                            current_open_period:
+                              type: string
+                            current_period_state:
+                              type: string
+                            has_freight_bill:
+                              type: integer
+                            has_ad_detail:
+                              type: integer
+                            has_brushing_bill:
+                              type: integer
+                            has_dropship_bill:
+                              type: integer
+                            penalty_orders_30d:
+                              type: string
+                            overdue_unsettled_30d:
+                              type: string
+                            loss_orders_30d:
+                              type: string
+                            missing_cost_lines_30d:
+                              type: string
+                      has_more:
+                        type: boolean
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+  /oa-api/scm/shop-orders:
+    get:
+      summary: 店铺订单供应链列表
+      description: 北京时间含起止日，最长31天。运营仅可见本人和授权店铺交集，全局管理员可按人员筛选。
+      parameters:
+      - in: query
+        name: from
+        required: true
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: to
+        required: true
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: shop_id
+        required: false
+        schema:
+          type: string
+      - in: query
+        name: person_id
+        required: false
+        schema:
+          type: string
+      - in: query
+        name: q
+        required: false
+        schema:
+          type: string
+      - in: query
+        name: only_shortage
+        required: false
+        schema:
+          type: integer
+          enum:
+          - 0
+          - 1
+      - in: query
+        name: only_unshipped
+        required: false
+        schema:
+          type: integer
+          enum:
+          - 0
+          - 1
+      - in: query
+        name: only_shein
+        required: false
+        schema:
+          type: integer
+          enum:
+          - 0
+          - 1
+      - in: query
+        name: only_sixian
+        required: false
+        schema:
+          type: integer
+          enum:
+          - 0
+          - 1
+      - in: query
+        name: limit
+        required: false
+        schema:
+          type: integer
+          default: 50
+          minimum: 1
+          maximum: 200
+      - in: query
+        name: offset
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 10000
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required:
+                    - rows
+                    - has_more
+                    properties:
+                      rows:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            shop_id:
+                              type: string
+                            shop_name:
+                              type: string
+                            platform:
+                              type: string
+                            biz_order_no:
+                              type: string
+                            primary_order_id:
+                              type: string
+                            order_time:
+                              type: string
+                            pay_time:
+                              type: string
+                              nullable: true
+                            ship_time:
+                              type: string
+                              nullable: true
+                            order_status:
+                              type: string
+                            lifecycle_stage:
+                              type: string
+                            primary_person_id:
+                              type: string
+                            payable_amount:
+                              type: number
+                            rep_product_name:
+                              type: string
+                            sold_line_count:
+                              type: integer
+                            sold_sku_ids:
+                              type: string
+                            atom_sku_count:
+                              type: integer
+                            atom_sku_ids:
+                              type: string
+                            has_bom_exploded:
+                              type: integer
+                            has_shortage_sku:
+                              type: integer
+                            shortage_sku_count:
+                              type: integer
+                            min_domestic_net_qty:
+                              type: number
+                            can_transfer_from_shein:
+                              type: integer
+                            can_transfer_from_sixian:
+                              type: integer
+                            worst_action_tag:
+                              type: string
+                            net_contribution:
+                              type: number
+                              nullable: true
+                              description: 仅全局管理员
+                            supplier_names:
+                              type: string
+                              description: 仅全局管理员
+                            open_po_count:
+                              type: integer
+                              description: 仅全局管理员
+                            open_po_ids:
+                              type: string
+                              description: 仅全局管理员
+                            latest_po_ids:
+                              type: string
+                              description: 仅全局管理员
+                            latest_po_statuses:
+                              type: string
+                              description: 仅全局管理员
+                            latest_po_tracking_nos:
+                              type: string
+                              description: 仅全局管理员
+                            refreshed_at:
+                              type: string
+                              description: 快照发布时间，实时来源省略
+                            order_type:
+                              type: string
+                            jst_order_count:
+                              type: integer
+                            is_split_group:
+                              type: integer
+                            is_merged_member:
+                              type: integer
+                            real_qty:
+                              type: number
+                            collected_amount:
+                              type: number
+                            freight_amount:
+                              type: number
+                            discount_amount:
+                              type: number
+                            item_pay_total:
+                              type: number
+                            settled_time:
+                              type: string
+                              nullable: true
+                              description: 仅全局管理员
+                            last_fund_time:
+                              type: string
+                              nullable: true
+                              description: 仅全局管理员
+                            cost_verified_total:
+                              type: number
+                              description: 仅全局管理员
+                            cost_reference_total:
+                              type: number
+                              description: 仅全局管理员
+                            cost_tier_summary:
+                              type: string
+                              description: 仅全局管理员
+                            alipay_receipt_amount:
+                              type: number
+                              description: 仅全局管理员
+                            alipay_fee_commission:
+                              type: number
+                              description: 仅全局管理员
+                            alipay_fee_service:
+                              type: number
+                              description: 仅全局管理员
+                            alipay_fee_marketing:
+                              type: number
+                              description: 仅全局管理员
+                            alipay_fee_logistics:
+                              type: number
+                              description: 仅全局管理员
+                            alipay_fee_total:
+                              type: number
+                              description: 仅全局管理员
+                            alipay_refund_net:
+                              type: number
+                              description: 仅全局管理员
+                            alipay_small_pay_amount:
+                              type: number
+                              description: 仅全局管理员
+                            alipay_penalty_amount:
+                              type: number
+                              description: 仅全局管理员
+                            erp_refund_confirmed:
+                              type: number
+                              description: 仅全局管理员
+                            net_margin_rate:
+                              type: number
+                              nullable: true
+                              description: 仅全局管理员
+                            is_loss_order:
+                              type: integer
+                              description: 仅全局管理员
+                            has_penalty:
+                              type: integer
+                              description: 仅全局管理员
+                            is_overdue_unsettled:
+                              type: integer
+                              description: 仅全局管理员
+                            has_missing_cost:
+                              type: integer
+                              description: 仅全局管理员
+                            has_refund_diff:
+                              type: integer
+                              description: 仅全局管理员
+                            in_transit:
+                              type: integer
+                              description: 仅全局管理员
+                            ledger_store_id:
+                              type: string
+                              description: 仅全局管理员
+                            ledger_mapping_status:
+                              type: string
+                              description: 仅全局管理员
+                            order_ledger_period:
+                              type: string
+                              description: 仅全局管理员
+                            order_period_state:
+                              type: string
+                              description: 仅全局管理员
+                            order_period_computed_at:
+                              type: string
+                              nullable: true
+                              description: 仅全局管理员
+                            alipay_enabled:
+                              type: integer
+                              description: 仅全局管理员
+                            balance_check_ok:
+                              type: integer
+                              description: 仅全局管理员
+                            latest_closed_period:
+                              type: string
+                              description: 仅全局管理员
+                            current_open_period:
+                              type: string
+                              description: 仅全局管理员
+                            has_freight_bill:
+                              type: integer
+                              description: 仅全局管理员
+                            has_ad_detail:
+                              type: integer
+                              description: 仅全局管理员
+                            has_brushing_bill:
+                              type: integer
+                              description: 仅全局管理员
+                            has_dropship_bill:
+                              type: integer
+                              description: 仅全局管理员
+                            ledger_period_revenue:
+                              type: number
+                              nullable: true
+                              description: 仅全局管理员
+                            ledger_period_refund:
+                              type: number
+                              nullable: true
+                              description: 仅全局管理员
+                            ledger_period_platform_fee:
+                              type: number
+                              nullable: true
+                              description: 仅全局管理员
+                            ledger_period_goods_cost:
+                              type: number
+                              nullable: true
+                              description: 仅全局管理员
+                            ledger_period_freight:
+                              type: number
+                              nullable: true
+                              description: 仅全局管理员
+                            ledger_period_ad_fee:
+                              type: number
+                              nullable: true
+                              description: 仅全局管理员
+                            ledger_period_net_profit:
+                              type: number
+                              nullable: true
+                              description: 仅全局管理员
+                      has_more:
+                        type: boolean
+                      source:
+                        type: string
+                        enum:
+                        - snapshot
+                        - live
+                      scope_state:
+                        type: string
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+  /oa-api/scm/order-detail:
+    get:
+      summary: 单笔订单商品与原子 SKU 明细
+      description: 首屏快照无匹配时回退实时视图；后续页传首次响应的 source。个人角色的实时读取另经订单主归属校验。实时库存与采购仍依赖上游同步。
+      parameters:
+      - in: query
+        name: shop_id
+        required: true
+        schema:
+          type: string
+      - in: query
+        name: biz_order_no
+        required: true
+        schema:
+          type: string
+      - in: query
+        name: source
+        required: false
+        schema:
+          type: string
+          enum:
+          - live
+          - snapshot
+      - in: query
+        name: limit
+        required: false
+        schema:
+          type: integer
+          default: 50
+          minimum: 1
+          maximum: 200
+      - in: query
+        name: offset
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 10000
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required:
+                    - rows
+                    - has_more
+                    properties:
+                      rows:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            shop_id:
+                              type: string
+                            platform:
+                              type: string
+                            biz_order_no:
+                              type: string
+                            order_id:
+                              type: string
+                            sub_order_id:
+                              type: string
+                            order_time:
+                              type: string
+                            pay_time:
+                              type: string
+                              nullable: true
+                            ship_time:
+                              type: string
+                              nullable: true
+                            order_status:
+                              type: string
+                            shop_item_id:
+                              type: string
+                            sold_sku_id:
+                              type: string
+                            sold_product_name:
+                              type: string
+                            sold_qty:
+                              type: number
+                            line_pay_amount:
+                              type: number
+                            explode_source:
+                              type: string
+                            atom_sku_id:
+                              type: string
+                            atom_sku_name:
+                              type: string
+                            atom_vc_name:
+                              type: string
+                            atom_sku_class:
+                              type: string
+                            atom_qty:
+                              type: number
+                            allocated_gmv:
+                              type: number
+                            main_qty:
+                              type: number
+                            order_lock:
+                              type: number
+                            domestic_net_qty:
+                              type: number
+                            shein_wh_orderable:
+                              type: number
+                            sixian_wh_orderable:
+                              type: number
+                            real_turnover_days_7d:
+                              type: number
+                              nullable: true
+                            action_tag:
+                              type: string
+                            is_shortage_sku:
+                              type: integer
+                            allocated_cost:
+                              type: number
+                              description: 仅全局管理员
+                            effective_supplier_id:
+                              type: string
+                              nullable: true
+                              description: 仅全局管理员
+                            effective_supplier_name:
+                              type: string
+                              description: 仅全局管理员
+                            last_purchase_price:
+                              type: number
+                              nullable: true
+                              description: 仅全局管理员
+                            avg_lead_days_180d:
+                              type: number
+                              nullable: true
+                              description: 仅全局管理员
+                            open_po_count:
+                              type: string
+                              description: 仅全局管理员
+                            open_po_qty:
+                              type: number
+                              description: 仅全局管理员
+                            open_po_ids:
+                              type: string
+                              description: 仅全局管理员
+                            latest_po_id:
+                              type: string
+                              nullable: true
+                              description: 仅全局管理员
+                            latest_po_date:
+                              type: string
+                              nullable: true
+                              description: 仅全局管理员
+                            latest_po_status:
+                              type: string
+                              description: 仅全局管理员
+                            latest_po_purchaser:
+                              type: string
+                              description: 仅全局管理员
+                            latest_po_item_qty:
+                              type: number
+                              nullable: true
+                              description: 仅全局管理员
+                            latest_po_item_price:
+                              type: number
+                              nullable: true
+                              description: 仅全局管理员
+                            latest_po_total_amount:
+                              type: number
+                              nullable: true
+                              description: 仅全局管理员
+                            latest_po_in_qty:
+                              type: number
+                              nullable: true
+                              description: 仅全局管理员
+                            latest_po_on_road_qty:
+                              type: number
+                              nullable: true
+                              description: 仅全局管理员
+                            latest_po_logistics_company:
+                              type: string
+                              description: 仅全局管理员
+                            latest_po_tracking_no:
+                              type: string
+                              description: 仅全局管理员
+                            latest_io_id:
+                              type: string
+                              nullable: true
+                              description: 仅全局管理员
+                            latest_io_date:
+                              type: string
+                              nullable: true
+                              description: 仅全局管理员
+                            latest_io_price:
+                              type: number
+                              nullable: true
+                              description: 仅全局管理员
+                            latest_io_audit_status:
+                              type: string
+                              description: 仅全局管理员
+                            refreshed_at:
+                              type: string
+                              description: 快照发布时间，实时来源省略
+                            shop_name:
+                              type: string
+                              description: 快照来源提供
+                            primary_person_id:
+                              type: string
+                              description: 快照来源提供
+                            lifecycle_stage:
+                              type: string
+                              description: 快照来源提供
+                            order_type:
+                              type: string
+                            order_payable_amount:
+                              type: number
+                            order_collected_amount:
+                              type: number
+                            order_freight_amount:
+                              type: number
+                            order_discount_amount:
+                              type: number
+                            unit_price:
+                              type: number
+                              nullable: true
+                            line_amount:
+                              type: number
+                              nullable: true
+                            is_gift:
+                              type: integer
+                            unit_cost:
+                              type: number
+                              nullable: true
+                              description: 仅全局管理员
+                            line_cost_amount:
+                              type: number
+                              nullable: true
+                              description: 仅全局管理员
+                            cost_source:
+                              type: string
+                              description: 仅全局管理员
+                            cost_tier:
+                              type: string
+                              description: 仅全局管理员
+                      has_more:
+                        type: boolean
+                      source:
+                        type: string
+                        enum:
+                        - snapshot
+                        - live
+                      scope_state:
+                        type: string
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+  /oa-api/scm/listing-links:
+    get:
+      summary: 店铺商品链接穿透
+      description: 全局返回30天链接视图，个人仅按可见订单行计算7天和30天指标。
+      parameters:
+      - in: query
+        name: shop_id
+        required: false
+        schema:
+          type: string
+      - in: query
+        name: shop_item_id
+        required: false
+        schema:
+          type: string
+      - in: query
+        name: only_shortage
+        required: false
+        schema:
+          type: integer
+          enum:
+          - 0
+          - 1
+      - in: query
+        name: q
+        required: false
+        schema:
+          type: string
+      - in: query
+        name: limit
+        required: false
+        schema:
+          type: integer
+          default: 50
+          minimum: 1
+          maximum: 200
+      - in: query
+        name: offset
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 10000
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required:
+                    - rows
+                    - has_more
+                    properties:
+                      rows:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            shop_id:
+                              type: string
+                            shop_name:
+                              type: string
+                            platform:
+                              type: string
+                            shop_item_id:
+                              type: string
+                            sold_sku_id:
+                              type: string
+                            sold_product_name:
+                              type: string
+                            explode_source:
+                              type: string
+                            atom_sku_id:
+                              type: string
+                            atom_sku_name:
+                              type: string
+                            atom_vc_name:
+                              type: string
+                            action_tag:
+                              type: string
+                            is_shortage_sku:
+                              type: integer
+                            order_count_7d:
+                              type: integer
+                            order_count_30d:
+                              type: integer
+                            sold_qty_7d:
+                              type: number
+                            atom_qty_7d:
+                              type: number
+                            gmv_7d:
+                              type: number
+                            gmv_30d:
+                              type: number
+                            main_qty:
+                              type: number
+                            order_lock:
+                              type: number
+                            domestic_net_qty:
+                              type: number
+                            shein_wh_orderable:
+                              type: number
+                            sixian_wh_orderable:
+                              type: number
+                            real_turnover_days_7d:
+                              type: number
+                              nullable: true
+                            gross_profit_30d:
+                              type: number
+                              description: 仅全局管理员
+                            gross_margin_pct_30d:
+                              type: number
+                              nullable: true
+                              description: 仅全局管理员
+                            effective_supplier_id:
+                              type: string
+                              nullable: true
+                              description: 仅全局管理员
+                            effective_supplier_name:
+                              type: string
+                              description: 仅全局管理员
+                            last_purchase_price:
+                              type: number
+                              nullable: true
+                              description: 仅全局管理员
+                            open_po_count:
+                              type: string
+                              description: 仅全局管理员
+                            open_po_qty:
+                              type: number
+                              description: 仅全局管理员
+                            open_po_ids:
+                              type: string
+                              description: 仅全局管理员
+                            latest_po_id:
+                              type: string
+                              nullable: true
+                              description: 仅全局管理员
+                            latest_po_date:
+                              type: string
+                              nullable: true
+                              description: 仅全局管理员
+                            latest_po_status:
+                              type: string
+                              description: 仅全局管理员
+                            latest_po_purchaser:
+                              type: string
+                              description: 仅全局管理员
+                            latest_po_tracking_no:
+                              type: string
+                              description: 仅全局管理员
+                            latest_io_id:
+                              type: string
+                              nullable: true
+                              description: 仅全局管理员
+                            latest_io_date:
+                              type: string
+                              nullable: true
+                              description: 仅全局管理员
+                            refreshed_at:
+                              type: string
+                              description: 快照发布时间，实时来源省略
+                      has_more:
+                        type: boolean
+                      source:
+                        type: string
+                        enum:
+                        - snapshot
+                        - live
+                      scope_state:
+                        type: string
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+  /oa-api/scm/purchase-order-detail:
+    get:
+      summary: 完整采购单详情
+      description: 仅全局管理员。三段并行读取，失败时整体报错。无采购单返回404，无入库记录返回空数组。
+      parameters:
+      - in: query
+        name: po_id
+        required: true
+        schema:
+          type: integer
+          format: int64
+          minimum: 1
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required:
+                    - header
+                    - items
+                    - inouts
+                    properties:
+                      header:
+                        allOf:
+                        - $ref: '#/paths/~1oa-api~1scm~1purchase-order-list/get/responses/200/content/application~1json/schema/properties/data/properties/rows/items'
+                        - type: object
+                          properties:
+                            sub_type:
+                              type: string
+                            term:
+                              type: string
+                      items:
+                        type: array
+                        items:
+                          $ref: '#/paths/~1oa-api~1scm~1purchase-order-items/get/responses/200/content/application~1json/schema/properties/data/properties/rows/items'
+                      inouts:
+                        type: array
+                        items:
+                          $ref: '#/paths/~1oa-api~1scm~1purchase-inouts/get/responses/200/content/application~1json/schema/properties/data/properties/rows/items'
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+        '404':
+          $ref: '#/components/responses/HTTP404'
+  /oa-api/scm/purchase-order-list:
+    get:
+      summary: 采购单分页列表
+      description: 全局管理员可读，其他账号无法读取采购及核销数据。 北京时间含起止日，最长31天，支持精确采购单号。
+      parameters:
+      - {in: query, name: q, schema: {type: string}, description: 单号或供应商或运单号}
+      - {in: query, name: purchaser_name, schema: {type: string}, description: 采购员精确匹配}
+      - in: query
+        name: from
+        required: true
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: to
+        required: true
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: status
+        required: false
+        schema:
+          type: string
+      - in: query
+        name: seller_id
+        required: false
+        schema:
+          type: integer
+          format: int64
+          minimum: 1
+      - in: query
+        name: po_id
+        required: false
+        schema:
+          type: integer
+          format: int64
+          minimum: 1
+      - in: query
+        name: limit
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      - in: query
+        name: offset
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 10000
+          default: 0
+      responses:
+        '200':
+          description: 成功，金额和数量的 Decimal 字段以十进制字符串返回。
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: object
+                    required:
+                    - rows
+                    - has_more
+                    properties:
+                      rows:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            po_id:
+                              type: string
+                              x-clickhouse-type: Int64
+                            po_type:
+                              type: string
+                              x-clickhouse-type: String
+                            item_type:
+                              type: string
+                              x-clickhouse-type: String
+                            status:
+                              type: string
+                              x-clickhouse-type: String
+                            po_date:
+                              type: string
+                              x-clickhouse-type: Nullable(DateTime)
+                              nullable: true
+                            seller_id:
+                              type: string
+                              x-clickhouse-type: Nullable(Int64)
+                              nullable: true
+                            seller_name:
+                              type: string
+                              x-clickhouse-type: String
+                            purchaser_name:
+                              type: string
+                              x-clickhouse-type: String
+                            creator_name:
+                              type: string
+                              x-clickhouse-type: String
+                            wms_name:
+                              type: string
+                              x-clickhouse-type: String
+                            item_count:
+                              type: integer
+                              x-clickhouse-type: Int32
+                            total_qty:
+                              type: string
+                              x-clickhouse-type: Decimal(18, 4)
+                            total_amount:
+                              type: string
+                              x-clickhouse-type: Decimal(18, 4)
+                            in_qty:
+                              type: string
+                              x-clickhouse-type: Decimal(18, 4)
+                            on_road_qty:
+                              type: string
+                              x-clickhouse-type: Decimal(18, 4)
+                            logistics_company:
+                              type: string
+                              x-clickhouse-type: String
+                            l_id:
+                              type: string
+                              x-clickhouse-type: String
+                            remark:
+                              type: string
+                              x-clickhouse-type: String
+                            modify_date:
+                              type: string
+                              x-clickhouse-type: Nullable(DateTime)
+                              nullable: true
+                      has_more:
+                        type: boolean
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+  /oa-api/scm/purchase-order-items:
+    get:
+      summary: 采购单商品明细
+      description: 全局管理员可读，其他账号无法读取采购及核销数据。
+      parameters:
+      - in: query
+        name: po_id
+        required: true
+        schema:
+          type: integer
+          format: int64
+          minimum: 1
+      - in: query
+        name: limit
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      - in: query
+        name: offset
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 10000
+          default: 0
+      responses:
+        '200':
+          description: 成功，金额和数量的 Decimal 字段以十进制字符串返回。
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: object
+                    required:
+                    - rows
+                    - has_more
+                    properties:
+                      rows:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            poi_id:
+                              type: string
+                              x-clickhouse-type: Int64
+                            po_id:
+                              type: string
+                              x-clickhouse-type: Int64
+                            sku_id:
+                              type: string
+                              x-clickhouse-type: String
+                            sku_name:
+                              type: string
+                              x-clickhouse-type: String
+                            properties_value:
+                              type: string
+                              x-clickhouse-type: String
+                            qty:
+                              type: string
+                              x-clickhouse-type: Decimal(18, 4)
+                            cost_price:
+                              type: string
+                              x-clickhouse-type: Nullable(Decimal(18, 4))
+                              nullable: true
+                            cost_amount:
+                              type: string
+                              x-clickhouse-type: Nullable(Decimal(18, 4))
+                              nullable: true
+                            wms_name:
+                              type: string
+                              x-clickhouse-type: String
+                            item_remark:
+                              type: string
+                              x-clickhouse-type: String
+                      has_more:
+                        type: boolean
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+  /oa-api/scm/purchase-inouts:
+    get:
+      summary: 采购单关联进出仓与核销记录
+      description: 全局管理员可读，其他账号无法读取采购及核销数据。
+      parameters:
+      - in: query
+        name: po_id
+        required: true
+        schema:
+          type: integer
+          format: int64
+          minimum: 1
+      - in: query
+        name: limit
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      - in: query
+        name: offset
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 10000
+          default: 0
+      responses:
+        '200':
+          description: 成功，金额和数量的 Decimal 字段以十进制字符串返回。
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: object
+                    required:
+                    - rows
+                    - has_more
+                    properties:
+                      rows:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            io_id:
+                              type: string
+                              x-clickhouse-type: Int64
+                            inout_type:
+                              type: string
+                              x-clickhouse-type: String
+                            io_status:
+                              type: string
+                              x-clickhouse-type: String
+                            io_date:
+                              type: string
+                              x-clickhouse-type: Nullable(DateTime)
+                              nullable: true
+                            po_id:
+                              type: string
+                              x-clickhouse-type: Nullable(Int64)
+                              nullable: true
+                            seller_name:
+                              type: string
+                              x-clickhouse-type: String
+                            purchaser_name:
+                              type: string
+                              x-clickhouse-type: String
+                            wh_name:
+                              type: string
+                              x-clickhouse-type: String
+                            wms_name:
+                              type: string
+                              x-clickhouse-type: String
+                            finance_audit_status:
+                              type: string
+                              x-clickhouse-type: String
+                            finance_audit_date:
+                              type: string
+                              x-clickhouse-type: Nullable(DateTime)
+                              nullable: true
+                            item_count:
+                              type: integer
+                              x-clickhouse-type: Int32
+                            total_qty:
+                              type: string
+                              x-clickhouse-type: Decimal(18, 4)
+                            total_cost_amount:
+                              type: string
+                              x-clickhouse-type: Decimal(18, 4)
+                            total_writeoff_amount:
+                              type: string
+                              x-clickhouse-type: Decimal(18, 4)
+                            total_remain_cost_amount:
+                              type: string
+                              x-clickhouse-type: Decimal(18, 4)
+                            remark:
+                              type: string
+                              x-clickhouse-type: String
+                      has_more:
+                        type: boolean
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+  /oa-api/scm/purchase-inout-items:
+    get:
+      summary: 进出仓行明细与 SKU 历史入库价
+      description: 全局管理员可读，其他账号无法读取采购及核销数据。 io_id 和 sku 至少提供一项，同时提供时按交集查询。
+      parameters:
+      - in: query
+        name: io_id
+        required: false
+        schema:
+          type: integer
+          format: int64
+          minimum: 1
+      - in: query
+        name: sku
+        required: false
+        schema:
+          type: string
+      - in: query
+        name: limit
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      - in: query
+        name: offset
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 10000
+          default: 0
+      responses:
+        '200':
+          description: 成功，金额和数量的 Decimal 字段以十进制字符串返回。
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: object
+                    required:
+                    - rows
+                    - has_more
+                    properties:
+                      rows:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            ioi_id:
+                              type: string
+                              x-clickhouse-type: Int64
+                            io_id:
+                              type: string
+                              x-clickhouse-type: Int64
+                            po_id:
+                              type: string
+                              x-clickhouse-type: Nullable(Int64)
+                              nullable: true
+                            inout_type:
+                              type: string
+                              x-clickhouse-type: String
+                            io_date:
+                              type: string
+                              x-clickhouse-type: Nullable(DateTime)
+                              nullable: true
+                            seller_name:
+                              type: string
+                              x-clickhouse-type: String
+                            purchaser_name:
+                              type: string
+                              x-clickhouse-type: String
+                            wms_name:
+                              type: string
+                              x-clickhouse-type: String
+                            sku_id:
+                              type: string
+                              x-clickhouse-type: String
+                            sku_name:
+                              type: string
+                              x-clickhouse-type: String
+                            qty:
+                              type: string
+                              x-clickhouse-type: Decimal(18, 4)
+                            remain_qty:
+                              type: string
+                              x-clickhouse-type: Decimal(18, 4)
+                            write_off_qty:
+                              type: string
+                              x-clickhouse-type: Decimal(18, 4)
+                            currency_price:
+                              type: string
+                              x-clickhouse-type: Nullable(Decimal(18, 4))
+                              nullable: true
+                            sku_cost_price:
+                              type: string
+                              x-clickhouse-type: Nullable(Decimal(18, 4))
+                              nullable: true
+                            cost_amount:
+                              type: string
+                              x-clickhouse-type: Nullable(Decimal(18, 4))
+                              nullable: true
+                            write_off_amount:
+                              type: string
+                              x-clickhouse-type: Nullable(Decimal(18, 4))
+                              nullable: true
+                            remain_cost_amount:
+                              type: string
+                              x-clickhouse-type: Nullable(Decimal(18, 4))
+                              nullable: true
+                            finance_audit_status:
+                              type: string
+                              x-clickhouse-type: String
+                            aging_days:
+                              type: integer
+                              x-clickhouse-type: Nullable(Int32)
+                              nullable: true
+                      has_more:
+                        type: boolean
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+  /oa-api/scm/overview:
+    get:
+      summary: 查询 v_scm_dashboard_overview
+      description: 需要全局管理员授权。
+      parameters:
+      - in: query
+        name: limit
+        required: false
+        schema:
+          type: integer
+          default: 50
+          minimum: 1
+          maximum: 200
+      - in: query
+        name: offset
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 10000
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required:
+                    - rows
+                    - has_more
+                    properties:
+                      rows:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            metric_group:
+                              type: string
+                              x-clickhouse-type: LowCardinality(String)
+                            bucket_key:
+                              type: string
+                              x-clickhouse-type: String
+                            sku_count:
+                              type: string
+                              x-clickhouse-type: UInt64
+                            order_row_count:
+                              type: string
+                              x-clickhouse-type: UInt64
+                            gmv_30d:
+                              type: number
+                              x-clickhouse-type: Float64
+                            cost_30d:
+                              type: number
+                              x-clickhouse-type: Float64
+                            gross_profit_30d:
+                              type: number
+                              x-clickhouse-type: Float64
+                            inventory_value_cny:
+                              type: number
+                              x-clickhouse-type: Float64
+                            open_po_amount_cny:
+                              type: number
+                              x-clickhouse-type: Float64
+                            linked_gmv_30d:
+                              type: number
+                              x-clickhouse-type: Float64
+                            linked_gmv_pct_30d:
+                              type: number
+                              x-clickhouse-type: Float64
+                            refreshed_at:
+                              type: string
+                              x-clickhouse-type: DateTime
+                      has_more:
+                        type: boolean
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+  /oa-api/scm/skus:
+    get:
+      summary: 查询 v_sku_360
+      description: 需要全局管理员授权。
+      parameters:
+      - in: query
+        name: limit
+        required: false
+        schema:
+          type: integer
+          default: 50
+          minimum: 1
+          maximum: 200
+      - in: query
+        name: offset
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 10000
+      - in: query
+        name: q
+        required: false
+        schema:
+          type: string
+      - in: query
+        name: tag
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required:
+                    - rows
+                    - has_more
+                    properties:
+                      rows:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            sku_id:
+                              type: string
+                              x-clickhouse-type: String
+                            i_id:
+                              type: string
+                              x-clickhouse-type: String
+                            sku_name:
+                              type: string
+                              x-clickhouse-type: String
+                            vc_name:
+                              type: string
+                              x-clickhouse-type: String
+                            sku_class:
+                              type: string
+                              x-clickhouse-type: LowCardinality(String)
+                            action_tag:
+                              type: string
+                              x-clickhouse-type: LowCardinality(String)
+                            real_direct_qty_7d:
+                              type: number
+                              x-clickhouse-type: Float64
+                            real_combine_qty_7d:
+                              type: number
+                              x-clickhouse-type: Float64
+                            real_kit_qty_7d:
+                              type: number
+                              x-clickhouse-type: Float64
+                            real_total_qty_7d:
+                              type: number
+                              x-clickhouse-type: Float64
+                            real_total_qty_30d:
+                              type: number
+                              x-clickhouse-type: Float64
+                            real_gmv_30d:
+                              type: number
+                              x-clickhouse-type: Float64
+                            real_cost_30d:
+                              type: number
+                              x-clickhouse-type: Float64
+                            real_gross_profit_30d:
+                              type: number
+                              x-clickhouse-type: Float64
+                            real_gross_margin_pct_30d:
+                              type: number
+                              x-clickhouse-type: Nullable(Float64)
+                              nullable: true
+                            main_qty:
+                              type: number
+                              x-clickhouse-type: Float64
+                            order_lock:
+                              type: number
+                              x-clickhouse-type: Float64
+                            domestic_net_qty:
+                              type: number
+                              x-clickhouse-type: Float64
+                            shein_wh_orderable:
+                              type: number
+                              x-clickhouse-type: Float64
+                            sixian_wh_orderable:
+                              type: number
+                              x-clickhouse-type: Float64
+                            foil_wh_qty:
+                              type: number
+                              x-clickhouse-type: Float64
+                            all_wh_total_qty:
+                              type: number
+                              x-clickhouse-type: Float64
+                            open_po_count:
+                              type: integer
+                              x-clickhouse-type: Int32
+                            open_po_qty:
+                              type: number
+                              x-clickhouse-type: Float64
+                            open_po_ids:
+                              type: string
+                              x-clickhouse-type: String
+                            effective_supplier_id:
+                              type: string
+                              x-clickhouse-type: Nullable(Int64)
+                              nullable: true
+                            effective_supplier_name:
+                              type: string
+                              x-clickhouse-type: String
+                            last_purchase_price:
+                              type: number
+                              x-clickhouse-type: Nullable(Float64)
+                              nullable: true
+                            avg_purchase_price_90d:
+                              type: number
+                              x-clickhouse-type: Nullable(Float64)
+                              nullable: true
+                            price_change_pct_vs_90d:
+                              type: number
+                              x-clickhouse-type: Nullable(Float64)
+                              nullable: true
+                            avg_lead_days_180d:
+                              type: number
+                              x-clickhouse-type: Nullable(Float64)
+                              nullable: true
+                            inventory_value_cny:
+                              type: number
+                              x-clickhouse-type: Float64
+                            real_turnover_days_7d:
+                              type: number
+                              x-clickhouse-type: Nullable(Float64)
+                              nullable: true
+                            kit_count:
+                              type: integer
+                              x-clickhouse-type: UInt32
+                            combine_parent_count:
+                              type: integer
+                              x-clickhouse-type: UInt32
+                            synced_at:
+                              type: string
+                              x-clickhouse-type: DateTime
+                            refreshed_at:
+                              type: string
+                              x-clickhouse-type: DateTime
+                      has_more:
+                        type: boolean
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+  /oa-api/scm/suppliers:
+    get:
+      summary: 查询 v_supplier_360
+      description: 需要全局管理员授权。
+      parameters:
+      - in: query
+        name: limit
+        required: false
+        schema:
+          type: integer
+          default: 50
+          minimum: 1
+          maximum: 200
+      - in: query
+        name: offset
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 10000
+      - in: query
+        name: q
+        required: false
+        schema:
+          type: string
+      - in: query
+        name: only_active
+        required: false
+        schema:
+          type: integer
+          enum:
+          - 0
+          - 1
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required:
+                    - rows
+                    - has_more
+                    properties:
+                      rows:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            supplier_id:
+                              type: string
+                              x-clickhouse-type: Int64
+                            supplier_name:
+                              type: string
+                              x-clickhouse-type: String
+                            group_name:
+                              type: string
+                              x-clickhouse-type: String
+                            pay_method:
+                              type: string
+                              x-clickhouse-type: String
+                            purchased_skus_365d:
+                              type: integer
+                              x-clickhouse-type: Int32
+                            purchase_amount_90d:
+                              type: number
+                              x-clickhouse-type: Float64
+                            purchase_amount_365d:
+                              type: number
+                              x-clickhouse-type: Float64
+                            return_rate_90d_pct:
+                              type: number
+                              x-clickhouse-type: Nullable(Float64)
+                              nullable: true
+                            avg_lead_days_180d:
+                              type: number
+                              x-clickhouse-type: Nullable(Float64)
+                              nullable: true
+                            open_po_count:
+                              type: integer
+                              x-clickhouse-type: Int32
+                            open_po_qty:
+                              type: number
+                              x-clickhouse-type: Float64
+                            open_po_amount:
+                              type: number
+                              x-clickhouse-type: Float64
+                            last_in_date:
+                              type: string
+                              x-clickhouse-type: Nullable(DateTime)
+                              nullable: true
+                            linked_sku_count:
+                              type: integer
+                              x-clickhouse-type: UInt32
+                            active_sold_skus_30d:
+                              type: integer
+                              x-clickhouse-type: UInt32
+                            inventory_value_cny:
+                              type: number
+                              x-clickhouse-type: Float64
+                            downstream_gmv_30d:
+                              type: number
+                              x-clickhouse-type: Float64
+                            downstream_cost_30d:
+                              type: number
+                              x-clickhouse-type: Float64
+                            downstream_gross_profit_30d:
+                              type: number
+                              x-clickhouse-type: Float64
+                            downstream_margin_pct_30d:
+                              type: number
+                              x-clickhouse-type: Nullable(Float64)
+                              nullable: true
+                            urgent_shortage_skus:
+                              type: integer
+                              x-clickhouse-type: UInt32
+                            overstock_skus:
+                              type: integer
+                              x-clickhouse-type: UInt32
+                            refreshed_at:
+                              type: string
+                              x-clickhouse-type: DateTime
+                      has_more:
+                        type: boolean
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+  /oa-api/scm/shop-skus:
+    get:
+      summary: 查询 v_scm_shop_sku_30d
+      description: 运营仅可见本人主归属和授权店铺的交集，金额成本、毛利和采购字段仅对全局管理员返回。
+      parameters:
+      - in: query
+        name: limit
+        required: false
+        schema:
+          type: integer
+          default: 50
+          minimum: 1
+          maximum: 200
+      - in: query
+        name: offset
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 10000
+      - in: query
+        name: q
+        required: false
+        schema:
+          type: string
+      - in: query
+        name: tag
+        required: false
+        schema:
+          type: string
+      - in: query
+        name: shop_id
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required:
+                    - rows
+                    - has_more
+                    properties:
+                      rows:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            shop_id:
+                              type: string
+                              x-clickhouse-type: String
+                            platform:
+                              type: string
+                              x-clickhouse-type: LowCardinality(String)
+                            primary_person_id:
+                              type: string
+                              x-clickhouse-type: String
+                            atom_sku_id:
+                              type: string
+                              x-clickhouse-type: String
+                            sku_name:
+                              type: string
+                              x-clickhouse-type: String
+                            action_tag:
+                              type: string
+                              x-clickhouse-type: LowCardinality(String)
+                            qty_7d:
+                              type: number
+                              x-clickhouse-type: Float64
+                            qty_30d:
+                              type: number
+                              x-clickhouse-type: Float64
+                            gmv_7d:
+                              type: number
+                              x-clickhouse-type: Float64
+                            gmv_30d:
+                              type: number
+                              x-clickhouse-type: Float64
+                            order_count_30d:
+                              type: integer
+                              x-clickhouse-type: UInt32
+                            main_qty:
+                              type: number
+                              x-clickhouse-type: Float64
+                            domestic_net_qty:
+                              type: number
+                              x-clickhouse-type: Float64
+                            shein_wh_orderable:
+                              type: number
+                              x-clickhouse-type: Float64
+                            sixian_wh_orderable:
+                              type: number
+                              x-clickhouse-type: Float64
+                            open_po_qty:
+                              type: number
+                              x-clickhouse-type: Float64
+                            real_turnover_days_7d:
+                              type: number
+                              x-clickhouse-type: Nullable(Float64)
+                              nullable: true
+                            refreshed_at:
+                              type: string
+                              x-clickhouse-type: DateTime
+                            cost_30d:
+                              type: number
+                              x-clickhouse-type: Float64
+                            gross_profit_30d:
+                              type: number
+                              x-clickhouse-type: Float64
+                            gross_margin_pct_30d:
+                              type: number
+                              x-clickhouse-type: Nullable(Float64)
+                              nullable: true
+                            open_po_ids:
+                              type: string
+                              x-clickhouse-type: String
+                            effective_supplier_name:
+                              type: string
+                              x-clickhouse-type: String
+                      has_more:
+                        type: boolean
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+  /oa-api/scm/freshness:
+    get:
+      summary: 查询 v_scm_freshness
+      description: 运营或全局管理员可见。
+      parameters:
+      - in: query
+        name: limit
+        required: false
+        schema:
+          type: integer
+          default: 50
+          minimum: 1
+          maximum: 200
+      - in: query
+        name: offset
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 10000
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required:
+                    - rows
+                    - has_more
+                    properties:
+                      rows:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            domain:
+                              type: string
+                              x-clickhouse-type: String
+                            generation:
+                              type: string
+                              x-clickhouse-type: UInt64
+                            published_at:
+                              type: string
+                              x-clickhouse-type: DateTime
+                      has_more:
+                        type: boolean
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+  /oa-api/scm/warehouses:
+    get:
+      summary: 查询 v_scm_wh_inventory
+      description: 需要全局管理员授权。
+      parameters:
+      - in: query
+        name: limit
+        required: false
+        schema:
+          type: integer
+          default: 50
+          minimum: 1
+          maximum: 200
+      - in: query
+        name: offset
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 10000
+      - in: query
+        name: sku
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required:
+                    - rows
+                    - has_more
+                    properties:
+                      rows:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            sku_id:
+                              type: string
+                              x-clickhouse-type: String
+                            wms_co_id:
+                              type: string
+                              x-clickhouse-type: Int64
+                            wms_co_name:
+                              type: string
+                              x-clickhouse-type: String
+                            qty:
+                              type: number
+                              x-clickhouse-type: Decimal(18, 4)
+                            order_lock:
+                              type: number
+                              x-clickhouse-type: Decimal(18, 4)
+                            order_able:
+                              type: number
+                              x-clickhouse-type: Decimal(18, 4)
+                            purchase_qty:
+                              type: number
+                              x-clickhouse-type: Decimal(18, 4)
+                            in_qty:
+                              type: number
+                              x-clickhouse-type: Decimal(18, 4)
+                            allocate_qty:
+                              type: number
+                              x-clickhouse-type: Decimal(18, 4)
+                            defective_qty:
+                              type: number
+                              x-clickhouse-type: Decimal(18, 4)
+                            synced_at:
+                              type: string
+                              x-clickhouse-type: DateTime
+                      has_more:
+                        type: boolean
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+  /oa-api/scm/purchase-orders:
+    get:
+      summary: 查询 v_scm_open_po_line
+      description: 需要全局管理员授权。 sku或supplier_id至少一项。
+      parameters:
+      - in: query
+        name: limit
+        required: false
+        schema:
+          type: integer
+          default: 50
+          minimum: 1
+          maximum: 200
+      - in: query
+        name: offset
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 10000
+      - in: query
+        name: sku
+        required: false
+        schema:
+          type: string
+      - in: query
+        name: supplier_id
+        required: false
+        schema:
+          type: integer
+          format: int64
+          minimum: 1
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required:
+                    - rows
+                    - has_more
+                    properties:
+                      rows:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            sku_id:
+                              type: string
+                              x-clickhouse-type: String
+                            po_id:
+                              type: string
+                              x-clickhouse-type: Int64
+                            po_type:
+                              type: string
+                              x-clickhouse-type: String
+                            po_date:
+                              type: string
+                              x-clickhouse-type: Nullable(DateTime)
+                              nullable: true
+                            status:
+                              type: string
+                              x-clickhouse-type: String
+                            seller_id:
+                              type: string
+                              x-clickhouse-type: Nullable(Int64)
+                              nullable: true
+                            seller_name:
+                              type: string
+                              x-clickhouse-type: String
+                            purchaser_name:
+                              type: string
+                              x-clickhouse-type: String
+                            wms_name:
+                              type: string
+                              x-clickhouse-type: String
+                            order_qty:
+                              type: number
+                              x-clickhouse-type: Decimal(18, 4)
+                            in_qty:
+                              type: number
+                              x-clickhouse-type: Decimal(18, 4)
+                            remain_qty:
+                              type: number
+                              x-clickhouse-type: Decimal(18, 4)
+                            cost_price:
+                              type: number
+                              x-clickhouse-type: Nullable(Decimal(18, 4))
+                              nullable: true
+                            cost_amount:
+                              type: number
+                              x-clickhouse-type: Nullable(Decimal(18, 4))
+                              nullable: true
+                            open_days:
+                              type: integer
+                              x-clickhouse-type: Int32
+                      has_more:
+                        type: boolean
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+  /oa-api/scm/bom:
+    get:
+      summary: 查询 v_scm_manufacture_bom
+      description: 需要全局管理员授权。
+      parameters:
+      - in: query
+        name: limit
+        required: false
+        schema:
+          type: integer
+          default: 50
+          minimum: 1
+          maximum: 200
+      - in: query
+        name: offset
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 10000
+      - in: query
+        name: sku
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required:
+                    - rows
+                    - has_more
+                    properties:
+                      rows:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            parent_sku_id:
+                              type: string
+                              x-clickhouse-type: String
+                            parent_name:
+                              type: string
+                              x-clickhouse-type: String
+                            component_sku_id:
+                              type: string
+                              x-clickhouse-type: String
+                            component_name:
+                              type: string
+                              x-clickhouse-type: String
+                            rm_qty:
+                              type: number
+                              x-clickhouse-type: Decimal(18, 4)
+                            unit_price:
+                              type: number
+                              x-clickhouse-type: Nullable(Decimal(18, 6))
+                              nullable: true
+                            synced_at:
+                              type: string
+                              x-clickhouse-type: DateTime
+                      has_more:
+                        type: boolean
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+  /oa-api/scm/combinations:
+    get:
+      summary: 查询 v_scm_combine_sku_item
+      description: 需要全局管理员授权。
+      parameters:
+      - in: query
+        name: limit
+        required: false
+        schema:
+          type: integer
+          default: 50
+          minimum: 1
+          maximum: 200
+      - in: query
+        name: offset
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 10000
+      - in: query
+        name: sku
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required:
+                    - rows
+                    - has_more
+                    properties:
+                      rows:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            combine_sku_id:
+                              type: string
+                              x-clickhouse-type: String
+                            src_sku_id:
+                              type: string
+                              x-clickhouse-type: String
+                            src_name:
+                              type: string
+                              x-clickhouse-type: String
+                            per_unit:
+                              type: number
+                              x-clickhouse-type: Decimal(18, 4)
+                            enabled:
+                              type: integer
+                              x-clickhouse-type: Int8
+                            synced_at:
+                              type: string
+                              x-clickhouse-type: DateTime
+                      has_more:
+                        type: boolean
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+  /oa-api/scm/bottlenecks:
+    get:
+      summary: 查询 v_scm_kit_bottleneck
+      description: 需要全局管理员授权。
+      parameters:
+      - in: query
+        name: limit
+        required: false
+        schema:
+          type: integer
+          default: 50
+          minimum: 1
+          maximum: 200
+      - in: query
+        name: offset
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 10000
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required:
+                    - rows
+                    - has_more
+                    properties:
+                      rows:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            sku_id:
+                              type: string
+                              x-clickhouse-type: String
+                            sku_name:
+                              type: string
+                              x-clickhouse-type: String
+                            kit_count:
+                              type: integer
+                              x-clickhouse-type: UInt32
+                            demand_7d_total:
+                              type: number
+                              x-clickhouse-type: Float64
+                            main_qty:
+                              type: number
+                              x-clickhouse-type: Float64
+                            domestic_net_qty:
+                              type: number
+                              x-clickhouse-type: Float64
+                            purchase_qty:
+                              type: number
+                              x-clickhouse-type: Float64
+                            turnover_days_7d:
+                              type: number
+                              x-clickhouse-type: Nullable(Float64)
+                              nullable: true
+                            supplier_name:
+                              type: string
+                              x-clickhouse-type: String
+                            synced_at:
+                              type: string
+                              x-clickhouse-type: DateTime
+                      has_more:
+                        type: boolean
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+  /oa-api/scm/allocations:
+    get:
+      summary: 查询 v_scm_allocate
+      description: 需要全局管理员授权。 北京时间含起止日，最长31天。
+      parameters:
+      - in: query
+        name: limit
+        required: false
+        schema:
+          type: integer
+          default: 50
+          minimum: 1
+          maximum: 200
+      - in: query
+        name: offset
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 10000
+      - in: query
+        name: from
+        required: true
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: to
+        required: true
+        schema:
+          type: string
+          format: date
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required:
+                    - rows
+                    - has_more
+                    properties:
+                      rows:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            io_id:
+                              type: string
+                              x-clickhouse-type: Int64
+                            direction:
+                              type: string
+                              x-clickhouse-type: String
+                            io_date:
+                              type: string
+                              x-clickhouse-type: Nullable(DateTime)
+                              nullable: true
+                            link_io_id:
+                              type: string
+                              x-clickhouse-type: Nullable(Int64)
+                              nullable: true
+                            status:
+                              type: string
+                              x-clickhouse-type: String
+                            wms_co_id:
+                              type: string
+                              x-clickhouse-type: Nullable(Int64)
+                              nullable: true
+                            wms_co_name:
+                              type: string
+                              x-clickhouse-type: String
+                            warehouse:
+                              type: string
+                              x-clickhouse-type: String
+                            link_warehouse:
+                              type: string
+                              x-clickhouse-type: String
+                            total_qty:
+                              type: number
+                              x-clickhouse-type: Decimal(18, 4)
+                            total_sku_ids:
+                              type: integer
+                              x-clickhouse-type: Nullable(Int32)
+                              nullable: true
+                            total_amount:
+                              type: number
+                              x-clickhouse-type: Nullable(Decimal(18, 4))
+                              nullable: true
+                            synced_at:
+                              type: string
+                              x-clickhouse-type: DateTime
+                      has_more:
+                        type: boolean
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+  /oa-api/scm/exploded-lines:
+    get:
+      summary: 查询 v_order_line_bom_exploded
+      description: 需要全局管理员授权。 北京时间含起止日，最长31天。 sku或shop_id至少一项。
+      parameters:
+      - in: query
+        name: limit
+        required: false
+        schema:
+          type: integer
+          default: 50
+          minimum: 1
+          maximum: 200
+      - in: query
+        name: offset
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 10000
+      - in: query
+        name: from
+        required: true
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: to
+        required: true
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: shop_id
+        required: false
+        schema:
+          type: string
+      - in: query
+        name: sku
+        required: false
+        schema:
+          type: string
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required:
+                    - rows
+                    - has_more
+                    properties:
+                      rows:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            order_id:
+                              type: string
+                              x-clickhouse-type: String
+                            sub_order_id:
+                              type: string
+                              x-clickhouse-type: String
+                            shop_id:
+                              type: string
+                              x-clickhouse-type: String
+                            platform:
+                              type: string
+                              x-clickhouse-type: String
+                            order_time:
+                              type: string
+                              x-clickhouse-type: DateTime
+                            sold_sku_id:
+                              type: string
+                              x-clickhouse-type: String
+                            atom_sku_id:
+                              type: string
+                              x-clickhouse-type: String
+                            atom_qty:
+                              type: number
+                              x-clickhouse-type: Float64
+                            allocated_gmv:
+                              type: number
+                              x-clickhouse-type: Float64
+                            allocated_cost:
+                              type: number
+                              x-clickhouse-type: Float64
+                            explode_source:
+                              type: string
+                              x-clickhouse-type: String
+                      has_more:
+                        type: boolean
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+  /v1/im/conversations/{id}/files:
+    post:
+      summary: 上传会话附件到私有 NAS 命名空间
+      description: 仅有效成员可上传。发消息引用上传返回的 chat_file_id；同一上传编号与相同内容可重试。
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: integer}}
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [client_upload_id, file]
+              properties:
+                client_upload_id: {type: string, format: uuid}
+                file: {type: string, format: binary}
+      responses:
+        "200":
+          description: NAS 上传确认
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      id: {type: integer, format: int64}
+                      name: {type: string}
+                      size: {type: integer, format: int64}
+                      mime_type: {type: string}
+        "400": {$ref: '#/components/responses/HTTP400'}
+        "403": {$ref: '#/components/responses/HTTP403'}
+        "503": {$ref: '#/components/responses/HTTP503'}
+  /v1/im/conversations/{id}/messages/{seq}/file:
+    get:
+      summary: 按当前消息权限下载或预览聊天附件
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: integer}}
+      - {name: seq, in: path, required: true, schema: {type: integer}}
+      - {name: preview, in: query, schema: {type: string, enum: ["1"]}}
+      responses:
+        "200":
+          description: 已验权的原始文件流
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+        "403": {$ref: '#/components/responses/HTTP403'}
+  /oa-api/orders/order-lines:
+    get:
+      summary: 按线上订单号查询订单行和历史成本
+      description: 仅查询当前账号有权访问的店铺和真实订单行。成本金额为空时表示缺少历史成本。
+      parameters:
+      - {name: online_order_no, in: query, required: true, schema: {type: string}}
+      - {name: shop_id, in: query, schema: {type: string}}
+      - {name: from, in: query, schema: {type: string, format: date}}
+      - {name: to, in: query, schema: {type: string, format: date}}
+      - {name: offset, in: query, schema: {type: integer, minimum: 0}}
+      responses:
+        "200":
+          description: 当前视野内的订单行和每行历史成本
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    allOf:
+                    - {$ref: '#/components/schemas/OrderResult'}
+                    - type: object
+                      properties:
+                        rows:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              sub_order_id: {type: string}
+                              shop_id: {type: string}
+                              sku: {type: string}
+                              product_name: {type: string}
+                              quantity: {type: string}
+                              item_pay_amount: {type: string}
+                              unit_cost: {type: string, nullable: true}
+                              cost_amount: {type: string, nullable: true}
+                              cost_source: {type: string, nullable: true}
+                              cost_status: {type: string, nullable: true}
+                              cost_tier: {type: string, nullable: true}
+                              cost_as_of: {type: string, nullable: true}
+        "400": {$ref: '#/components/responses/HTTP400'}
+        "403": {$ref: '#/components/responses/HTTP403'}
+        "503": {$ref: '#/components/responses/HTTP503'}
+  /v1/im/groups:
+    post:
+      summary: 在职员工创建邀请制群聊
+      servers:
+      - url: https://oa.yongbo.cloud
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                client_group_id:
+                  type: string
+                  format: uuid
+                name:
+                  type: string
+                  maxLength: 60
+                member_ids:
+                  type: array
+                  minItems: 1
+                  maxItems: 99
+                  items:
+                    type: integer
+                    format: int64
+              required:
+              - client_group_id
+              - name
+              - member_ids
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/ImChatConversation'
+        '400':
+          description: 参数或状态无效
+        '401':
+          description: 会话失效
+        '403':
+          description: 无访问或管理权限
+  /v1/im/conversations/{id}/group:
+    get:
+      summary: 群成员名单
+      servers:
+      - url: https://oa.yongbo.cloud
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: integer
+                          format: int64
+                        name:
+                          type: string
+                        role:
+                          type: string
+                          enum:
+                          - member
+                          - admin
+                          - owner
+        '400':
+          description: 参数或状态无效
+        '401':
+          description: 会话失效
+        '403':
+          description: 无访问或管理权限
+    post:
+      summary: 群成员变更、改名或移交群主
+      servers:
+      - url: https://oa.yongbo.cloud
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                action:
+                  type: string
+                  enum:
+                  - add
+                  - remove
+                  - rename
+                  - promote
+                  - demote
+                  - leave
+                  - transfer
+                peer_id:
+                  type: integer
+                  format: int64
+                name:
+                  type: string
+                  maxLength: 60
+              required:
+              - action
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+        '400':
+          description: 参数或状态无效
+        '401':
+          description: 会话失效
+        '403':
+          description: 无访问或管理权限
+  /v1/im/conversations/{id}/state:
+    put:
+      summary: 保存本人已读游标、会话置顶或静音偏好
+      servers:
+      - url: https://oa.yongbo.cloud
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                read_seq:
+                  type: integer
+                  format: int64
+                pinned:
+                  type: boolean
+                muted:
+                  type: boolean
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+        '400':
+          description: 参数或状态无效
+        '401':
+          description: 会话失效
+        '403':
+          description: 无访问或管理权限
+  /v1/im/conversations/{id}/pin:
+    put:
+      summary: 固定消息或传 0 取消置顶
+      servers:
+      - url: https://oa.yongbo.cloud
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                seq:
+                  type: integer
+                  format: int64
+              required:
+              - seq
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+        '400':
+          description: 参数或状态无效
+        '401':
+          description: 会话失效
+        '403':
+          description: 无访问或管理权限
+  /v1/im/conversations/{id}/assets:
+    get:
+      summary: 查会话内可见的共享资产，最多 50 条
+      servers:
+      - url: https://oa.yongbo.cloud
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+      - name: before_seq
+        in: query
+        schema:
+          type: integer
+          format: int64
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ImChatMessage'
+        '400':
+          description: 参数或状态无效
+        '401':
+          description: 会话失效
+        '403':
+          description: 无访问或管理权限
+  /v1/im/conversations/{id}/messages/{seq}:
+    get:
+      summary: 查看有权访问的一条消息
+      servers:
+      - url: https://oa.yongbo.cloud
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+      - name: seq
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/ImChatMessage'
+        '400':
+          description: 参数或状态无效
+        '401':
+          description: 会话失效
+        '403':
+          description: 无访问或管理权限
+    patch:
+      summary: 编辑本人发送的消息
+      servers:
+      - url: https://oa.yongbo.cloud
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+      - name: seq
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                body:
+                  type: string
+              required:
+              - body
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+        '400':
+          description: 参数或状态无效
+        '401':
+          description: 会话失效
+        '403':
+          description: 无访问或管理权限
+    delete:
+      summary: 撤回本人消息或群管理者撤回群内消息
+      servers:
+      - url: https://oa.yongbo.cloud
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+      - name: seq
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+        '400':
+          description: 参数或状态无效
+        '401':
+          description: 会话失效
+        '403':
+          description: 无访问或管理权限
+  /v1/im/conversations:
+    get:
+      summary: 可访问会话
+      servers:
+      - url: https://oa.yongbo.cloud
+      description: OA 同源会话，沿用现有 OA 登录。写入请求须使用同源 Origin。会话成员、历史范围和业务状态由服务端重新核实。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: &id004
+                      type: object
+                      properties:
+                        id: &id001
+                          type: integer
+                          format: int64
+                        kind:
+                          type: string
+                          enum:
+                          - department
+                          - team
+                          - shop
+                          - group
+                          - direct
+                        name: &id003
+                          type: string
+                        first_seq: *id001
+                        last_seq: *id001
+                        read_only: &id002
+                          type: boolean
+                        can_invite: *id002
+                        role: {type: string, enum: [owner, admin, member]}
+                        peer_id: *id001
+                        read_seq: *id001
+                        peer_read_seq: *id001
+                        pinned: *id002
+                        muted: *id002
+                        pinned_message_seq: *id001
+        '400':
+          description: 参数无效
+        '401':
+          description: 会话失效
+        '403':
+          description: 无访问权限
+        '409':
+          description: 请求冲突
+        '500':
+          description: 消息服务暂不可用
+  /v1/im/people:
+    get:
+      summary: 按姓名找在职同事
+      servers:
+      - url: https://oa.yongbo.cloud
+      description: OA 同源会话，沿用现有 OA 登录。写入请求须使用同源 Origin。会话成员、历史范围和业务状态由服务端重新核实。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: *id001
+                        name: *id003
+                        status: *id003
+        '400':
+          description: 参数无效
+        '401':
+          description: 会话失效
+        '403':
+          description: 无访问权限
+        '409':
+          description: 请求冲突
+        '500':
+          description: 消息服务暂不可用
+      parameters:
+      - name: q
+        in: query
+        required: true
+        schema:
+          type: string
+  /v1/im/direct:
+    post:
+      summary: 查找或创建一对一会话
+      servers:
+      - url: https://oa.yongbo.cloud
+      description: OA 同源会话，沿用现有 OA 登录。写入请求须使用同源 Origin。会话成员、历史范围和业务状态由服务端重新核实。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: *id004
+        '400':
+          description: 参数无效
+        '401':
+          description: 会话失效
+        '403':
+          description: 无访问权限
+        '409':
+          description: 请求冲突
+        '500':
+          description: 消息服务暂不可用
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                peer_id: *id001
+              required:
+              - peer_id
+  /v1/im/conversations/{id}/messages:
+    get:
+      summary: 按 seq 同步或搜索消息
+      x-im-cursor: next_seq 是同步游标，可能大于返回消息的 seq。编辑和撤回更新消息内容并推进游标，客户端按消息 seq 覆盖缓存。
+      servers:
+      - url: https://oa.yongbo.cloud
+      description: OA 同源会话，沿用现有 OA 登录。写入请求须使用同源 Origin。会话成员、历史范围和业务状态由服务端重新核实。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      messages:
+                        type: array
+                        items: &id005
+                          type: object
+                          properties:
+                            seq: *id001
+                            sender_id: *id001
+                            sender_name: *id003
+                            client_msg_id:
+                              type: string
+                              format: uuid
+                            body: *id003
+                            created_at: &id007
+                              type: string
+                              format: date-time
+                            reply_to_seq: *id001
+                            forwarded_from: *id003
+                            asset_id: *id001
+                            asset_name: *id003
+                            edited_at: *id007
+                            revoked: *id002
+                            chat_file_id: *id001
+                            card_kind: {type: string, enum: [task, sku, expense]}
+                            card_id: *id003
+                            card_title: *id003
+                      first_seq: *id001
+                      last_seq: *id001
+                      next_seq: *id001
+                      has_more: *id002
+        '400':
+          description: 参数无效
+        '401':
+          description: 会话失效
+        '403':
+          description: 无访问权限
+        '409':
+          description: 请求冲突
+        '500':
+          description: 消息服务暂不可用
+      parameters:
+      - &id006
+        name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+      - name: after_seq
+        in: query
+        required: false
+        schema:
+          type: integer
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+    post:
+      summary: 幂等发送文字、资产引用，或转发授权会话内的消息
+      servers:
+      - url: https://oa.yongbo.cloud
+      description: OA 同源会话，沿用现有 OA 登录。写入请求须使用同源 Origin。会话成员、历史范围和业务状态由服务端重新核实。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: *id005
+        '400':
+          description: 参数无效
+        '401':
+          description: 会话失效
+        '403':
+          description: 无访问权限
+        '409':
+          description: 请求冲突
+        '500':
+          description: 消息服务暂不可用
+      parameters:
+      - *id006
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                client_msg_id:
+                  type: string
+                  format: uuid
+                body: *id003
+                reply_to_seq: *id001
+                forward_conversation_id: *id001
+                forward_seq: *id001
+                asset_id: *id001
+                asset_name: *id003
+                chat_file_id: *id001
+                card_kind: {type: string, enum: [task, sku, expense]}
+                card_id: *id003
+                card_title: *id003
+              required:
+              - client_msg_id
+  /v1/im/conversations/{id}/invitations:
+    get:
+      summary: 有效的临时邀请
+      servers:
+      - url: https://oa.yongbo.cloud
+      description: OA 同源会话，沿用现有 OA 登录。写入请求须使用同源 Origin。会话成员、历史范围和业务状态由服务端重新核实。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        user_id: *id001
+                        name: *id003
+                        history_start_seq: *id001
+                        expires_at: *id007
+        '400':
+          description: 参数无效
+        '401':
+          description: 会话失效
+        '403':
+          description: 无访问权限
+        '409':
+          description: 请求冲突
+        '500':
+          description: 消息服务暂不可用
+      parameters:
+      - *id006
+  /v1/im/conversations/{id}/invitations/{peer}:
+    put:
+      summary: 保存或续期临时邀请
+      servers:
+      - url: https://oa.yongbo.cloud
+      description: OA 同源会话，沿用现有 OA 登录。写入请求须使用同源 Origin。会话成员、历史范围和业务状态由服务端重新核实。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      expires_at: *id007
+        '400':
+          description: 参数无效
+        '401':
+          description: 会话失效
+        '403':
+          description: 无访问权限
+        '409':
+          description: 请求冲突
+        '500':
+          description: 消息服务暂不可用
+      parameters:
+      - *id006
+      - &id008
+        name: peer
+        in: path
+        required: true
+        schema:
+          type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                history_start_seq: *id001
+                expires_at: *id007
+    delete:
+      summary: 撤销临时邀请
+      servers:
+      - url: https://oa.yongbo.cloud
+      description: OA 同源会话，沿用现有 OA 登录。写入请求须使用同源 Origin。会话成员、历史范围和业务状态由服务端重新核实。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties: {}
+        '400':
+          description: 参数无效
+        '401':
+          description: 会话失效
+        '403':
+          description: 无访问权限
+        '409':
+          description: 请求冲突
+        '500':
+          description: 消息服务暂不可用
+      parameters:
+      - *id006
+      - *id008
+  /v1/im/realtime:
+    get:
+      summary: 签发短期实时连接凭证
+      servers:
+      - url: https://oa.yongbo.cloud
+      description: OA 同源会话，沿用现有 OA 登录。写入请求须使用同源 Origin。会话成员、历史范围和业务状态由服务端重新核实。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      token: *id003
+                      path:
+                        type: string
+                        enum:
+                        - /ws/im
+                      ttl: *id001
+        '400':
+          description: 参数无效
+        '401':
+          description: 会话失效
+        '403':
+          description: 无访问权限
+        '409':
+          description: 请求冲突
+        '500':
+          description: 消息服务暂不可用
+  /ws/im:
+    get:
+      summary: Centrifugo IM WebSocket（OA 独立网关）
+      servers:
+      - url: https://oa.yongbo.cloud
+      description: 升级到 WebSocket 后用 /v1/im/realtime 签发的短期凭证连接。网关只推送更新提示，消息从 Go 补拉。
+      responses:
+        '101':
+          description: 连接升级成功
+        '400':
+          description: 升级失败
   /oa-api/session/migrate:
     post:
       summary: 一次性把既有 OA 会话兑换为浏览器 Cookie
@@ -1519,8 +5248,11 @@ paths:
   /oa-api/orders/ledger:
     get:
       summary: 台账镜像
-      description: 超级管理员可查看。镜像金额与订单应付分开。
+      description: 不传 online_order_no 时返回月度台账镜像。全局管理员传 shop_id 与 online_order_no 时返回单笔订单的净贡献与已付分摊，金额为分；不接受日期及翻页参数。来源无净贡献或存在未确认旧分摊时，调整后金额为空。
       parameters:
+      - in: query
+        name: online_order_no
+        schema: {type: string, maxLength: 64}
       - in: query
         name: from
         schema:
@@ -1558,32 +5290,35 @@ paths:
                 type: object
                 properties:
                   data:
-                    allOf:
-                    - $ref: '#/components/schemas/OrderResult'
-                    - type: object
-                      properties:
-                        rows:
-                          type: array
-                          items:
-                            type: object
-                            properties:
-                              shop_id:
-                                type: string
-                              period:
-                                type: string
-                              state:
-                                type: string
-                              computed_at:
-                                type: string
-                              line_id:
-                                type: string
-                              name:
-                                type: string
-                              value:
-                                type: string
-                                pattern: ^-?[0-9]+(\.[0-9]+)?$
-                                description: 精确十进制金额字符串
-                                nullable: true
+                    oneOf:
+                    - $ref: '#/components/schemas/FinanceSingleOrderLedger'
+                    - allOf:
+                      - $ref: '#/components/schemas/OrderResult'
+                      - type: object
+                        required: [rows]
+                        properties:
+                          rows:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                shop_id:
+                                  type: string
+                                period:
+                                  type: string
+                                state:
+                                  type: string
+                                computed_at:
+                                  type: string
+                                line_id:
+                                  type: string
+                                name:
+                                  type: string
+                                value:
+                                  type: string
+                                  pattern: ^-?[0-9]+(\.[0-9]+)?$
+                                  description: 精确十进制金额字符串
+                                  nullable: true
                 required:
                 - data
           headers:
@@ -2590,10 +6325,312 @@ paths:
         '403': { $ref: '#/components/responses/HTTP403' }
         '404': { $ref: '#/components/responses/HTTP404' }
         '500': { $ref: '#/components/responses/HTTP500' }
+  /oa-api/finance/categories:
+    get:
+      summary: 审批科目字典
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      groups:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            l1:
+                              type: string
+                            l2:
+                              type: array
+                              items:
+                                type: string
+        '400':
+          description: 请求不合法
+        '401':
+          description: 请登录
+        '403':
+          description: 无权访问
+  /oa-api/orders/lookup-batch:
+    post:
+      summary: 按当前店铺权限精确核验线上订单号并检查重复关联
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                online_order_nos:
+                  type: array
+                  items:
+                    type: string
+                    maxLength: 64
+                  minItems: 1
+                  maxItems: 50
+                  uniqueItems: true
+              required:
+              - online_order_nos
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/FinanceLinkedOrder'
+        '400':
+          description: 请求不合法
+        '401':
+          description: 请登录
+        '403':
+          description: 无权访问
+  /oa-api/finance/documents/counts:
+    get:
+      summary: 当前用户审批队列角标
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      todo:
+                        type: integer
+                        format: int64
+                      mine:
+                        type: integer
+                        format: int64
+                      done:
+                        type: integer
+                        format: int64
+                      cc:
+                        type: integer
+                        format: int64
+                      pay:
+                        type: integer
+                        format: int64
+                      all:
+                        type: integer
+                        format: int64
+        '400':
+          description: 请求不合法
+        '401':
+          description: 请登录
+        '403':
+          description: 无权访问
+  /oa-api/finance/reports/summary:
+    get:
+      summary: 按最新核定科目汇总实付和已批待付费用
+      description: 显式报表授权或系统全局超级管理员可查。默认状态为 approved,paid。跨科目且未整单改判的核减额单列为负数「核减待归类」。兼容字段 groups 和 amount_cents 继续表示申请额。
+      parameters:
+      - in: query
+        name: from
+        schema:
+          type: string
+          format: date
+        required: true
+      - in: query
+        name: to
+        schema:
+          type: string
+          format: date
+        required: true
+      - in: query
+        name: state
+        schema:
+          type: string
+          description: 逗号分隔，默认为 paid,approved
+        required: false
+      - in: query
+        name: shop_id
+        schema:
+          type: string
+        required: false
+      - in: query
+        name: basis
+        schema:
+          type: string
+          enum:
+          - submitted
+          - approved
+          - paid
+        required: false
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required: [total_amount_cents, paid_amount_cents, pending_amount_cents, document_count, by_category]
+                    properties:
+                      total_amount_cents: {type: integer, format: int64, description: 实付和已批待付金额之和}
+                      paid_amount_cents: {type: integer, format: int64, description: paid 单据的实付额}
+                      pending_amount_cents: {type: integer, format: int64, description: approved 单据的核准待付额}
+                      by_category:
+                        type: array
+                        items:
+                          type: object
+                          required: [l1_category, l2_category, count, amount_cents]
+                          properties:
+                            l1_category: {type: string}
+                            l2_category: {type: string}
+                            count: {type: integer, format: int64, description: 该分组去重单据数}
+                            amount_cents: {type: integer, format: int64}
+                      groups:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            l1_category:
+                              type: string
+                            l2_category:
+                              type: string
+                            amount_cents:
+                              type: integer
+                              format: int64
+                            document_count:
+                              type: integer
+                              format: int64
+                            line_count:
+                              type: integer
+                              format: int64
+                            department_amounts_cents:
+                              type: object
+                              additionalProperties:
+                                type: integer
+                                format: int64
+                            shop_amounts_cents:
+                              type: object
+                              additionalProperties:
+                                type: integer
+                                format: int64
+                      amount_cents:
+                        type: integer
+                        format: int64
+                      document_count:
+                        type: integer
+                        format: int64
+                      amount_basis:
+                        type: string
+                        enum:
+                        - requested
+                      date_basis:
+                        type: string
+        '400':
+          description: 请求不合法
+        '401':
+          description: 请登录
+        '403':
+          description: 无权访问
+  /oa-api/finance/reports/export:
+    get:
+      summary: 导出科目汇总与明细工作簿
+      parameters:
+      - in: query
+        name: from
+        schema:
+          type: string
+          format: date
+        required: true
+      - in: query
+        name: to
+        schema:
+          type: string
+          format: date
+        required: true
+      - in: query
+        name: state
+        schema:
+          type: string
+          description: 逗号分隔，默认为 paid,approved
+        required: false
+      - in: query
+        name: shop_id
+        schema:
+          type: string
+        required: false
+      - in: query
+        name: basis
+        schema:
+          type: string
+          enum:
+          - submitted
+          - approved
+          - paid
+        required: false
+      - in: query
+        name: format
+        schema:
+          type: string
+          enum:
+          - xlsx
+        required: false
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema:
+                type: string
+                format: binary
+        '400':
+          description: 请求不合法
+        '401':
+          description: 请登录
+        '403':
+          description: 无权访问
   /oa-api/finance/documents:
     get:
       summary: 列出本人申请、办理队列或全局费用台账
       parameters:
+      - in: query
+        name: from
+        schema:
+          type: string
+          format: date
+        required: false
+      - in: query
+        name: to
+        schema:
+          type: string
+          format: date
+        required: false
+      - in: query
+        name: l1_category
+        schema:
+          type: string
+        required: false
+      - in: query
+        name: l2_category
+        schema:
+          type: string
+        required: false
+      - in: query
+        name: shop_id
+        schema:
+          type: string
+        required: false
       - in: query
         name: queue
         description: todo 为当前审批轮到本人，pay 需要 finance.pay 并排除本人申请。all 与 ledger 等价。
@@ -4038,6 +8075,8 @@ components:
       scheme: bearer
       description: 正式纯 API 客户端的 Bearer 凭证，请勿同时发送 OA 会话 Cookie。浏览器仅在迁移入口提交旧凭证。
   schemas:
+    ImChatConversation: *id004
+    ImChatMessage: *id005
     OARecipientAccount:
       type: object
       properties:
@@ -4068,10 +8107,96 @@ components:
       - holder
       - bank
       - account
+    FinanceSingleOrderLedger:
+      type: object
+      required: [shop_id, online_order_no, paid_costs, base_net_contribution_cents, net_after_oa_paid_cents]
+      properties:
+        shop_id: {type: string}
+        online_order_no: {type: string}
+        base_net_contribution_cents: {type: integer, format: int64, nullable: true}
+        net_after_oa_paid_cents: {type: integer, format: int64, nullable: true}
+        paid_costs:
+          type: object
+          properties:
+            paid_allocated_cents: {type: integer, format: int64}
+            paid_document_count: {type: integer}
+            unallocated_paid_document_count: {type: integer}
+            by_purpose_cents: {type: object, additionalProperties: {type: integer, format: int64}}
+    ExpenseCategory:
+      type: object
+      required: [l1_category, l2_category]
+      properties:
+        l1_category: {type: string}
+        l2_category: {type: string}
+    FinanceLinkedOrder:
+      type: object
+      properties:
+        online_order_no:
+          type: string
+        order_id:
+          type: string
+        shop_id:
+          type: string
+        shop_name:
+          type: string
+        platform:
+          type: string
+        order_time:
+          type: string
+        status:
+          type: string
+        payable_amount:
+          type: string
+        collected_amount:
+          type: string
+        link_purpose:
+          type: string
+          enum:
+          - general
+          - brush_principal
+          - brush_commission
+          - dropship
+          - aftersale
+        order_amount_cents:
+          type: integer
+          format: int64
+        linked_amount_cents:
+          type: integer
+          format: int64
+        is_brush:
+          type: boolean
+        matched:
+          type: boolean
+        ambiguous:
+          type: boolean
+        duplicate_risk:
+          type: boolean
+        already_linked_documents:
+          type: array
+          items:
+            type: object
+            properties:
+              document_id:
+                type: string
+              state:
+                type: string
+              amount_cents:
+                type: integer
+                format: int64
+              creator_name:
+                type: string
+              created_at:
+                type: string
+                format: date-time
     OAFinanceExpenseLine:
       type: object
-      required: [category, occurred_on, amount_cents, tax_cents]
+      description: 省略行级科目时使用该单据模板版本的默认科目。没有默认值时须提供有效行科目。
+      required: [occurred_on, amount_cents, tax_cents]
       properties:
+        l1_category:
+          type: string
+        l2_category:
+          type: string
         category: {type: string, maxLength: 80}
         occurred_on: {type: string, format: date}
         amount_cents: {type: integer, format: int64, minimum: 1, maximum: 100000000000}
@@ -4082,6 +8207,20 @@ components:
       type: object
       description: Partial application payload. Draft items may contain empty category, date or amount values.
       properties:
+        l1_category:
+          type: string
+        l2_category:
+          type: string
+        shop_id:
+          type: string
+          nullable: true
+        site_warehouse:
+          type: string
+        linked_orders:
+          type: array
+          items:
+            $ref: '#/components/schemas/FinanceLinkedOrder'
+          maxItems: 50
         request_id: {type: string, readOnly: true}
         template_id: {type: string}
         amount_input: {type: string}
@@ -4857,12 +8996,15 @@ components:
       type: object
       required: [kind, number]
       properties:
-        kind: { type: string, enum: [travel, loan, erp_purchase, contract, other] }
+        kind: { type: string, enum: [travel, loan, erp_purchase, contract, other, manual] }
         number: { type: string, minLength: 1, maxLength: 160 }
         url: { type: string, format: uri, maxLength: 1024, description: 可选 HTTPS 链接，不允许内嵌凭据。服务端不会访问该地址。 }
     Template:
       type: object
       properties:
+        default_l1_category: {type: string, nullable: true, maxLength: 64}
+        default_l2_category: {type: string, nullable: true, maxLength: 64}
+        # Defaults are versioned. Omitting both on PUT preserves existing configuration.
         approval_nodes:
           type: array
           maxItems: 12
@@ -4940,6 +9082,12 @@ components:
           items:
             type: string
           description: manager 使用有效直属负责人，fixed:<用户ID> 使用指定在职人员。
+        order_link_mode:
+          type: string
+          enum:
+          - none
+          - optional
+          - required
         threshold_cents:
           type: integer
           format: int64
@@ -4948,6 +9096,20 @@ components:
     Application:
       type: object
       properties:
+        l1_category:
+          type: string
+        l2_category:
+          type: string
+        shop_id:
+          type: string
+          nullable: true
+        site_warehouse:
+          type: string
+        linked_orders:
+          type: array
+          items:
+            $ref: '#/components/schemas/FinanceLinkedOrder'
+          maxItems: 50
         items: {type: array, minItems: 1, maxItems: 100, items: {$ref: '#/components/schemas/OAFinanceExpenseLine'}, description: 报销明细金额含税，申请总额由服务端汇总。}
         source_reference:
           $ref: '#/components/schemas/FinanceSourceReference'
@@ -4999,6 +9161,18 @@ components:
     Payment:
       type: object
       properties:
+        l1_category: {type: string, nullable: true, maxLength: 64}
+        l2_category: {type: string, nullable: true, maxLength: 64}
+        order_allocations:
+          type: array
+          maxItems: 50
+          description: 登记关联订单的付款时，出纳逐单确认。每个订单仅出现一次，可显式填零，合计须等于实付分。金额核减后仍须重新核对。
+          items:
+            type: object
+            required: [online_order_no, amount_cents]
+            properties:
+              online_order_no: {type: string, maxLength: 64}
+              amount_cents: {type: integer, format: int64, minimum: 0}
         amount_cents:
           type: integer
           format: int64
@@ -5020,6 +9194,22 @@ components:
     Document:
       type: object
       properties:
+        final_category: {$ref: '#/components/schemas/ExpenseCategory'}
+        duplicate_order_risk: {type: boolean}
+        l1_category:
+          type: string
+        l2_category:
+          type: string
+        shop_id:
+          type: string
+          nullable: true
+        site_warehouse:
+          type: string
+        linked_orders:
+          type: array
+          items:
+            $ref: '#/components/schemas/FinanceLinkedOrder'
+          maxItems: 50
         items: {type: array, items: {$ref: '#/components/schemas/OAFinanceExpenseLine'}}
         source_reference:
           $ref: '#/components/schemas/FinanceSourceReference'
@@ -5159,6 +9349,11 @@ components:
               created_at:
                 type: string
                 format: date-time
+              category_change:
+                type: object
+                properties:
+                  before: {type: array, items: {$ref: '#/components/schemas/ExpenseCategory'}}
+                  after: {$ref: '#/components/schemas/ExpenseCategory'}
               adjustment_reason:
                 type: string
               bank_reference:
@@ -5172,6 +9367,8 @@ components:
         payment:
           type: object
           properties:
+            l1_category: {type: string}
+            l2_category: {type: string}
             amount_cents:
               type: integer
               format: int64
@@ -5291,6 +9488,20 @@ components:
       - bank
       - files
       properties:
+        l1_category:
+          type: string
+        l2_category:
+          type: string
+        shop_id:
+          type: string
+          nullable: true
+        site_warehouse:
+          type: string
+        linked_orders:
+          type: array
+          items:
+            $ref: '#/components/schemas/FinanceLinkedOrder'
+          maxItems: 50
         items: {type: array, minItems: 1, maxItems: 100, items: {$ref: '#/components/schemas/OAFinanceExpenseLine'}}
         reason:
           type: string
@@ -5325,6 +9536,8 @@ components:
       - decision
       - current
       properties:
+        l1_category: {type: string, nullable: true, maxLength: 64}
+        l2_category: {type: string, nullable: true, maxLength: 64}
         decision:
           type: string
           enum:

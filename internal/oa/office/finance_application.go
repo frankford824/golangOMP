@@ -18,6 +18,7 @@ import (
 const financeDraftPrefix = "draft-"
 
 type expenseLine struct {
+	financeCategory
 	Category    string `json:"category"`
 	OccurredOn  string `json:"occurred_on"`
 	Amount      int64  `json:"amount_cents"`
@@ -27,8 +28,11 @@ type expenseLine struct {
 }
 
 func (input *application) normalizeExpenseLines() string {
+	if issue := input.normalizeCoding(); issue != "" {
+		return issue
+	}
 	if input.Items == nil {
-		return ""
+		return input.normalizeLinks()
 	}
 	if len(input.Items) == 0 || len(input.Items) > 100 {
 		return "请填写 1 至 100 条费用明细"
@@ -38,6 +42,12 @@ func (input *application) normalizeExpenseLines() string {
 	for i := range input.Items {
 		line := &input.Items[i]
 		line.Category = strings.TrimSpace(line.Category)
+		if !line.financeCategory.normalize(line.Category) {
+			return "费用明细的一、二级科目不匹配或格式无效"
+		}
+		if line.Category == "" && line.L2 != "" {
+			line.Category = line.L1 + " / " + line.L2
+		}
 		line.Description = strings.TrimSpace(line.Description)
 		line.Invoice = strings.ToUpper(strings.Map(func(c rune) rune {
 			if unicode.IsSpace(c) {
@@ -63,7 +73,7 @@ func (input *application) normalizeExpenseLines() string {
 		}
 	}
 	input.Amount = total
-	return ""
+	return input.normalizeLinks()
 }
 
 func reimbursement(t template) bool { return t.Type == "reimbursement" || t.Type == "报销" }
@@ -71,6 +81,9 @@ func reimbursement(t template) bool { return t.Type == "reimbursement" || t.Type
 var errInvoiceClaimed = errors.New("invoice already claimed")
 
 func saveExpenseLines(r *http.Request, tx *sql.Tx, doc document) error {
+	if err := saveFinanceCoding(r.Context(), tx, doc); err != nil {
+		return err
+	}
 	if doc.Items == nil {
 		return nil
 	}

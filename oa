@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")" && pwd)
+cd "$root"
+usage() {
+  echo 'Usage: ./oa check|deploy|status|rollback office|im'
+  echo 'office = OA extension; im = IM API and design workflow'
+}
+case ${1:-help} in help|-h|--help) usage; exit 0;; esac
+[[ $# == 2 ]] || { usage >&2; exit 2; }
+action=$1
+unit=$2
+case "$unit" in
+  office) packages=(./cmd/oa-extension ./internal/oa/... ./transport);;
+  im) packages=(./cmd/oa-im ./internal/im ./internal/oa/orders ./transport ./service ./cmd/server);;
+  *) usage >&2; exit 2;;
+esac
+helper=deploy/oa-live/switch-backend.sh
+case "$action" in
+  check) GOWORK=off go test "${packages[@]}";;
+  status|rollback) ssh -o BatchMode=yes jst_ecs bash -s -- "$action" "$unit" < "$helper";;
+  deploy)
+    tmp=$(mktemp -d)
+    remote_dir=''
+    cleanup() {
+      rm -rf -- "$tmp"
+      if [[ "$remote_dir" =~ ^/tmp/oaback\.[a-zA-Z0-9]+$ ]]; then
+        ssh -o BatchMode=yes jst_ecs "rm -rf -- '$remote_dir'" </dev/null || true
+      fi
+    }
+    trap cleanup EXIT
+    ticket=$(ssh -o BatchMode=yes jst_ecs bash -s -- prepare "$unit" < "$helper")
+    read -r remote_dir expected <<<"$ticket"
+    [[ "$remote_dir" =~ ^/tmp/oaback\.[a-zA-Z0-9]+$ && "$expected" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]
+    git fetch --quiet --no-tags origin refs/heads/oaback
+    rev=$(git rev-parse --verify 'FETCH_HEAD^{commit}')
+    echo "Deploying $unit from origin/oaback $rev"
+    # Publish the selected commit even when other work is in progress locally.
+    git archive "$rev" -- cmd config domain internal repo service transport workers go.mod go.sum deploy/oa-live | tar -x -C "$tmp"
+    bash "$tmp/deploy/oa-live/build-backend.sh" "$tmp/bin" "$unit"
+    checksum=$(sha256sum "$tmp/bin/SHA256SUMS" | cut -d' ' -f1)
+    scp -q "$tmp/bin/"* "jst_ecs:$remote_dir/"
+    ssh -o BatchMode=yes jst_ecs bash -s -- deploy "$unit" "$rev" "$remote_dir" "$checksum" "$expected" < "$tmp/$helper"
+    ;;
+  *) usage >&2; exit 2;;
+esac

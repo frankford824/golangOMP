@@ -15,6 +15,9 @@ import (
 )
 
 type template struct {
+	DefaultL1        string            `json:"default_l1_category"`
+	DefaultL2        string            `json:"default_l2_category"`
+	OrderLinkMode    string            `json:"order_link_mode,omitempty"`
 	ApprovalNodes    []approvalNode    `json:"approval_nodes,omitempty"`
 	AmountRules      []amountRule      `json:"amount_rules,omitempty"`
 	CCAfterApproval  []int64           `json:"cc_after_approval,omitempty"`
@@ -33,6 +36,10 @@ type template struct {
 	Version          int               `json:"version"`
 }
 type application struct {
+	financeCategory
+	ShopID          string            `json:"shop_id,omitempty"`
+	Warehouse       string            `json:"site_warehouse,omitempty"`
+	Orders          []FinanceOrder    `json:"linked_orders,omitempty"`
 	SourceReference *sourceReference  `json:"source_reference,omitempty"`
 	Items           []expenseLine     `json:"items,omitempty"`
 	RequestID       string            `json:"request_id"`
@@ -48,32 +55,38 @@ type application struct {
 	Site            string            `json:"site"`
 }
 type payment struct {
-	Amount        int64  `json:"amount_cents"`
-	Date          string `json:"date"`
-	Receipt       string `json:"receipt"`
-	BankReference string `json:"bank_reference,omitempty"`
+	financeCategory
+	Allocations   []orderAllocation `json:"order_allocations,omitempty"`
+	Amount        int64             `json:"amount_cents"`
+	Date          string            `json:"date"`
+	Receipt       string            `json:"receipt"`
+	BankReference string            `json:"bank_reference,omitempty"`
 }
 type history struct {
-	Actor              int64      `json:"actor_id"`
-	Action             string     `json:"action"`
-	Comment            string     `json:"comment"`
-	At                 time.Time  `json:"at"`
-	OperatorID         int64      `json:"operator_id,omitempty"`
-	OperatorName       string     `json:"operator_name,omitempty"`
-	OperatorNo         *int       `json:"operator_no,omitempty"`
-	OperatorDepartment string     `json:"operator_department,omitempty"`
-	NodeName           string     `json:"node_name,omitempty"`
-	BeforeAmount       *int64     `json:"before_amount_cents,omitempty"`
-	AfterAmount        *int64     `json:"after_amount_cents,omitempty"`
-	BeforeState        string     `json:"before_state,omitempty"`
-	AfterState         string     `json:"after_state,omitempty"`
-	CreatedAt          *time.Time `json:"created_at,omitempty"`
-	AdjustmentReason   string     `json:"adjustment_reason,omitempty"`
-	BankReference      string     `json:"bank_reference,omitempty"`
-	Receipt            string     `json:"receipt,omitempty"`
-	PaymentDate        string     `json:"payment_date,omitempty"`
+	CategoryChange     *categoryChange `json:"category_change,omitempty"`
+	Actor              int64           `json:"actor_id"`
+	Action             string          `json:"action"`
+	Comment            string          `json:"comment"`
+	At                 time.Time       `json:"at"`
+	OperatorID         int64           `json:"operator_id,omitempty"`
+	OperatorName       string          `json:"operator_name,omitempty"`
+	OperatorNo         *int            `json:"operator_no,omitempty"`
+	OperatorDepartment string          `json:"operator_department,omitempty"`
+	NodeName           string          `json:"node_name,omitempty"`
+	BeforeAmount       *int64          `json:"before_amount_cents,omitempty"`
+	AfterAmount        *int64          `json:"after_amount_cents,omitempty"`
+	BeforeState        string          `json:"before_state,omitempty"`
+	AfterState         string          `json:"after_state,omitempty"`
+	CreatedAt          *time.Time      `json:"created_at,omitempty"`
+	AdjustmentReason   string          `json:"adjustment_reason,omitempty"`
+	BankReference      string          `json:"bank_reference,omitempty"`
+	Receipt            string          `json:"receipt,omitempty"`
+	PaymentDate        string          `json:"payment_date,omitempty"`
 }
 type document struct {
+	SubmittedCategory  *financeCategory `json:"submitted_category,omitempty"`
+	FinalCategory      *financeCategory `json:"final_category,omitempty"`
+	DuplicateOrderRisk bool             `json:"duplicate_order_risk,omitempty"`
 	application
 	ApprovalSteps       []approvalStep  `json:"approval_steps,omitempty"`
 	PendingApprovers    []int64         `json:"pending_approver_ids,omitempty"`
@@ -101,6 +114,11 @@ type document struct {
 
 func (app office) mountFinance(mux *http.ServeMux) {
 	const path = "/oa-api/finance/"
+	mux.HandleFunc("GET "+path+"categories", categories)
+	mux.HandleFunc("POST /oa-api/orders/lookup-batch", app.lookupBatch)
+	mux.HandleFunc("GET "+path+"reports/summary", app.categoryReport)
+	mux.HandleFunc("GET "+path+"reports/export", app.categoryReport)
+	mux.HandleFunc("GET "+path+"documents/counts", app.financeCounts)
 	for _, method := range []string{"GET", "PUT", "DELETE"} {
 		mux.HandleFunc(method+" "+path+"draft", app.financeDraft)
 	}
@@ -400,12 +418,28 @@ func (app office) saveTemplate(w http.ResponseWriter, r *http.Request) {
 	actor := platform.ActorFrom(r)
 	var input struct {
 		template
-		Publish bool `json:"publish"`
+		Publish        bool            `json:"publish"`
+		DefaultL1Input json.RawMessage `json:"default_l1_category"`
+		DefaultL2Input json.RawMessage `json:"default_l2_category"`
 	}
 	if !decode(w, r, &input) {
 		return
 	}
 	input.ID = r.PathValue("id")
+	var defaults financeCategory
+	if (input.DefaultL1Input != nil && json.Unmarshal(input.DefaultL1Input, &defaults.L1) != nil) || (input.DefaultL2Input != nil && json.Unmarshal(input.DefaultL2Input, &defaults.L2) != nil) {
+		bad(w, "模板默认科目必须是文本")
+		return
+	}
+	if !defaults.normalize("") {
+		bad(w, "模板默认科目无效或上下级不匹配")
+		return
+	}
+	input.DefaultL1, input.DefaultL2 = defaults.L1, defaults.L2
+	if !slices.Contains([]string{"", "optional", "required", "none"}, input.OrderLinkMode) {
+		bad(w, "订单关联策略无效")
+		return
+	}
 	if !textOK(input.ID, 64) || !textOK(input.Name, 120) || !slices.Contains([]string{"报销", "付款", "reimbursement", "payment"}, input.Type) || len(input.Channels) == 0 || len(input.Nodes) > 12 || len(input.Fields) > 30 || input.Threshold < 0 || !textOK(input.Evidence, 240) {
 		bad(w, "请完整填写模板、凭证和审批节点")
 		return
@@ -471,13 +505,22 @@ func (app office) saveTemplate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var version int
-	if tx.QueryRowContext(ctx, "SELECT version FROM oa_office_templates WHERE id=? FOR UPDATE", input.ID).Scan(&version) != nil {
+	var previous []byte
+	if tx.QueryRowContext(ctx, "SELECT version,COALESCE(draft,published) FROM oa_office_templates WHERE id=? FOR UPDATE", input.ID).Scan(&version, &previous) != nil {
 		internal(w)
 		return
 	}
 	if version != input.Version {
 		conflict(w)
 		return
+	}
+	if previous != nil && input.DefaultL1Input == nil && input.DefaultL2Input == nil {
+		var old template
+		if json.Unmarshal(previous, &old) != nil {
+			internal(w)
+			return
+		}
+		input.DefaultL1, input.DefaultL2 = old.DefaultL1, old.DefaultL2
 	}
 	if input.Publish {
 		input.Version++
@@ -540,11 +583,20 @@ func validateApplication(input application, t template) bool {
 		return false
 	}
 	for key, value := range input.Extra {
+		if key == "关联订单号" && len(input.Orders) > 0 {
+			continue
+		}
+		if key == "一级科目" && input.L1 != "" || key == "二级科目" && input.L2 != "" {
+			continue
+		}
 		if !slices.Contains(t.Fields, key) || len(value) > 1000 {
 			return false
 		}
 	}
 	for _, key := range t.Required {
+		if key == "关联订单号" && len(input.Orders) > 0 {
+			continue
+		}
 		if !textOK(input.Extra[key], 1000) {
 			return false
 		}
@@ -556,6 +608,7 @@ func (doc document) canRead(actor platform.Actor) bool {
 	return actor.ID == doc.Applicant || doc.participates(actor.ID) || ((doc.State == "approved" || doc.State == "paid") && permit(actor, "finance.pay")) || (doc.State == "paid" && permit(actor, "finance.report"))
 }
 func (doc document) visible(actor platform.Actor, reveal bool) document {
+	doc.showFinalCategory()
 	doc.DecisionRequests = nil
 	doc.StepVersion = 0
 	if !(reveal && doc.State == "approved" && actor.ID != doc.Applicant && permit(actor, "finance.pay")) {
@@ -605,6 +658,16 @@ func (app office) detail(w http.ResponseWriter, r *http.Request) {
 		platform.JSON(w, 200, doc.limitedDetail())
 		return
 	}
+	if err := addDuplicateRisks(r.Context(), app.db, actor, doc.ID, doc.Orders); err != nil {
+		internal(w)
+		return
+	}
+	for _, l := range doc.Orders {
+		if l.Duplicate {
+			doc.DuplicateOrderRisk = true
+			break
+		}
+	}
 	if err := app.readDocumentEvents(r.Context(), &doc); err != nil {
 		internal(w)
 		return
@@ -615,10 +678,6 @@ func (app office) submit(w http.ResponseWriter, r *http.Request) {
 	actor := platform.ActorFrom(r)
 	var input application
 	if !decode(w, r, &input) {
-		return
-	}
-	if issue := input.normalizeExpenseLines(); issue != "" {
-		bad(w, issue)
 		return
 	}
 	if !textOK(input.RequestID, 80) {
@@ -655,7 +714,11 @@ func (app office) submit(w http.ResponseWriter, r *http.Request) {
 			internal(w)
 			return
 		}
-		if jsonData(doc.application) != jsonData(input) {
+		if issue := input.normalizeWithTemplate(doc.Template); issue != "" {
+			bad(w, issue)
+			return
+		}
+		if doc.submissionReplayKey() != input.replayKey() {
 			conflict(w)
 			return
 		}
@@ -672,8 +735,15 @@ func (app office) submit(w http.ResponseWriter, r *http.Request) {
 		internal(w)
 		return
 	}
+	if issue := input.normalizeWithTemplate(t); issue != "" {
+		bad(w, issue)
+		return
+	}
 	if input.Items != nil && !reimbursement(t) {
 		bad(w, "费用明细仅适用于报销模板")
+		return
+	}
+	if !app.verifyLinks(w, r, &input, t) {
 		return
 	}
 	if !validateApplication(input, t) {
@@ -787,6 +857,15 @@ func (app office) mutateDocument(w http.ResponseWriter, r *http.Request) {
 		if input.Account == "" && input.Channel == doc.Channel {
 			input.Account = doc.Account
 		}
+		if input.Orders == nil {
+			input.Orders = doc.Orders
+		}
+		if input.ShopID == "" {
+			input.ShopID = doc.ShopID
+		}
+		if input.Warehouse == "" {
+			input.Warehouse = doc.Warehouse
+		}
 		if input.Items == nil {
 			input.Items = doc.Items
 		}
@@ -794,8 +873,11 @@ func (app office) mutateDocument(w http.ResponseWriter, r *http.Request) {
 			bad(w, "费用明细仅适用于报销模板")
 			return
 		}
-		if issue := input.normalizeExpenseLines(); issue != "" {
+		if issue := input.normalizeWithTemplate(doc.Template); issue != "" {
 			bad(w, issue)
+			return
+		}
+		if !app.verifyLinks(w, r, &input, doc.Template) {
 			return
 		}
 		if !validateApplication(input, doc.Template) {
@@ -811,6 +893,8 @@ func (app office) mutateDocument(w http.ResponseWriter, r *http.Request) {
 			bad(w, "附件无效或已用于其他单据")
 			return
 		}
+		doc.FinalCategory = nil
+		doc.SubmittedCategory = nil
 		doc.application = input
 		if err := saveExpenseLines(r, tx, doc); err != nil {
 			writeExpenseError(w, err)
@@ -875,6 +959,10 @@ func (app office) mutateDocument(w http.ResponseWriter, r *http.Request) {
 		if !decode(w, r, &input) {
 			return
 		}
+		if !input.financeCategory.normalize("") || input.L2 != "" && input.Decision != "approve" {
+			bad(w, "仅同意审批时可指定有效费用科目")
+			return
+		}
 		key := doc.decisionKey(input, actor.ID)
 		if key != "" && doc.DecisionRequests[key] {
 			if doc.canRead(actor) {
@@ -926,6 +1014,11 @@ func (app office) mutateDocument(w http.ResponseWriter, r *http.Request) {
 		}
 		switch input.Decision {
 		case "approve":
+			if input.L2 != "" && (input.Version == nil || *input.Version != doc.Version) {
+				conflict(w)
+				return
+			}
+			doc.reclassify(input.financeCategory, &entry)
 			doc.approveCurrentStep(actor.ID)
 			if doc.Current == len(doc.Route) {
 				doc.State = "approved"
@@ -958,8 +1051,16 @@ func (app office) mutateDocument(w http.ResponseWriter, r *http.Request) {
 		if !decode(w, r, &input) {
 			return
 		}
+		if !input.financeCategory.normalize("") {
+			bad(w, "请核对实付费用科目")
+			return
+		}
 		input.BankReference = strings.TrimSpace(input.BankReference)
-		if doc.State == "paid" && doc.Payment != nil && *doc.Payment == input {
+		if !input.confirmAllocations(doc.Orders) {
+			bad(w, "请逐单确认分摊金额，合计须与实付金额一致")
+			return
+		}
+		if doc.State == "paid" && doc.Payment != nil && jsonData(doc.Payment) == jsonData(input) {
 			platform.JSON(w, 200, doc.visible(actor, false))
 			return
 		}
@@ -972,6 +1073,7 @@ func (app office) mutateDocument(w http.ResponseWriter, r *http.Request) {
 			bad(w, "须提供核准金额、有效实付日、银行或收款平台交易流水号及本人上传的回单")
 			return
 		}
+		doc.reclassify(input.financeCategory, &entry)
 		doc.Payment = &input
 		entry.NodeName = "出纳付款"
 		entry.BankReference = input.BankReference
@@ -981,6 +1083,12 @@ func (app office) mutateDocument(w http.ResponseWriter, r *http.Request) {
 	default:
 		missing(w)
 		return
+	}
+	if entry.CategoryChange != nil {
+		if err := saveCategoryIndex(ctx, tx, doc); err != nil {
+			internal(w)
+			return
+		}
 	}
 	if err := transitionExpenseInvoices(r, tx, doc); err != nil {
 		internal(w)

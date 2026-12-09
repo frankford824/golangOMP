@@ -67,3 +67,11 @@ const brushSummarySQL = `SELECT toString(toDate(source.order_time,'Asia/Shanghai
  if(count(source.cost_verified_total)=0,NULL,toString(sum(source.item_pay_verified_total)-sum(source.cost_verified_total))) AS verified_gross,
  toFloat64(sum(source.item_pay_verified_total))/nullIf(toFloat64(sum(source.item_pay_total)),0) AS verified_coverage
  FROM jst.v_orders AS source WHERE ` + period + shopFilter + ` AND is_valid=1 GROUP BY day,source.shop_id,source.platform ORDER BY day,shop_id`
+
+const exactOrderLinesSQL = `SELECT order_id,sub_order_id,shop_id,sku_id AS sku,product_name,
+ toString(quantity) AS quantity,toString(item_pay_amount) AS item_pay_amount,
+ toString(unit_cost) AS unit_cost,toString(cost_amount) AS cost_amount,cost_source,cost_tier,cost_status,cost_as_of,cost_frozen,cost_implausible` +
+	realLines + ` AND (shop_id,order_id) IN (
+ SELECT shop_id,order_id FROM jst.v_orders WHERE ` + period + shopFilter + `
+ AND online_order_no={order_no:String} AND is_valid=1 AND ({brush:UInt8}=1 OR is_brush=0))
+ ORDER BY order_id,sub_order_id,sku_id LIMIT 101 OFFSET {offset:UInt32}`

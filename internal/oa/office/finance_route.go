@@ -275,7 +275,7 @@ func safeFinanceSource(ref *sourceReference) bool {
 	if ref == nil {
 		return true
 	}
-	if !slices.Contains([]string{"travel", "loan", "erp_purchase", "contract", "other"}, ref.Kind) || !textOK(ref.Number, 160) {
+	if !slices.Contains([]string{"travel", "loan", "erp_purchase", "contract", "other", "manual"}, ref.Kind) || !textOK(ref.Number, 160) {
 		return false
 	}
 	if ref.URL == "" {

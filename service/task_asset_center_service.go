@@ -2444,6 +2444,12 @@ func validateTaskStageUploadAssetType(task *domain.Task, assetType domain.TaskAs
 		if normalized == domain.TaskAssetTypeSource {
 			return nil
 		}
+		if normalized == domain.TaskAssetTypeDelivery &&
+			ordinaryDesignTask(task.TaskType, task.CustomizationRequired) &&
+			(strings.TrimSpace(ownerModuleKey) == "design_candidates" ||
+				strings.TrimSpace(ownerModuleKey) == "" && frozenAssetID != nil && *frozenAssetID > 0) {
+			return nil
+		}
 		return domain.NewAppError(domain.ErrCodeInvalidRequest, "design stage only accepts source files; final output is uploaded during audit", map[string]interface{}{
 			"deny_code":           "design_stage_final_output_not_allowed",
 			"task_status":         string(task.TaskStatus),

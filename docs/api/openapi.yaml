@@ -3013,7 +3013,7 @@ components:
         updated_at:
           type: string
           format: date-time
-          description: Latest business activity time for this list row, derived from the task event chain. Maintenance-only writes to the physical task row do not affect this value or updated-time sorting.
+          description: Latest business activity time for this list row, derived from the task event chain. ERP filing and automatic sync events are excluded from both this value and updated-time sorting. Falls back to task creation time when no business event exists.
         deadline_at: { type: string, format: date-time, nullable: true }
         business_lane: { type: string, enum: [normal, customization] }
         customization_required: { type: boolean }
@@ -6700,17 +6700,18 @@ components:
           description: Required for ordinary/customization design submission. During audit omission inherits the submitted designer source.
         final_task_asset_ids:
           type: array
-          description: Empty during ordinary/customization design submission; complete ordered final output set during audit or retouch submission.
+          description: Ordered candidate files when submit_candidates is set for ordinary design; otherwise empty for ordinary/customization source-only submission or required for legacy audit and retouch.
           items: { type: integer, format: int64 }
         reference_file_ref_ids: { type: array, items: { type: integer, format: int64 } }
     SubmitDesignV2Request:
       type: object
       description: |
         Atomically covers every task resource group. Ordinary/customization design submissions declare
-        each group's single/set mode and editable source only, then enter `PendingAudit`. Retouch submissions
+        each group's single/set mode and editable source, then enter `PendingAudit`. Ordinary tasks can opt in to send complete ordered candidate outputs. Retouch submissions
         include complete final outputs and complete the task directly.
       required: [expected_workflow_revision, idempotency_key, groups]
       properties:
+        submit_candidates: {type: boolean, description: Submit the source and complete ordered candidate output set for each ordinary design group.}
         expected_workflow_revision: { type: integer, format: int64 }
         idempotency_key: { type: string, minLength: 1, maxLength: 128 }
         groups:
@@ -6724,10 +6725,23 @@ components:
         newly staged by the current auditor and match the submitted audit mode. The auditor may retain or
         revise single/set per group and may replace the source; omitted sources continue to reference the
         existing asset without copying file bytes.
-        `return_to_design` requires `reason` and does not accept partial resource replacement.
+        With confirm_candidates, approval atomically publishes the already submitted files from every group.
+        Supply group IDs and lock versions only. Ordinary-design candidate submissions need this mode.
+        `return_to_design` requires `reason` and may include feedback tied to the submitted file IDs.
       required: [decision, expected_workflow_revision, idempotency_key]
       properties:
         decision: { type: string, enum: [approve, return_to_design] }
+        confirm_candidates: {type: boolean}
+        file_feedback:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            required: [group_id, task_asset_id, note]
+            properties:
+              group_id: {type: integer, format: int64}
+              task_asset_id: {type: integer, format: int64}
+              note: {type: string}
         expected_workflow_revision: { type: integer, format: int64 }
         idempotency_key: { type: string, minLength: 1, maxLength: 128 }
         reason: { type: string }
@@ -8168,7 +8182,7 @@ paths:
       summary: Submit designer-selected mode and source files for unified audit
       description: |
         Ordinary/customization design tasks submit one source per group plus the designer's single/set
-        decision; final outputs are rejected at this stage. Retouch tasks submit final outputs here and
+        decision. Ordinary product designs may opt in to also submit ordered candidate outputs. Retouch tasks submit final outputs here and
         complete directly. The caller must be the current task handler (with legacy `designer_id` fallback)
         and hold `task.upload_source` in the task's stable organization scope. Upload-session completion
         never advances workflow state.
@@ -8199,7 +8213,8 @@ paths:
       tags: [TaskResourceWorkflow]
       summary: Approve and finalize, or return the task to design
       description: |
-        Approval uploads a complete final set for every resource group. The auditor may retain or revise
+        Legacy approval uploads a complete final set for every resource group. Candidate approval confirms the
+        existing ordered submitted resources for each group using the workflow and group lock versions. The auditor may retain or revise
         each designer-selected single/set mode and may replace the source file; otherwise the designer source
         remains effective without copying its file bytes. Approval finalizes resources and returns only after
         the task is `Completed`. Return requires a reason and restores the design stage without accepting a
@@ -12294,7 +12309,7 @@ paths:
           schema: { type: string }
         - in: query
           name: sort
-          description: Stable list order. `updated_at` uses the latest business activity time from the task event chain; maintenance-only row updates are ignored. Every order uses task ID as a deterministic tie-breaker.
+          description: Stable list order. `updated_at` uses the latest business activity time from the task event chain; ERP filing, automatic image sync, background cost acknowledgements and maintenance-only row updates are ignored. Tasks without business events use their creation time. Every order uses task ID as a deterministic tie-breaker.
           schema: { type: string, enum: [created_at, -created_at, updated_at, -updated_at, due_at, -due_at, task_no, -task_no], default: -updated_at }
         - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
         - { in: query, name: page_size, schema: { type: integer, minimum: 1, maximum: 200, default: 20 } }

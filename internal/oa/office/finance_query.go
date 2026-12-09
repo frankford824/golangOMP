@@ -50,32 +50,34 @@ type financeGroup struct {
 }
 
 type financeRow struct {
-	ID            string `json:"id"`
-	State         string `json:"state"`
-	ApplicantID   string `json:"applicant_id"`
-	ApplicantName string `json:"applicant_name"`
-	ApplicantNo   string `json:"applicant_employee_no"`
-	Department    string `json:"department_name"`
-	Team          string `json:"team_name"`
-	Site          string `json:"site"`
-	Template      string `json:"template_name"`
-	ExpenseType   string `json:"expense_type"`
-	Channel       string `json:"channel"`
-	SubmittedDate string `json:"submitted_date"`
-	ApprovedDate  string `json:"approved_date"`
-	PaidDate      string `json:"paid_date"`
-	Requested     string `json:"requested_cents"`
-	Approved      string `json:"approved_cents"`
-	Paid          string `json:"paid_cents"`
-	Purpose       string `json:"purpose_summary,omitempty"`
-	Payee         string `json:"payee,omitempty"`
-	ApprovalState string `json:"approval_status,omitempty"`
-	PaymentState  string `json:"payment_status,omitempty"`
-	PayerID       string `json:"payment_operator_id,omitempty"`
-	PayerName     string `json:"payment_operator_name,omitempty"`
+	DuplicateOrderRisk bool   `json:"duplicate_order_risk"`
+	ID                 string `json:"id"`
+	State              string `json:"state"`
+	ApplicantID        string `json:"applicant_id"`
+	ApplicantName      string `json:"applicant_name"`
+	ApplicantNo        string `json:"applicant_employee_no"`
+	Department         string `json:"department_name"`
+	Team               string `json:"team_name"`
+	Site               string `json:"site"`
+	Template           string `json:"template_name"`
+	ExpenseType        string `json:"expense_type"`
+	Channel            string `json:"channel"`
+	SubmittedDate      string `json:"submitted_date"`
+	ApprovedDate       string `json:"approved_date"`
+	PaidDate           string `json:"paid_date"`
+	Requested          string `json:"requested_cents"`
+	Approved           string `json:"approved_cents"`
+	Paid               string `json:"paid_cents"`
+	Purpose            string `json:"purpose_summary,omitempty"`
+	Payee              string `json:"payee,omitempty"`
+	ApprovalState      string `json:"approval_status,omitempty"`
+	PaymentState       string `json:"payment_status,omitempty"`
+	PayerID            string `json:"payment_operator_id,omitempty"`
+	PayerName          string `json:"payment_operator_name,omitempty"`
 }
 
 type financeFilters struct {
+	l1, l2, shop                                                                                                       string
 	sort, order                                                                                                        string
 	page, size                                                                                                         int
 	start, end, basis, group, state, keyword, template, department, team, person, site, channel, min, max, expenseType string
@@ -103,6 +105,13 @@ func parseFinanceFilters(r *http.Request, report bool) (financeFilters, string) 
 		template: q.Get("template"), expenseType: q.Get("expense_type"), department: q.Get("department"), team: q.Get("team"), person: q.Get("person"), site: q.Get("site"), channel: q.Get("channel"),
 		sort: q.Get("sort"), order: q.Get("order"), start: q.Get("start"), end: q.Get("end"), min: q.Get("min_amount_cents"), max: q.Get("max_amount_cents"),
 	}
+	f.l1, f.l2, f.shop = q.Get("l1_category"), q.Get("l2_category"), q.Get("shop_id")
+	if f.start == "" {
+		f.start = q.Get("from")
+	}
+	if f.end == "" {
+		f.end = q.Get("to")
+	}
 	var valid bool
 	f.page, valid = activityParam(r, "page", 1, 1_000_000)
 	if !valid {
@@ -127,12 +136,14 @@ func parseFinanceFilters(r *http.Request, report bool) (financeFilters, string) 
 	default:
 		return f, "费用类型无效"
 	}
-	switch f.state {
-	case "", "waiting", "returned", "rejected", "approved", "paid", "withdrawn", "voided":
-	default:
-		return f, "单据状态无效"
+	for _, state := range strings.Split(f.state, ",") {
+		switch state {
+		case "", "waiting", "returned", "rejected", "approved", "paid", "withdrawn", "voided":
+		default:
+			return f, "单据状态无效"
+		}
 	}
-	for _, value := range []string{f.keyword, f.template, f.department, f.team, f.person, f.site, f.channel} {
+	for _, value := range []string{f.l1, f.l2, f.shop, f.keyword, f.template, f.department, f.team, f.person, f.site, f.channel} {
 		if len(value) > 240 {
 			return f, "筛选内容过长"
 		}
@@ -238,6 +249,14 @@ const financeTotalsSQL = `COUNT(*), COALESCE(SUM(request_amount),0),
  COALESCE(SUM(CASE WHEN state='approved' THEN COALESCE(approved_amount,request_amount) ELSE 0 END),0),
  COALESCE(SUM(CASE WHEN state IN ('waiting','returned') THEN request_amount ELSE 0 END),0)`
 
+// Derive duplicate risk at read time so the first claimant also sees a later claim.
+func financeRiskSQL(id string) string {
+	return "EXISTS(SELECT 1 FROM oa_office_document_orders own JOIN oa_office_document_orders other ON other.shop_id=own.shop_id AND other.online_order_no=own.online_order_no AND other.document_id<>own.document_id JOIN oa_office_documents peer ON peer.id=other.document_id WHERE own.document_id=" + id + " AND peer.state NOT IN ('rejected','voided'))"
+}
+func documentWithRisk(alias string) string {
+	return "JSON_SET(" + alias + ".payload,'$.duplicate_order_risk',IF(" + financeRiskSQL(alias+".id") + ",CAST('true' AS JSON),CAST('false' AS JSON)))"
+}
+
 const financeRowSQL = `id,state,applicant,applicant_name,applicant_no,department_name,team_name,site,template_name,expense_type,channel,
  COALESCE(DATE_FORMAT(submitted_date,'%Y-%m-%d'),''),COALESCE(DATE_FORMAT(approved_date,'%Y-%m-%d'),''),COALESCE(DATE_FORMAT(paid_date,'%Y-%m-%d'),''),
  request_amount,
@@ -264,13 +283,30 @@ func financeQuery(scope string, args []any, f financeFilters, report bool) (stri
 		args = append(args, f.start, f.end)
 	}
 	for _, filter := range []struct{ column, value string }{
-		{"state", f.state}, {"template_name", f.template}, {"expense_type", f.expenseType}, {"department_name", f.department}, {"team_name", f.team},
+		{"template_name", f.template}, {"expense_type", f.expenseType}, {"department_name", f.department}, {"team_name", f.team},
 		{"site", f.site}, {"channel", f.channel},
 	} {
 		if filter.value != "" {
 			query += " AND " + filter.column + "=?"
 			args = append(args, filter.value)
 		}
+	}
+	if f.state != "" {
+		states := strings.Split(f.state, ",")
+		query += " AND state IN (?" + strings.Repeat(",?", len(states)-1) + ")"
+		for _, state := range states {
+			args = append(args, state)
+		}
+	}
+	if f.l1 != "" || f.l2 != "" || f.shop != "" {
+		query += " AND EXISTS (SELECT 1 FROM oa_office_document_coding c WHERE c.document_id=extracted.id"
+		for _, pair := range [][2]string{{"l1_category", f.l1}, {"l2_category", f.l2}, {"shop_id", f.shop}} {
+			if pair[1] != "" {
+				query += " AND c." + pair[0] + "=?"
+				args = append(args, pair[1])
+			}
+		}
+		query += ")"
 	}
 	if f.person != "" {
 		applicantID, _ := strconv.ParseInt(f.person, 10, 64)
@@ -394,7 +430,7 @@ func (app office) report(w http.ResponseWriter, r *http.Request) {
 }
 
 func (app office) legacyFinanceDocuments(w http.ResponseWriter, r *http.Request, scope string, args []any, report bool) {
-	rows, err := app.db.QueryContext(r.Context(), "SELECT d.payload FROM oa_office_documents d WHERE "+scope+" ORDER BY d.paid_date DESC,d.id", args...)
+	rows, err := app.db.QueryContext(r.Context(), "SELECT "+documentWithRisk("d")+" FROM oa_office_documents d WHERE "+scope+" ORDER BY d.paid_date DESC,d.id", args...)
 	if err != nil {
 		internal(w)
 		return
@@ -465,12 +501,12 @@ func (app office) respondFinanceQuery(w http.ResponseWriter, r *http.Request, sc
 		return
 	}
 	column := financeDateColumns[f.basis]
-	selectSQL := financeRowSQL
+	selectSQL := financeRowSQL + "," + financeRiskSQL("matched.id")
 	if report {
 		selectSQL += financeReportRowSQL
 	}
 	if documents {
-		selectSQL = "payload"
+		selectSQL = documentWithRisk("matched")
 	}
 	if f.sort == "amount" {
 		column = "request_amount"
@@ -543,7 +579,7 @@ func (app office) respondFinanceQuery(w http.ResponseWriter, r *http.Request, sc
 func scanFinanceRow(rows *sql.Rows, report bool) (financeRow, error) {
 	var x financeRow
 	targets := []any{&x.ID, &x.State, &x.ApplicantID, &x.ApplicantName, &x.ApplicantNo, &x.Department, &x.Team,
-		&x.Site, &x.Template, &x.ExpenseType, &x.Channel, &x.SubmittedDate, &x.ApprovedDate, &x.PaidDate, &x.Requested, &x.Approved, &x.Paid}
+		&x.Site, &x.Template, &x.ExpenseType, &x.Channel, &x.SubmittedDate, &x.ApprovedDate, &x.PaidDate, &x.Requested, &x.Approved, &x.Paid, &x.DuplicateOrderRisk}
 	if report {
 		targets = append(targets, &x.Purpose, &x.Payee, &x.ApprovalState, &x.PaymentState, &x.PayerID, &x.PayerName)
 	}

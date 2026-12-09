@@ -1,0 +1,20 @@
+[Unit]
+Description=Yongbo OA internal messaging API
+After=network-online.target yongbo-oa-im-realtime.service
+Wants=network-online.target yongbo-oa-im-realtime.service
+
+[Service]
+User=yongbo-oa-live
+Group=yongbo-oa-live
+EnvironmentFile=/etc/yongbo-oa-live/service.env
+EnvironmentFile=/etc/yongbo-oa-im/secrets.env
+EnvironmentFile=-/etc/yongbo-oa-im/storage.env
+ExecStart=/srv/yongbo-oa-im/current/oa-im
+Restart=on-failure
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

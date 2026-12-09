@@ -33,8 +33,8 @@ func TestFinanceAdminsCanPublishWithoutDelegation(t *testing.T) {
 		mock.ExpectBegin()
 		mock.ExpectQuery("SELECT version FROM oa_office_org_managers").WillReturnRows(sqlmock.NewRows([]string{"version"}).AddRow(1))
 		mock.ExpectExec("INSERT INTO oa_office_templates").WithArgs("test-travel").WillReturnResult(sqlmock.NewResult(1, 1))
-		mock.ExpectQuery("SELECT version FROM oa_office_templates").WithArgs("test-travel").
-			WillReturnRows(sqlmock.NewRows([]string{"version"}).AddRow(0))
+		mock.ExpectQuery("SELECT version,COALESCE").WithArgs("test-travel").
+			WillReturnRows(sqlmock.NewRows([]string{"version", "previous"}).AddRow(0, nil))
 		mock.ExpectExec("INSERT INTO oa_office_template_versions").
 			WithArgs("test-travel", 1, actor.ID, sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(1, 1))
 		mock.ExpectExec("UPDATE oa_office_templates SET version").WithArgs(1, sqlmock.AnyArg(), "test-travel").

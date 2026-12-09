@@ -1,139 +1,63 @@
-# Yongbo Workflow Backend
+# 永箔 OA 后端 · oaback
 
-Go backend for the Yongbo workflow system. The service exposes V1 workflow,
-task, asset, ERP, notification, search, report, identity, and admin APIs.
+本分支为永箔 OA 原生客户端提供专属后端。开发和发布在 Linux / WSL 下进行，Go 版本见 `go.mod`（当前 1.24.0）。发布机需要能用 `ssh jst_ecs` 免交互登录并管理现有 OA systemd 服务。
 
-## Current Authority
+| 改什么 | 发布单元 | 主要代码 |
+|---|---|---|
+| 审批、人事、订单报表、供应链、价格、会话适配 | `office` | `cmd/oa-extension`、`internal/oa`、`transport/http.go` |
+| 群聊、私聊、附件、业务卡片、精确订单行查询 | `im` | `cmd/oa-im`、`internal/im`、`transport/im.go` |
+| 客户端交稿、审核、任务附件上传 | `im` | `cmd/server/oa_workflow.go`、`service/task_resource_workflow.go`、`service/task_asset_center_service.go` |
 
-Use these files as the current source of truth:
+IM API 和设计工作流共用一个运行目录。`internal/oa/orders` 等公共代码可能影响两个单元，此时两个都测试并依次发布，先发提供兼容接口的一侧。通用任务列表、主站和资产工作台功能由共享 Go MAIN 承接。
 
-1. `transport/http.go` decides which routes are mounted at runtime.
-2. `docs/api/openapi.yaml` defines request and response contracts.
-3. `docs/V1_BACKEND_SOURCE_OF_TRUTH.md` indexes the current V1 authority files.
+## 从修改到上线
 
-Generated frontend API notes live under `docs/frontend/` and are downstream of
-OpenAPI. Historical material under `docs/archive/`, `docs/iterations/`, and
-`prompts/` is evidence only unless restated in the V1 authority files.
-
-## Tech Stack
-
-- Go `1.24`
-- Gin HTTP router
-- MySQL
-- Redis
-- OpenAPI 3 validation with `kin-openapi`
-- Zap structured logging
-
-## Repository Layout
-
-```text
-cmd/server/            Canonical production MAIN entrypoint
-cmd/api/               Deprecated compatibility entrypoint
-cmd/tools/             Maintenance and validation tools
-config/                Runtime configuration loaders and JSON config files
-db/                    Database migration files
-domain/                Domain models, errors, and shared contract types
-repo/mysql/            MySQL repository layer
-service/               Business services and workflow orchestration
-transport/             HTTP router, handlers, middleware, and WebSocket code
-workers/               Background workers
-docs/api/openapi.yaml  API contract
-docs/frontend/         Generated frontend-facing API docs
-tools/contract_audit/  Route/OpenAPI drift audit tool
-scripts/agent-check.sh Consolidated verification gate
-deploy/                Deployment environment templates
-```
-
-## Configuration
-
-The server reads configuration from environment variables. Start from the
-templates in `deploy/` and keep real secrets out of git:
-
-- `deploy/main.env.example`
-- `deploy/bridge.env.example`
-- `deploy/deploy.env.example`
-
-Core variables include:
-
-- `SERVER_PORT`
-- `MYSQL_DSN`
-- `REDIS_ADDR`
-- `REDIS_PASSWORD`
-- `REDIS_DB`
-- `AUTH_SETTINGS_FILE`
-- `AUTH_ALLOW_INSECURE_BOOTSTRAP_CREDENTIALS` (keep `false` outside isolated local bootstrap/test runs)
-- `FRONTEND_ACCESS_SETTINGS_FILE`
-- `AGENT_API_TOKEN` (required by `/v1/agent/*` machine clients via `X-Agent-Token` or `Authorization: Bearer`)
-- `ASSET_SYNC_API_TOKEN` (required by the read-only finalized manifest/download-ticket machine APIs via `X-Asset-Sync-Token` or `Authorization: Bearer`; unset fails closed)
-- `WS_ALLOWED_ORIGINS` (only needed for cross-origin WebSocket clients; same host is allowed by default)
-- `ERP_BRIDGE_BASE_URL`
-- `UPLOAD_SERVICE_*`
-
-`config/auth_identity.json` is allowed to omit `password` for existing
-config-managed administrators. In that mode startup synchronizes organization,
-role, and status metadata without resetting the existing password hash. A real
-password is still required when bootstrapping a brand-new config-managed
-administrator.
-
-## Run Locally
-
-Install Go `1.24`, MySQL, and Redis. Then export the required environment
-variables and run the canonical server entrypoint:
+分支推送到远端后，新开发者可用 `git clone -b oaback https://github.com/frankford824/golangOMP.git` 获取源码。以审批改动为例：
 
 ```bash
-go run ./cmd/server
+git switch oaback
+git pull --ff-only
+# 编辑代码后
+./oa check office
+git add -p                         # 新文件用 git add <文件路径>
+git commit -m "fix(oa-finance): 修正审批分类统计"
+git push origin oaback
+./oa deploy office
 ```
 
-The compatibility entrypoint remains available but should not be used for new
-production work:
+修改聊天或交稿，把命令中的 `office` 换成 `im`。直接向 `oaback` 提交，推送后由有发布权限的人执行发布命令。一次发布选一个单元；发布读取远端 `origin/oaback` 当时的提交并打印 SHA。可在已推送若干提交后一起发布。
+
+`./oa check` 跑所选单元的 Go 测试。迭代中也可用 `go test ./internal/oa/office -run TestTemplateDefaultsPutAndGet` 精确复测。接口有变化时一起修改对应契约，并运行：
 
 ```bash
-go run ./cmd/api
+go run ./cmd/tools/openapi-validate docs/api/oa-openapi.yaml
 ```
 
-## Validation
+共享工作流接口契约在 `docs/api/openapi.yaml`；改动该文件时同样验证它，并运行 `python3 scripts/docs/generate_frontend_docs.py`。本地联调接开发配置时，办公扩展可用 `go run ./cmd/oa-extension`，IM 用 `go run ./cmd/oa-im`，设计工作流须用 `OA_TASK_WORKFLOW_ONLY=1 go run ./cmd/server`。办公服务的开发环境需提供 `OA_EXTENSION_DSN`、`OA_SOURCE_DSN`、`OA_FORMAL_DATABASE`，草稿和收款账户使用 `OA_OFFICE_ENCRYPTION_KEY`。IM 另需开发网关的 `YB_IM_API_KEY` 与 `YB_IM_JWT`。日常单元测试可直接运行。
 
-Run the full repository gate before claiming a contract, handler, service, or
-domain change is complete:
+## 发布、验收与回滚
+
+`./oa deploy office` 或 `./oa deploy im` 自动构建、传输并校验二进制，从线上当前版本复制网页、配置及其他配套文件，原子切换该单元的 `current` 链接，只重启二进制发生变化的服务。若启动或就绪检查失败，脚本自动切回上一个版本。相同二进制重复发布只检查就绪状态。
 
 ```bash
-./scripts/agent-check.sh
+./oa status office
+./oa rollback office              # 回到这个单元上一次切换前的整套版本
+./oa status im
+ssh jst_ecs journalctl -u yongbo-oa-live -n 80 --no-pager
 ```
 
-The gate runs:
+发布命令成功表示进程就绪。业务验收使用已登录客户端实际操作本次改动的功能，例如查看一张审批单、发送一条测试消息或查询已知 SKU。两个单元分别发布时，各自保留上一版和回滚记录。每次切换记录在对应目录的 `oaback-releases.log`。新版本内的 `OABACK_COMMIT`、`OABACK_SHA256SUMS`、`OABACK_PARENT` 分别记录提交、产物哈希及回滚目标。
 
-1. `go vet ./...`
-2. `go build ./...`
-3. `go test ./... -count=1`
-4. `go run ./cmd/tools/openapi-validate docs/api/openapi.yaml`
-5. `go run ./tools/contract_audit ... --fail-on-drift true`
+| 单元 | 正式目录与进程 | 本机就绪检查 |
+|---|---|---|
+| office | `/srv/yongbo-oa-live/current` · `yongbo-oa-live` | `127.0.0.1:18095/oa-api/health` |
+| im | `/srv/yongbo-oa-im/current` · `yongbo-oa-im`、`yongbo-oa-im-workflow` | `127.0.0.1:18195/ready`、`127.0.0.1:18198/ready` |
 
-For a quick contract-only validation:
+旧 OA 网页位于 office 版本的 `web/`。Centrifugo 与 IM 共用版本目录，通过 `/ws/im` 提供实时连接。常规 Go 发布复用现网的网页、网关、systemd 单元和 Nginx 配置。
 
-```bash
-go run ./cmd/tools/openapi-validate docs/api/openapi.yaml
-go run ./tools/contract_audit \
-  --transport transport/http.go \
-  --handlers transport/handler \
-  --domain domain \
-  --openapi docs/api/openapi.yaml \
-  --output tmp/agent_check_audit.json \
-  --fail-on-drift true
-```
+## 只有改到基础设施时才处理
 
-## Frontend API Docs
-
-If `docs/api/openapi.yaml` changes, regenerate frontend docs in the same
-logical change:
-
-```bash
-python scripts/docs/generate_frontend_docs.py
-```
-
-## Development Rules
-
-- Keep route changes and OpenAPI contract changes in the same logical change.
-- Do not edit `db/migrations/**` without an explicit migration decision.
-- Do not commit real credentials, production tokens, or local `.env` files.
-- Prefer one logical change per commit.
-- Use `AGENTS.md` for the full agent and governance workflow.
+- **数据库**。SQL 放在 `db/migrations/`。先在测试库验证，再单独授权在正式库应用。复用 `deploy/run-pending-migrations.sh`，其迁移目录是脚本上一级的 `db/migrations/`，正式执行时在发布暂存目录中仅放本次已核准的 SQL。先上兼容旧版的表结构，再发 Go；程序回滚只切二进制，数据库修订单独处理。暂存布局为 `<stage>/db/migrations/<批准文件>.sql` 和 `<stage>/deploy/run-pending-migrations.sh`，核准后执行 `bash <stage>/deploy/run-pending-migrations.sh --base-dir /root/ecommerce_ai`。
+- **运行配置**。办公服务的配置在 `/etc/yongbo-oa-live/`，IM 与工作流配置在 `/etc/yongbo-oa-im/`。各服务所读文件及运行账号见 `deploy/oa-live/*.service`，开发配置应连接测试库与开发网关，密钥留在环境中。办公服务和 IM 会复用本机 `8080` 的共享身份服务。
+- **网关、旧网页和告警接收器**。IM 路由见 `deploy/oa-live/im-nginx.inc`，首次安装或网关变更参考 `install-im.sh`。旧网页整包由 `deploy/oa-live/package.sh` 和 `install.sh` 维护。发布脚本本身变更时可运行 `bash deploy/oa-live/tests/backend-release.sh` 在本地演练。Python 告警接收器有自己的[操作说明](deploy/oa-live/dw-alerts/README.md)。
+- **构建与基线**。只生成本地程序时执行 `bash deploy/oa-live/build-backend.sh /tmp/oa-build`，输出位置选新目录。历史线上哈希、迁移和接口归属见[后端基线](deploy/oa-live/BACKEND_BASELINE.md)。共享后端的独立发布流程见[MAIN 发布文档](deploy/DEPLOYMENT_WORKFLOW.md)。

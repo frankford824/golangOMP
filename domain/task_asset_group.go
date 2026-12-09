@@ -432,6 +432,7 @@ type SubmitResourceGroupInput struct {
 }
 
 type SubmitDesignV2Request struct {
+	SubmitCandidates         bool                       `json:"submit_candidates,omitempty"`
 	ExpectedWorkflowRevision int64                      `json:"expected_workflow_revision"`
 	IdempotencyKey           string                     `json:"idempotency_key"`
 	Groups                   []SubmitResourceGroupInput `json:"groups"`
@@ -444,7 +445,15 @@ const (
 	TaskAuditDecisionReturnToDesign AuditDecisionType = "return_to_design"
 )
 
+type AuditFileFeedback struct {
+	GroupID     int64  `json:"group_id"`
+	TaskAssetID int64  `json:"task_asset_id"`
+	Note        string `json:"note"`
+}
+
 type AuditDecisionRequest struct {
+	ConfirmCandidates        bool                       `json:"confirm_candidates,omitempty"`
+	FileFeedback             []AuditFileFeedback        `json:"file_feedback,omitempty"`
 	Decision                 AuditDecisionType          `json:"decision"`
 	ExpectedWorkflowRevision int64                      `json:"expected_workflow_revision"`
 	IdempotencyKey           string                     `json:"idempotency_key"`

@@ -7,6 +7,7 @@ import (
 )
 
 type financeDecision struct {
+	financeCategory
 	Decision         string `json:"decision"`
 	Comment          string `json:"comment"`
 	Current          *int   `json:"current"`
@@ -40,7 +41,7 @@ func (doc document) validDecisionPosition(input financeDecision) bool {
 	// version. A stale amount adjustment, return, or rejection cannot overwrite
 	// another approver's action.
 	return *input.Version == doc.Version || (doc.ApprovalSteps[doc.Current].Mode == "AND" &&
-		input.Decision == "approve" && input.ApprovedAmount == nil && input.AdjustmentReason == "")
+		input.Decision == "approve" && input.ApprovedAmount == nil && input.AdjustmentReason == "" && input.L2 == "")
 }
 
 func (doc *document) approveCurrentStep(actor int64) {

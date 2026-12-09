@@ -1,0 +1,17 @@
+[Unit]
+Description=Yongbo OA Centrifugo gateway
+After=network-online.target redis-server.service
+Wants=network-online.target
+
+[Service]
+User=yongbo-oa-live
+Group=yongbo-oa-live
+ExecStart=/srv/yongbo-oa-im/current/centrifugo -c /etc/yongbo-oa-im/centrifugo.json
+Restart=on-failure
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

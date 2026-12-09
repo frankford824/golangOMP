@@ -74,7 +74,14 @@ func (doc document) limitedDetail() document {
 	doc.ApprovalSteps = nil
 	doc.PendingApprovers = nil
 	doc.SourceReference = nil
+	doc.FinalCategory = nil
+	doc.SubmittedCategory = nil
+	doc.Template.DefaultL1, doc.Template.DefaultL2 = "", ""
 	doc.Items = nil
+	doc.Orders = nil
+	doc.financeCategory = financeCategory{}
+	doc.ShopID = ""
+	doc.Warehouse = ""
 	doc.Reason = ""
 	doc.Holder = ""
 	doc.Account = ""

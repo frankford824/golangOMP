@@ -631,8 +631,9 @@ func httpTracePayload(c *gin.Context) json.RawMessage {
 func NewOAExtensionRouter(db, source *sql.DB, coreURL string) http.Handler {
 	native := platform.Native(coreURL)
 	api := http.NewServeMux()
-	office.Mount(api, db, source, native, orders.BaselineShops, orders.ShopBindingDirectory)
-	orders.Mount(api, db, native)
+	office.Mount(api, db, source, native, orders.BaselineShops, orders.ShopBindingDirectory, orders.NewFinanceLookup(db, source))
+	orders.MountWithLedger(api, db, source, native)
+	orders.MountSCM(api, db, source)
 	pricing.Mount(api, native)
 	api.Handle("POST /oa-api/tasks/batch-archive", taskarchive.New(db))
 	api.HandleFunc("GET /oa-api/data-alerts", dwalerts.List)

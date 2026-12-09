@@ -1439,7 +1439,7 @@ curl -X GET https://api.example.com/v1/access/events \
 ### 简介
 支持方法: POST。
 
-- `POST`: Ordinary/customization design tasks submit one source per group plus the designer's single/set decision; final outputs are rejected at this stage. Retouch tasks submit final outputs here and complete directly. The caller must be the current task handler (with legacy `designer_id` fallback) and hold `task.upload_source` in the task's stable organization scope. Upload-session completion never advances workflow state.
+- `POST`: Ordinary/customization design tasks submit one source per group plus the designer's single/set decision. Ordinary product designs may opt in to also submit ordered candidate outputs. Retouch tasks submit final outputs here and complete directly. The caller must be the current task handler (with legacy `designer_id` fallback) and hold `task.upload_source` in the task's stable organization scope. Upload-session completion never advances workflow state.
 
 ### 鉴权与 RBAC
 - 需要 Bearer token(`Authorization: Bearer <token>`)，除非本节标为公开。
@@ -1457,6 +1457,7 @@ Content-Type: `application/json`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `submit_candidates` | boolean | 否 | Submit the source and complete ordered candidate output set for each ordinary design group. |
 | `expected_workflow_revision` | integer | 是 | - |
 | `idempotency_key` | string | 是 | - |
 | `groups` | array<SubmitResourceGroupInput> | 是 | - |
@@ -1509,7 +1510,7 @@ curl -X POST https://api.example.com/v1/tasks/<id>/submit-design \
 ### 简介
 支持方法: POST。
 
-- `POST`: Approval uploads a complete final set for every resource group. The auditor may retain or revise each designer-selected single/set mode and may replace the source file; otherwise the designer source remains effective without copying its file bytes. Approval finalizes resources and returns only after the task is `Completed`. Return requires a reason and restores the design stage without accepting a partial final set.
+- `POST`: Legacy approval uploads a complete final set for every resource group. Candidate approval confirms the existing ordered submitted resources for each group using the workflow and group lock versions. The auditor may retain or revise each designer-selected single/set mode and may replace the source file; otherwise the designer source remains effective without copying its file bytes. Approval finalizes resources and returns only after the task is `Completed`. Return requires a reason and restores the design stage without accepting a partial final set.
 
 ### 鉴权与 RBAC
 - 需要 Bearer token(`Authorization: Bearer <token>`)，除非本节标为公开。
@@ -1528,6 +1529,8 @@ Content-Type: `application/json`
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `decision` | enum(approve/return_to_design) | 是 | - |
+| `confirm_candidates` | boolean | 否 | - |
+| `file_feedback` | array<object> | 否 | - |
 | `expected_workflow_revision` | integer | 是 | - |
 | `idempotency_key` | string | 是 | - |
 | `reason` | string | 否 | - |
@@ -5057,7 +5060,7 @@ curl -X POST https://api.example.com/v1/tasks/prepare-product-codes \
 | `date_from` | query | string | 否 | - |
 | `date_to` | query | string | 否 | - |
 | `keyword` | query | string | 否 | Searches task number, task title, every child SKU code/name, task participants and indexed resource text. Multiple task/SKU codes separated by whitespace (including newlines), commas (English or Chinese), semicolons (English or Chinese), or Chinese enumeration commas match any listed code exactly, including child SKUs; duplicate codes and matching tasks are deduplicated, and data scope, filters and pagination still apply. List mode requires every token to contain ASCII letters and digits with optional hyphens, underscores or dots; other input retains phrase search. Single full child codes use indexed exact/prefix recall; numeric fragments of at least two characters are constrained to child SKU codes, while text fragments use the ngram search document. |
-| `sort` | query | enum(created_at/-created_at/updated_at/-updated_at/due_at/-due_at/task_no/-task_no) | 否 | Stable list order. `updated_at` uses the latest business activity time from the task event chain; maintenance-only row updates are ignored. Every order uses task ID as a deterministic tie-breaker. |
+| `sort` | query | enum(created_at/-created_at/updated_at/-updated_at/due_at/-due_at/task_no/-task_no) | 否 | Stable list order. `updated_at` uses the latest business activity time from the task event chain; ERP filing, automatic image sync, background cost acknowledgements and maintenance-only row updates are ignored. Tasks without business events use their creation time. Every order uses task ID as a deterministic tie-breaker. |
 | `page` | query | integer | 否 | - |
 | `page_size` | query | integer | 否 | - |
 

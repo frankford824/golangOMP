@@ -62,7 +62,7 @@ func TestShopBindingMutationControlsOrderScopeWithoutPersonnelAttribution(t *tes
 		return nil, "", []office.BindingShop{{ID: "store-1", Selectable: true}}, nil
 	}
 	mux := http.NewServeMux()
-	office.Mount(mux, db, source, nil, nil, directory)
+	office.Mount(mux, db, source, nil, nil, directory, nil)
 	var stored savedTerms
 	change := func(body string, prior string, expected int) {
 		sourceMock.ExpectQuery("SELECT id,display_name,employee_no").WithArgs(42).

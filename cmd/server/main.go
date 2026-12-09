@@ -67,6 +67,7 @@ func main() {
 	logger := buildLogger(cfg.Log.Level)
 	defer logger.Sync() //nolint:errcheck
 	logger.Info("task org catalog bootstrap", zap.Int("department_team_count", len(cfg.Auth.DepartmentTeams)), zap.Strings("department_keys", sortedTaskOrgDepartmentKeys(cfg.Auth.DepartmentTeams)))
+	oaWorkflowOnly := os.Getenv("OA_TASK_WORKFLOW_ONLY") == "1"
 	service.ConfigureTaskOrgCatalog(cfg.Auth)
 
 	// ── 3. MySQL ──────────────────────────────────────────────────────────────
@@ -175,8 +176,10 @@ func main() {
 		service.WithIdentityEffectiveAccessReader(accessPolicyRepo),
 		service.WithIdentityLogger(logger),
 	)
-	if appErr := identitySvc.SyncConfiguredAuth(context.Background()); appErr != nil {
-		logger.Fatal("sync configured auth failed", zap.String("code", appErr.Code), zap.String("message", appErr.Message))
+	if !oaWorkflowOnly {
+		if appErr := identitySvc.SyncConfiguredAuth(context.Background()); appErr != nil {
+			logger.Fatal("sync configured auth failed", zap.String("code", appErr.Code), zap.String("message", appErr.Message))
+		}
 	}
 
 	// V7 services
@@ -668,6 +671,10 @@ func main() {
 	router := transport.NewRouter(authH, accessPolicyH, userAdminH, erpBridgeH, productManagementH, categoryH, categoryMappingH, costRuleH, costRuleBindingH, taskH, taskAssignmentH, taskAssetCenterH, taskCreateReferenceUploadH, assetFilesH, taskResourceWorkflowH, planningSKUH, taskDetailH, taskCostOverrideH, taskBoardH, taskBatchExcelH, taskSingleExcelH, assetWorkbenchH, integrationCenterH, codeRuleH, auditV7H, serverLogH, taskDraftH, notificationH, erpProductH, designSourceH, searchH, aiChatH, wsH, erpCostAPIH, routeAccessCatalog, identitySvc, identitySvc, accessPolicySvc, logger, workflowTraceEventSvc)
 
 	// ── 7. Background workers ─────────────────────────────────────────────────
+	if oaWorkflowOnly {
+		serveOAWorkflow(router, logger)
+		return
+	}
 	workerCtx, cancelWorkers := context.WithCancel(context.Background())
 	defer cancelWorkers()
 	if erpProductImages != nil {

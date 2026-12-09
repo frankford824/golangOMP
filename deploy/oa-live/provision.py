@@ -116,6 +116,12 @@ def main():
     if not re.fullmatch(r'[a-zA-Z0-9.:-]+',peer):raise RuntimeError('unexpected MySQL peer')
     registered=sql("SELECT COUNT(*) FROM schema_migrations WHERE file_name='152_oa_business_extensions.sql' AND status='applied'")
     if registered!='1':raise RuntimeError('Migration 152 must be applied first')
+    if sys.argv[1:]==['--finance-coding']:
+        if sql("SELECT COUNT(*) FROM schema_migrations WHERE file_name='163_oa_finance_coding_orders.sql' AND status='applied'")!='1':
+            raise RuntimeError('OA finance coding migration required')
+        for table in ('oa_office_document_coding','oa_office_document_orders'):
+            sql(f"GRANT SELECT, INSERT, DELETE ON `{database}`.`{table}` TO 'oa_formal_extension'@'{peer}'")
+        return
     if sys.argv[1:]==['--office-p1']:
         office_p1(sql,database,peer)
         print('OA P1 office privileges and encryption key ready.')

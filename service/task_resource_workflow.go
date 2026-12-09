@@ -925,9 +925,12 @@ func (s *taskResourceWorkflowService) SubmitDesign(ctx context.Context, taskID i
 		if task.TaskType == domain.TaskTypeRetouchTask {
 			stage = domain.TaskAssetSourceRetouch
 		}
+		if request.SubmitCandidates && !ordinaryDesignTask(task.TaskType, task.Customization) {
+			return domain.NewAppError(domain.ErrCodeInvalidRequest, "candidate submission applies to ordinary product design", nil)
+		}
 		var locked []domain.TaskAssetGroup
-		if task.TaskType == domain.TaskTypeRetouchTask {
-			locked, err = s.createSubmittedRevisions(ctx, tx, taskID, actor.ID, groups, request.Groups, stage, false, "")
+		if task.TaskType == domain.TaskTypeRetouchTask || request.SubmitCandidates {
+			locked, err = s.createSubmittedRevisions(ctx, tx, taskID, actor.ID, groups, request.Groups, stage, request.SubmitCandidates, "")
 		} else {
 			locked, err = s.createDesignSourceRevisions(ctx, tx, taskID, actor.ID, groups, request.Groups)
 		}
@@ -991,6 +994,11 @@ func (s *taskResourceWorkflowService) AuditDecision(ctx context.Context, taskID 
 	if request.Decision == domain.TaskAuditDecisionReturnToDesign && strings.TrimSpace(request.Reason) == "" {
 		return nil, domain.NewAppError(domain.ErrCodeReasonRequired, "reason is required when returning to design", nil)
 	}
+	if (request.ConfirmCandidates && request.Decision != domain.TaskAuditDecisionApprove) ||
+		(len(request.FileFeedback) > 0 && request.Decision != domain.TaskAuditDecisionReturnToDesign) ||
+		len(request.FileFeedback) > 100 {
+		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "invalid candidate audit operation", nil)
+	}
 	if appErr := validateWorkflowActionIdentity(request.IdempotencyKey, request.ExpectedWorkflowRevision); appErr != nil {
 		return nil, appErr
 	}
@@ -1025,6 +1033,14 @@ func (s *taskResourceWorkflowService) AuditDecision(ctx context.Context, taskID 
 			return domain.NewAppError(domain.ErrCodeInvalidStateTransition, "audit requires resource groups", nil)
 		}
 		if request.Decision == domain.TaskAuditDecisionReturnToDesign {
+			notes := make(map[int64][]domain.AuditFileFeedback)
+			for _, note := range request.FileFeedback {
+				note.Note = strings.TrimSpace(note.Note)
+				if note.GroupID <= 0 || note.TaskAssetID <= 0 || note.Note == "" || len(note.Note) > 4000 {
+					return domain.NewAppError(domain.ErrCodeInvalidRequest, "invalid file feedback", nil)
+				}
+				notes[note.GroupID] = append(notes[note.GroupID], note)
+			}
 			for i := range groups {
 				if groups[i].WorkingRevisionID == nil {
 					return domain.NewAppError(domain.ErrCodeInvalidStateTransition, "resource group has no submitted revision", map[string]interface{}{"group_id": groups[i].ID})
@@ -1033,12 +1049,21 @@ func (s *taskResourceWorkflowService) AuditDecision(ctx context.Context, taskID 
 				if err != nil || revision.Status != domain.TaskAssetGroupRevisionSubmitted {
 					return domain.NewAppError(domain.ErrCodeInvalidStateTransition, "resource group is not awaiting audit", map[string]interface{}{"group_id": groups[i].ID})
 				}
+				for _, note := range notes[groups[i].ID] {
+					if !revisionContainsFile(revision, note.TaskAssetID) {
+						return domain.NewAppError(domain.ErrCodeInvalidRequest, "feedback must reference a file in this submitted revision", map[string]interface{}{"group_id": groups[i].ID})
+					}
+				}
+				delete(notes, groups[i].ID)
 				if err := s.repo.MarkWorkingRejected(ctx, tx, revision.ID); err != nil {
 					return err
 				}
 				if _, err := s.repo.CloneRevision(ctx, tx, groups[i], revision.ID, domain.TaskAssetGroupRevisionDraft, domain.TaskAssetSourceReopen, actor.ID, request.Reason); err != nil {
 					return err
 				}
+			}
+			if len(notes) > 0 {
+				return domain.NewAppError(domain.ErrCodeInvalidRequest, "feedback group does not belong to this task", nil)
 			}
 			next, err := s.repo.CASTaskStatus(ctx, tx, taskID, task.WorkflowRevision, domain.TaskStatusPendingAudit, domain.TaskStatusInProgress, false)
 			if err != nil {
@@ -1052,7 +1077,7 @@ func (s *taskResourceWorkflowService) AuditDecision(ctx context.Context, taskID 
 					return err
 				}
 			}
-			if _, err := s.eventRepo.Append(ctx, tx, taskID, domain.TaskEventAuditReturnedToDesign, &actor.ID, map[string]interface{}{"reason": request.Reason, "workflow_revision": next}); err != nil {
+			if _, err := s.eventRepo.Append(ctx, tx, taskID, domain.TaskEventAuditReturnedToDesign, &actor.ID, map[string]interface{}{"reason": request.Reason, "workflow_revision": next, "file_feedback": request.FileFeedback}); err != nil {
 				return err
 			}
 			response := &domain.ResourceBundle{TaskID: taskID, WorkflowRevision: next}
@@ -1077,6 +1102,18 @@ func (s *taskResourceWorkflowService) AuditDecision(ctx context.Context, taskID 
 			input := auditInputs[groups[i].ID]
 			if input.ExpectedGroupLockVersion != groups[i].LockVersion {
 				return repo.ErrConflict
+			}
+			hasCandidates := ordinaryDesignTask(task.TaskType, task.Customization) &&
+				current.SourceStage == domain.TaskAssetSourceDesign &&
+				len(current.Items) > 0
+			if hasCandidates != request.ConfirmCandidates {
+				return domain.NewAppError(domain.ErrCodeInvalidStateTransition, "audit must match the submitted design workflow version", map[string]interface{}{"group_id": groups[i].ID, "confirm_candidates": hasCandidates})
+			}
+			if request.ConfirmCandidates {
+				if input.Mode != "" || input.SourceTaskAssetID != nil || input.FinalOutputWaived || len(input.FinalTaskAssetIDs) != 0 || len(input.ReferenceFileRefIDs) != 0 {
+					return domain.NewAppError(domain.ErrCodeInvalidRequest, "candidate confirmation cannot replace submitted resources", nil)
+				}
+				continue
 			}
 			if input.Mode == "" {
 				input.Mode = current.Mode
@@ -1112,6 +1149,22 @@ func (s *taskResourceWorkflowService) AuditDecision(ctx context.Context, taskID 
 		return replay, nil
 	}
 	return s.ResourceBundle(ctx, taskID, actor)
+}
+
+func ordinaryDesignTask(taskType domain.TaskType, customization bool) bool {
+	return !customization && (taskType == domain.TaskTypeOriginalProductDevelopment || taskType == domain.TaskTypeNewProductDevelopment)
+}
+
+func revisionContainsFile(revision *domain.TaskAssetGroupRevision, assetID int64) bool {
+	if revision.SourceTaskAssetID != nil && *revision.SourceTaskAssetID == assetID {
+		return true
+	}
+	for _, item := range revision.Items {
+		if item.TaskAssetID == assetID {
+			return true
+		}
+	}
+	return false
 }
 
 // auditRevisionSourceStage preserves the actual source-file provenance when
@@ -1216,6 +1269,13 @@ func (s *taskResourceWorkflowService) Reopen(ctx context.Context, taskID int64, 
 	return s.ResourceBundle(ctx, taskID, actor)
 }
 
+type localAcceptanceTaskKey struct{}
+
+// WithLocalAcceptanceTask restricts external filing suppression to one server-selected test task.
+func WithLocalAcceptanceTask(ctx context.Context, id int64) context.Context {
+	return context.WithValue(ctx, localAcceptanceTaskKey{}, id)
+}
+
 func (f *TaskFinalizer) FinalizeInTx(ctx context.Context, tx repo.Tx, task *domain.TaskWorkflowLock, groups []domain.TaskAssetGroup, mode FinalizeMode, actorID int64) (int64, error) {
 	if task == nil {
 		return 0, domain.ErrNotFound
@@ -1265,7 +1325,9 @@ func (f *TaskFinalizer) FinalizeInTx(ctx context.Context, tx repo.Tx, task *doma
 	if _, err := f.eventRepo.Append(ctx, tx, task.TaskID, domain.TaskEventClosed, &actorID, map[string]interface{}{"mode": mode, "workflow_revision": next}); err != nil {
 		return 0, err
 	}
-	if err := f.repo.EnqueueTaskFinalized(ctx, tx, task.TaskID, next, mode == FinalizeModeDesignAudit, mode != FinalizeModeSKUPlanning); err != nil {
+	fixture, _ := ctx.Value(localAcceptanceTaskKey{}).(int64)
+	allowExternal := fixture != task.TaskID
+	if err := f.repo.EnqueueTaskFinalized(ctx, tx, task.TaskID, next, allowExternal && mode == FinalizeModeDesignAudit, allowExternal && mode != FinalizeModeSKUPlanning); err != nil {
 		return 0, err
 	}
 	return next, nil
