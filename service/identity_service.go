@@ -740,6 +740,19 @@ func (s *identityService) RegisterAssetWorkbenchUser(ctx context.Context, p Regi
 	}, nil
 }
 
+type initialCredentialStore interface {
+	LockInitialCredential(context.Context, repo.Tx, int64, string) error
+	ClearInitialPasswordFlag(context.Context, repo.Tx, int64) error
+}
+
+func (s *identityService) lockInitialCredential(ctx context.Context, tx repo.Tx, user *domain.User) (initialCredentialStore, error) {
+	store, ok := s.userRepo.(initialCredentialStore)
+	if !ok {
+		return nil, errors.New("temporary credential store unavailable")
+	}
+	return store, store.LockInitialCredential(ctx, tx, user.ID, user.PasswordHash)
+}
+
 func (s *identityService) Login(ctx context.Context, p LoginParams) (*domain.AuthResult, *domain.AppError) {
 	username := normalizeUsername(p.Username)
 	if username == "" || strings.TrimSpace(p.Password) == "" {
@@ -799,11 +812,19 @@ func (s *identityService) Login(ctx context.Context, p LoginParams) (*domain.Aut
 	}
 
 	if err := s.txRunner.RunInTx(ctx, func(tx repo.Tx) error {
+		if user.MustChangePassword {
+			if _, err := s.lockInitialCredential(ctx, tx, user); err != nil {
+				return err
+			}
+		}
 		if _, err := s.sessionRepo.Create(ctx, tx, session); err != nil {
 			return err
 		}
 		return s.userRepo.UpdateLastLogin(ctx, tx, user.ID, now)
 	}); err != nil {
+		if errors.Is(err, repo.ErrConflict) {
+			return nil, domain.ErrUnauthorized
+		}
 		return nil, infraError("login tx", err)
 	}
 
@@ -870,8 +891,27 @@ func (s *identityService) ChangePassword(ctx context.Context, p ChangePasswordPa
 	}
 	now := time.Now().UTC()
 	if err := s.txRunner.RunInTx(ctx, func(tx repo.Tx) error {
+		if user.MustChangePassword {
+			store, err := s.lockInitialCredential(ctx, tx, user)
+			if err != nil {
+				return err
+			}
+			if err = store.ClearInitialPasswordFlag(ctx, tx, user.ID); err != nil {
+				return err
+			}
+			revoker, ok := s.sessionRepo.(identitySessionRevoker)
+			if !ok {
+				return errors.New("session revocation unavailable")
+			}
+			if _, err := revoker.RevokeActiveByUserID(ctx, tx, user.ID, now); err != nil {
+				return err
+			}
+		}
 		return s.userRepo.UpdatePassword(ctx, tx, user.ID, string(hash), now)
 	}); err != nil {
+		if errors.Is(err, repo.ErrConflict) {
+			return domain.ErrUnauthorized
+		}
 		return infraError("change password tx", err)
 	}
 	s.recordPermissionAction(ctx, domain.PermissionLog{
@@ -1725,6 +1765,9 @@ func (s *identityService) ResolveRequestActor(ctx context.Context, bearerToken s
 	if user == nil {
 		return nil, domain.ErrUnauthorized
 	}
+	if user.MustChangePassword && !domain.IsPasswordChangeRequest(ctx) {
+		return nil, domain.NewAppError(domain.ErrCodePermissionDenied, "必须先修改初始密码", map[string]string{"deny_code": "must_change_password"})
+	}
 	if user.Status != domain.UserStatusActive {
 		return nil, domain.NewAppError(domain.ErrCodePermissionDenied, "user is disabled", nil)
 	}
@@ -1796,6 +1839,9 @@ func (s *identityService) resolveRequestActorBundle(ctx context.Context, bearerT
 	}
 	if user == nil {
 		return nil, domain.ErrUnauthorized
+	}
+	if user.MustChangePassword && !domain.IsPasswordChangeRequest(ctx) {
+		return nil, domain.NewAppError(domain.ErrCodePermissionDenied, "必须先修改初始密码", map[string]string{"deny_code": "must_change_password"})
 	}
 	if user.Status != domain.UserStatusActive {
 		return nil, domain.NewAppError(domain.ErrCodePermissionDenied, "user is disabled", nil)

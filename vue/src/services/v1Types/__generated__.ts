@@ -22348,6 +22348,8 @@ export interface components {
         /** @enum {string} */
         EmploymentType: "full_time" | "part_time";
         WorkflowUser: {
+            /** @description True for a provisioned temporary password. Change it before accessing business APIs and sign in again afterwards. */
+            must_change_password?: boolean;
             id?: number;
             username?: string;
             account?: string;

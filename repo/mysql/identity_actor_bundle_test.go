@@ -30,10 +30,10 @@ func TestResolveActorBundleUsesParameterizedSingleStatements(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", "username", "employee_no", "display_name", "department", "department_id", "team", "team_id",
 			"managed_departments_json", "managed_teams_json", "mobile", "email", "avatar_url", "password_hash", "status",
-			"employment_type", "is_config_super_admin", "last_login_at", "created_at", "updated_at", "jst_u_id", "jst_raw_snapshot_json",
+			"employment_type", "is_config_super_admin", "last_login_at", "created_at", "updated_at", "jst_u_id", "jst_raw_snapshot_json", "must_change_password",
 		}).AddRow(
 			int64(292), "zhouqian", nil, "周谦", "运营部", int64(1), "淘系运营三部", int64(2),
-			"[]", "[]", "", "", nil, "hash", "active", "full_time", false, nil, now, now, nil, nil,
+			"[]", "[]", "", "", nil, "hash", "active", "full_time", false, nil, now, now, nil, nil, true,
 		))
 	mock.ExpectQuery("SELECT role FROM user_roles WHERE user_id = \\? ORDER BY role ASC").
 		WithArgs(int64(292)).
@@ -45,7 +45,7 @@ func TestResolveActorBundleUsesParameterizedSingleStatements(t *testing.T) {
 	if session == nil || session.UserID != 292 || session.TokenHash != tokenHash {
 		t.Fatalf("session = %+v", session)
 	}
-	if user == nil || user.ID != 292 || user.Username != "zhouqian" {
+	if user == nil || !user.MustChangePassword || user.ID != 292 || user.Username != "zhouqian" {
 		t.Fatalf("user = %+v", user)
 	}
 	if len(roles) != 1 || roles[0] != "operator" {
