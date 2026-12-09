@@ -1342,7 +1342,7 @@ func (r *TaskResourceGroupRepo) ListStagedAssetsForUpdate(ctx context.Context, t
 	rows, err := Unwrap(tx).QueryContext(ctx, `
 		SELECT id, task_id, binding_state, bound_group_id, bound_role, staged_task_sku_item_id, staged_retouch_requirement_id,
 		       staged_role, staged_by, upload_status, COALESCE(storage_key, ''), access_revoked_at
-		FROM task_assets WHERE id IN (`+strings.Join(marks, ",")+`) FOR UPDATE`, args...)
+		FROM task_assets WHERE deleted_at IS NULL AND cleaned_at IS NULL AND object_deleted_at IS NULL AND id IN (`+strings.Join(marks, ",")+`) FOR UPDATE`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1739,10 +1739,10 @@ func (r *TaskResourceGroupRepo) CloneRevision(ctx context.Context, tx repo.Tx, g
 	}
 	result, err := sqlTx.ExecContext(ctx, `
 		INSERT INTO task_asset_group_revisions
-		  (group_id, revision_no, status, mode, source_task_asset_id, source_stage, created_by, reason, submitted_at)
-		SELECT group_id, ?, ?, mode, source_task_asset_id, ?, ?, ?, ?
+		  (group_id, revision_no, status, mode, source_task_asset_id, source_stage, created_by, reason, submitted_at, final_output_waived)
+		SELECT group_id, ?, ?, mode, source_task_asset_id, ?, ?, ?, ?, IF(?, final_output_waived, FALSE)
 		FROM task_asset_group_revisions WHERE id = ? AND group_id = ?`,
-		revisionNo, string(status), string(stage), actorID, strings.TrimSpace(reason), submittedAt, sourceRevisionID, group.ID)
+		revisionNo, string(status), string(stage), actorID, strings.TrimSpace(reason), submittedAt, status == domain.TaskAssetGroupRevisionSubmitted && stage == domain.TaskAssetSourceReopen, sourceRevisionID, group.ID)
 	if err != nil {
 		return 0, err
 	}
