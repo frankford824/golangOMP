@@ -35,6 +35,13 @@ func CheckSchema(ctx context.Context, db *sql.DB) error {
 	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM oa_office_org_managers WHERE org_kind='lock' AND org_id IN (0,1)").Scan(&locks); err != nil {
 		return err
 	}
+	var hrTables int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN ('oa_onboarding_cases','oa_onboarding_approval_steps','oa_onboarding_checklists','oa_employee_archives','oa_employee_contracts','oa_employee_compensations','oa_hr_provision_presets','oa_hr_sensitive_views','oa_hr_reminder_receipts','oa_hr_case_numbers')`).Scan(&hrTables); err != nil {
+		return err
+	}
+	if hrTables != 10 {
+		return fmt.Errorf("OA HR schema incomplete: apply migration 165")
+	}
 	if locks != 2 {
 		return fmt.Errorf("missing OA office coordination rows")
 	}
@@ -46,6 +53,7 @@ func Mount(mux *http.ServeMux, db, source *sql.DB, native http.Handler, baseline
 	app.mountFinance(mux)
 	mountAccounts(mux, app)
 	app.mountPeople(mux)
+	app.mountHR(mux)
 }
 
 func permit(actor platform.Actor, action string) bool {

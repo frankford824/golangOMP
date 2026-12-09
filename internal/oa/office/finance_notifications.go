@@ -134,11 +134,31 @@ func (app office) notifications(w http.ResponseWriter, r *http.Request) {
 		internal(w)
 		return
 	}
+	hrTodoFrom := ""
+	var hrArgs []any
+	if permit(actor, "people.onboarding.approve") {
+		hr := hrRequest{actor: actor, action: "people.onboarding.approve"}
+		scope, args := hr.orgFilter("c.department_id", "c.team_id", "s.approver_id")
+		hrTodoFrom = " FROM oa_onboarding_approval_steps s JOIN oa_onboarding_cases c ON c.id=s.case_id WHERE s.status='pending' AND c.status='pending_approval' AND s.approver_id=? AND " + scope
+		hrArgs = append([]any{actor.ID}, args...)
+		var count int64
+		if err = tx.QueryRowContext(ctx, "SELECT COUNT(*)"+hrTodoFrom, hrArgs...).Scan(&count); err != nil {
+			internal(w)
+			return
+		}
+		data.TodoCount += count
+		data.ApproveCount += count
+	}
 	if summary != "1" {
 		const todoFields = `SELECT 0, d.id, d.state, COALESCE(JSON_UNQUOTE(JSON_EXTRACT(d.payload,'$.template.name')), ''),
 			CASE d.state WHEN 'waiting' THEN 'approve' WHEN 'returned' THEN 'revise' ELSE 'pay' END,
 			COALESCE(JSON_UNQUOTE(JSON_EXTRACT(d.payload,'$.history[last].at')), '') AS occurred_at, FALSE`
-		data.Todos, err = selectFinanceNotices(ctx, tx, todoFields+financeTodoScope+" ORDER BY occurred_at DESC,d.id LIMIT ? OFFSET ?", append(todoArgs, limit, (todoPage-1)*limit)...)
+		query := todoFields + financeTodoScope
+		if hrTodoFrom != "" {
+			query += " UNION ALL SELECT 0,c.id,c.status,c.candidate_name,'onboarding_approve',DATE_FORMAT(c.updated_at,'%Y-%m-%d %H:%i:%s'),FALSE" + hrTodoFrom
+			todoArgs = append(todoArgs, hrArgs...)
+		}
+		data.Todos, err = selectFinanceNotices(ctx, tx, query+" ORDER BY occurred_at DESC,id LIMIT ? OFFSET ?", append(todoArgs, limit, (todoPage-1)*limit)...)
 		if err != nil {
 			internal(w)
 			return
@@ -171,6 +191,9 @@ func selectFinanceNotices(ctx context.Context, tx *sql.Tx, query string, args ..
 		p := &notice.Payload
 		if err := rows.Scan(&notice.ID, &p.DocumentID, &p.State, &p.Title, &p.Kind, &notice.CreatedAt, &notice.Unread); err != nil {
 			return nil, err
+		}
+		if p.Kind == "onboarding_approve" {
+			notice.Type = "oa_onboarding_case"
 		}
 		notices = append(notices, notice)
 	}

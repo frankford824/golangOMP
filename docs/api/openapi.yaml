@@ -204,6 +204,9 @@ components:
     WorkflowUser:
       type: object
       properties:
+        must_change_password:
+          type: boolean
+          description: True for a provisioned temporary password. Change it before accessing business APIs and sign in again afterwards.
         id: { type: integer }
         username: { type: string }
         account: { type: string }

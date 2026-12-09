@@ -195,6 +195,9 @@ func ApplyIdentity(ctx context.Context, db, source *sql.DB, actor platform.Actor
 	// Core exposes role-based capabilities even if an old frontend only labels
 	// the session "member". Resolve the operating role from its actual grants.
 	actor.Roles = slices.Clone(roleCodes)
+	if err := loadHRActions(ctx, source, &actor); err != nil {
+		return actor, false
+	}
 	if slices.Contains(roleCodes, "operations") {
 		actor.Actions["orders.view"] = true
 	}

@@ -10,6 +10,8 @@
 
 IM API 和设计工作流共用一个运行目录。`internal/oa/orders` 等公共代码可能影响两个单元，此时两个都测试并依次发布，先发提供兼容接口的一侧。通用任务列表、主站和资产工作台功能由共享 Go MAIN 承接。
 
+入职办理、档案、合同、薪酬、首次改密及到期提醒的接入说明见[人事生命周期接口](docs/oa/hr-lifecycle.md)。
+
 ## 从修改到上线
 
 分支推送到远端后，新开发者可用 `git clone -b oaback https://github.com/frankford824/golangOMP.git` 获取源码。以审批改动为例：

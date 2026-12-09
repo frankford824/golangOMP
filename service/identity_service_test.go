@@ -444,6 +444,38 @@ func TestIdentityServiceChangePasswordAndRelogin(t *testing.T) {
 	}
 }
 
+func TestProvisionedAccountMustRotatePasswordBeforeBusinessAccess(t *testing.T) {
+	users := newIdentityUserRepo()
+	sessions := &accountDeletionSessionRepo{}
+	svc := NewIdentityService(users, sessions, &identityPermissionLogRepoStub{}, identityTxRunner{})
+	ctx := context.Background()
+	registered, appErr := svc.Register(ctx, RegisterUserParams{Username: "hr_fixture", DisplayName: "测试员工", Department: domain.DepartmentOperations, Team: "运营一组", Mobile: "13800000007", Password: "Temp12345"})
+	if appErr != nil {
+		t.Fatal(appErr)
+	}
+	users.users[registered.User.ID].MustChangePassword = true
+	if _, e := svc.ResolveRequestActor(ctx, registered.Session.Token); e == nil || e.Code != domain.ErrCodePermissionDenied {
+		t.Fatal("temporary session accepted on a business route", e)
+	}
+	actor, e := svc.ResolveRequestActor(domain.WithPasswordChangeRequest(ctx), registered.Session.Token)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = svc.ChangePassword(domain.WithRequestActor(ctx, *actor), ChangePasswordParams{OldPassword: "Temp12345", NewPassword: "Other12345"}); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = svc.ResolveRequestActor(ctx, registered.Session.Token); e == nil {
+		t.Fatal("temporary session survived rotation")
+	}
+	login, e := svc.Login(ctx, LoginParams{Username: "hr_fixture", Password: "Other12345"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = svc.ResolveRequestActor(ctx, login.Session.Token); e != nil {
+		t.Fatal(e)
+	}
+}
+
 func TestIdentityServiceCreateManagedUserSupportsInitialPasswordOrgAndMemberAccess(t *testing.T) {
 	userRepo := newIdentityUserRepo()
 	logRepo := &identityPermissionLogRepoStub{}
@@ -1570,6 +1602,17 @@ func (r *identityUserRepoStub) UpdateJstFields(_ context.Context, _ repo.Tx, use
 	return nil
 }
 
+func (r *identityUserRepoStub) LockInitialCredential(_ context.Context, _ repo.Tx, id int64, expected string) error {
+	u := r.users[id]
+	if u == nil || u.PasswordHash != expected || !u.MustChangePassword || u.Status != domain.UserStatusActive {
+		return repo.ErrConflict
+	}
+	return nil
+}
+func (r *identityUserRepoStub) ClearInitialPasswordFlag(_ context.Context, _ repo.Tx, id int64) error {
+	r.users[id].MustChangePassword = false
+	return nil
+}
 func (r *identityUserRepoStub) UpdatePassword(_ context.Context, _ repo.Tx, userID int64, passwordHash string, updatedAt time.Time) error {
 	if user := r.users[userID]; user != nil {
 		user.PasswordHash = passwordHash

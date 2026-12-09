@@ -106,10 +106,10 @@ curl -X GET https://api.example.com/v1/me/task-drafts \
 ```json
 {
   "data": {
+    "must_change_password": true,
     "id": 123,
     "username": "string",
-    "account": "string",
-    "employee_no": 123
+    "account": "string"
   }
 }
 ```
@@ -154,10 +154,10 @@ Content-Type: `application/json`
 ```json
 {
   "data": {
+    "must_change_password": true,
     "id": 123,
     "username": "string",
-    "account": "string",
-    "employee_no": 123
+    "account": "string"
   }
 }
 ```
@@ -219,10 +219,10 @@ Content-Type: `multipart/form-data`
 ```json
 {
   "data": {
+    "must_change_password": true,
     "id": 123,
     "username": "string",
-    "account": "string",
-    "employee_no": 123
+    "account": "string"
   }
 }
 ```
@@ -259,10 +259,10 @@ curl -X POST https://api.example.com/v1/me/avatar \
 ```json
 {
   "data": {
+    "must_change_password": true,
     "id": 123,
     "username": "string",
-    "account": "string",
-    "employee_no": 123
+    "account": "string"
   }
 }
 ```

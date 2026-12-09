@@ -87,6 +87,9 @@ def office_p1(sql, database, peer):
 
     path = directory / 'office-key.env'
     if not path.exists():
+        archive_exists = sql(f"SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='{database}' AND table_name='oa_employee_archives'")
+        if archive_exists == '1' and sql(f"SELECT EXISTS(SELECT 1 FROM `{database}`.oa_employee_archives WHERE id_number_enc IS NOT NULL OR bank_account_enc IS NOT NULL)") != '0':
+            raise RuntimeError('Restore the HR archive encryption key before continuing')
         for table in ('oa_office_finance_drafts','oa_office_recipient_accounts'):
             if sql(f"SELECT EXISTS(SELECT 1 FROM `{database}`.`{table}`)") != '0':
                 raise RuntimeError('Restore the existing OA encryption key before continuing')
@@ -102,6 +105,44 @@ def office_p1(sql, database, peer):
         raise RuntimeError('Invalid OA encryption key file')
     path.chmod(0o600)
 
+def hr_grants(sql, database, peer):
+    if sql("SELECT COUNT(*) FROM schema_migrations WHERE file_name='165_oa_hr_lifecycle.sql' AND status IN ('applied','baseline')") != '1':
+        raise RuntimeError('Apply HR lifecycle migration 165 first')
+    source = f"'oa_formal_reader'@'{peer}'"
+    writer = f"'oa_formal_extension'@'{peer}'"
+    sql(f"GRANT SELECT (module) ON `{database}`.`auth_permissions` TO {source}")
+    grants = {
+        'oa_onboarding_cases': 'SELECT, INSERT, UPDATE',
+        'oa_onboarding_approval_steps': 'SELECT, INSERT, UPDATE, DELETE',
+        'oa_onboarding_checklists': 'SELECT, INSERT, UPDATE',
+        'oa_employee_archives': 'SELECT, INSERT, UPDATE',
+        'oa_employee_contracts': 'SELECT, INSERT, UPDATE',
+        'oa_employee_compensations': 'SELECT, INSERT, UPDATE (status,end_date)',
+        'oa_hr_provision_presets': 'SELECT, INSERT, UPDATE',
+        'oa_hr_sensitive_views': 'INSERT',
+        'oa_hr_reminder_receipts': 'INSERT',
+        'oa_hr_case_numbers': 'SELECT, INSERT, UPDATE (last_number)',
+        'users': ('SELECT (username,mobile), INSERT (username,employee_no,display_name,department,department_id,team,team_id,'
+                  'mobile,email,password_hash,status,employment_type,must_change_password), '
+                  'UPDATE (status,display_name,employee_no,department,department_id,team,team_id,mobile,email,employment_type,'
+                  'password_hash,must_change_password,managed_departments_json,managed_teams_json)'),
+        'user_roles': 'INSERT (user_id,role), DELETE',
+        'user_sessions': 'SELECT (user_id,revoked_at), UPDATE (revoked_at)',
+        'auth_permissions': 'SELECT (code,enabled,module)',
+        'auth_role_permissions': 'SELECT (role_id,permission_code)',
+        'auth_user_role_assignments': 'SELECT (id,user_id,role_id,scope_mode), INSERT (user_id,role_id,scope_mode,assigned_by), DELETE',
+        'auth_org_role_policies': 'SELECT (role_id,subject_type,subject_id,enabled,scope_mode)',
+        'auth_assignment_scope_subjects': 'SELECT (assignment_id,subject_id,subject_type)',
+        'im_groups': 'SELECT (conversation_id)',
+        'im_conversations': 'SELECT (id,last_seq)',
+        'im_group_members': 'SELECT (user_id,conversation_id), INSERT (conversation_id,user_id,history_start_seq), UPDATE (user_id)',
+        'notifications': 'INSERT (user_id,notification_type,payload)',
+        'auth_policy_state': 'SELECT (singleton_id,policy_revision), UPDATE (policy_revision)',
+        'auth_policy_events': 'INSERT (policy_revision,actor_id,action,target_type,target_id,reason,after_json)',
+    }
+    for table, privileges in grants.items():
+        sql(f"GRANT {privileges} ON `{database}`.`{table}` TO {writer}")
+
 def main():
     os.umask(0o077)
     database=os.environ['DB_NAME']
@@ -116,6 +157,9 @@ def main():
     if not re.fullmatch(r'[a-zA-Z0-9.:-]+',peer):raise RuntimeError('unexpected MySQL peer')
     registered=sql("SELECT COUNT(*) FROM schema_migrations WHERE file_name='152_oa_business_extensions.sql' AND status='applied'")
     if registered!='1':raise RuntimeError('Migration 152 must be applied first')
+    if sys.argv[1:]==['--hr-lifecycle']:
+        hr_grants(sql,database,peer)
+        return
     if sys.argv[1:]==['--finance-coding']:
         if sql("SELECT COUNT(*) FROM schema_migrations WHERE file_name='163_oa_finance_coding_orders.sql' AND status='applied'")!='1':
             raise RuntimeError('OA finance coding migration required')

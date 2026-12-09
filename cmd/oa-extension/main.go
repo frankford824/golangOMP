@@ -59,6 +59,7 @@ func run() error {
 	if err = source.PingContext(ctx); err != nil {
 		return err
 	}
+	go office.RunHRAlerts(ctx, db)
 	public := transport.NewOAExtensionRouter(db, source, core)
 	server := http.Server{Addr: "127.0.0.1:18095", Handler: public, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 65 * time.Second, WriteTimeout: 65 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 32768}
 	go func() {
