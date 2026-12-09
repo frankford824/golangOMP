@@ -53,10 +53,10 @@ Content-Type: `application/json`
 {
   "data": {
     "user": {
+      "must_change_password": "...",
       "id": "...",
       "username": "...",
-      "account": "...",
-      "employee_no": "..."
+      "account": "..."
     },
     "session": {
       "session_id": "...",
@@ -180,10 +180,10 @@ Content-Type: `application/json`
 {
   "data": {
     "user": {
+      "must_change_password": "...",
       "id": "...",
       "username": "...",
-      "account": "...",
-      "employee_no": "..."
+      "account": "..."
     },
     "session": {
       "session_id": "...",
@@ -243,10 +243,10 @@ curl -X POST https://api.example.com/v1/auth/login \
 ```json
 {
   "data": {
+    "must_change_password": true,
     "id": 123,
     "username": "string",
-    "account": "string",
-    "employee_no": 123
+    "account": "string"
   }
 }
 ```

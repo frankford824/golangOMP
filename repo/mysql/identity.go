@@ -19,7 +19,7 @@ func NewUserRepo(db *DB) repo.UserRepo { return &userRepo{db: db} }
 const userSelectColumns = `
 		id, username, employee_no, display_name, department, department_id, team, team_id, managed_departments_json, managed_teams_json,
 		mobile, email, avatar_url, password_hash, status, employment_type, is_config_super_admin,
-		last_login_at, created_at, updated_at, jst_u_id, jst_raw_snapshot_json`
+		last_login_at, created_at, updated_at, jst_u_id, jst_raw_snapshot_json, must_change_password`
 
 func (r *userRepo) Count(ctx context.Context) (int64, error) {
 	var total int64
@@ -273,6 +273,20 @@ func nullString(s string) interface{} {
 	return s
 }
 
+// Issuing a temporary session and consuming the initial password must serialize
+// on the same user row. A concurrent login cannot survive the password change.
+func (r *userRepo) LockInitialCredential(ctx context.Context, tx repo.Tx, id int64, expected string) error {
+	var match int64
+	err := Unwrap(tx).QueryRowContext(ctx, "SELECT id FROM users WHERE id=? AND status='active' AND must_change_password=1 AND BINARY password_hash=BINARY ? FOR UPDATE", id, expected).Scan(&match)
+	if err == sql.ErrNoRows {
+		return repo.ErrConflict
+	}
+	return err
+}
+func (r *userRepo) ClearInitialPasswordFlag(ctx context.Context, tx repo.Tx, id int64) error {
+	_, err := Unwrap(tx).ExecContext(ctx, "UPDATE users SET must_change_password=0 WHERE id=?", id)
+	return err
+}
 func (r *userRepo) UpdatePassword(ctx context.Context, tx repo.Tx, userID int64, passwordHash string, updatedAt time.Time) error {
 	_, err := Unwrap(tx).ExecContext(ctx, `
 		UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?`,
@@ -722,6 +736,7 @@ func scanUser(scanner userScanner) (*domain.User, error) {
 		&user.UpdatedAt,
 		&jstUID,
 		&jstRaw,
+		&user.MustChangePassword,
 	); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil

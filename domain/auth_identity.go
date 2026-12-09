@@ -1,6 +1,19 @@
 package domain
 
-import "time"
+import (
+	"context"
+	"time"
+)
+
+type passwordChangeKey struct{}
+
+func WithPasswordChangeRequest(ctx context.Context) context.Context {
+	return context.WithValue(ctx, passwordChangeKey{}, true)
+}
+func IsPasswordChangeRequest(ctx context.Context) bool {
+	v, _ := ctx.Value(passwordChangeKey{}).(bool)
+	return v
+}
 
 type UserStatus string
 type Department string
@@ -183,6 +196,7 @@ func (t EmploymentType) Valid() bool {
 }
 
 type User struct {
+	MustChangePassword bool               `db:"must_change_password" json:"must_change_password,omitempty"`
 	ID                 int64              `db:"id"                     json:"id"`
 	Username           string             `db:"username"               json:"username"`
 	EmployeeNo         *int               `db:"employee_no"            json:"employee_no,omitempty"`

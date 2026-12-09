@@ -169,7 +169,11 @@ func injectRequestActorWithFallback(resolver RequestActorResolver, enableSystemF
 
 		bearerToken := parseBearerToken(c.GetHeader(authorizationHeader))
 		if resolver != nil && bearerToken != "" && !deferBearerToDedicatedMachineAuth(c.Request.URL.Path) {
-			resolvedActor, appErr := resolver.ResolveRequestActor(c.Request.Context(), bearerToken)
+			ctx := c.Request.Context()
+			if (c.Request.Method == http.MethodPut && c.FullPath() == "/v1/auth/password") || (c.Request.Method == http.MethodPost && (c.FullPath() == "/v1/me/change-password" || c.FullPath() == "/v1/auth/logout")) {
+				ctx = domain.WithPasswordChangeRequest(ctx)
+			}
+			resolvedActor, appErr := resolver.ResolveRequestActor(ctx, bearerToken)
 			if appErr != nil {
 				appErr.TraceID = c.GetString(traceIDKey)
 				c.AbortWithStatusJSON(transportHTTPStatusFromCode(appErr.Code), domain.APIErrorResponse{Error: appErr})

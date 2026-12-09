@@ -50,10 +50,10 @@
 {
   "data": [
     {
+      "must_change_password": "...",
       "id": "...",
       "username": "...",
-      "account": "...",
-      "employee_no": "..."
+      "account": "..."
     }
   ],
   "pagination": {
@@ -112,10 +112,10 @@ Content-Type: `application/json`
 ```json
 {
   "data": {
+    "must_change_password": true,
     "id": 123,
     "username": "string",
-    "account": "string",
-    "employee_no": 123
+    "account": "string"
   }
 }
 ```
@@ -248,10 +248,10 @@ curl -X GET https://api.example.com/v1/users/designers \
 ```json
 {
   "data": {
+    "must_change_password": true,
     "id": 123,
     "username": "string",
-    "account": "string",
-    "employee_no": 123
+    "account": "string"
   }
 }
 ```
@@ -301,10 +301,10 @@ Content-Type: `application/json`
 ```json
 {
   "data": {
+    "must_change_password": true,
     "id": 123,
     "username": "string",
-    "account": "string",
-    "employee_no": 123
+    "account": "string"
   }
 }
 ```
@@ -395,10 +395,10 @@ Content-Type: `application/json`
 ```json
 {
   "data": {
+    "must_change_password": true,
     "id": 123,
     "username": "string",
-    "account": "string",
-    "employee_no": 123
+    "account": "string"
   }
 }
 ```
