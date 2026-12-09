@@ -657,6 +657,17 @@ export interface ErrorImportRecordRow {
 }
 
 export interface AssetWorkbenchEventRow {
+  deletion_trace?: {
+    submission_no?: string
+    difficulty_class?: string
+    business_month?: string
+    work_id?: number
+    order_no?: string
+    filename?: string
+    relative_path?: string
+    directory?: string
+    voided_at?: string
+  }
   id: number
   actor_user_id?: number
   actor_display_name?: string

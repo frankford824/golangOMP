@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 import { assetWorkbenchApi, type AssetWorkbenchEventRow, type PersonnelSuggestion } from '@aw/shared/api/assetWorkbenchApi'
 import { useRoutePageCopy } from '@aw/app/useRoutePageCopy'
 import { usePageRequest } from '@aw/shared/composables/usePageRequest'
+import { exportDeletionTraces, deletionTimeLabel } from '@aw/features/export/deletionTraces'
 import { formatInt } from '@aw/shared/format/number'
 import { chipClass, entityTypeMeta, eventReasonText, eventTypeMeta } from '@aw/shared/format/status'
 import WorkbenchDataGrid from '@aw/shared/grid/WorkbenchDataGrid.vue'
@@ -14,6 +15,7 @@ const filters = ref({
   event_type: 'all',
   entity_type: 'all',
   entity_id: '',
+  date: '',
   actor_user_id: '',
 })
 const selectedActor = ref<PersonnelSuggestion | null>(null)
@@ -50,26 +52,30 @@ const entityFilterOptions = [
 const pageSize = 50
 const page = ref(1)
 const appliedFilters = ref({ ...filters.value })
-const visibleDate = ref('')
-const eventDayFormatter = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' })
+const deletions = ref(false)
+const filtersChanged = computed(() => filters.value.date !== appliedFilters.value.date ||
+  filters.value.event_type !== appliedFilters.value.event_type ||
+  (selectedActor.value ? String(selectedActor.value.user_id) : filters.value.actor_user_id.trim()) !== appliedFilters.value.actor_user_id)
+const exportBusy = ref(false)
+const exportNotice = ref('')
+let exportRequest: AbortController | undefined
+function requestFilters() {
+  const f = appliedFilters.value
+  return {
+    view: deletions.value ? 'deletions' : undefined,
+    date: f.date || undefined,
+    event_type: f.event_type === 'all' ? undefined : f.event_type,
+    entity_type: !deletions.value && f.entity_type !== 'all' ? f.entity_type : undefined,
+    entity_id: !deletions.value && f.entity_id ? f.entity_id : undefined,
+    actor_user_id: f.actor_user_id || undefined,
+  }
+}
 const eventsRequest = usePageRequest(
-  (signal) =>
-    assetWorkbenchApi.listEvents({
-      page: page.value,
-      page_size: pageSize,
-      event_type: appliedFilters.value.event_type === 'all' ? undefined : appliedFilters.value.event_type,
-      entity_type: appliedFilters.value.entity_type === 'all' ? undefined : appliedFilters.value.entity_type,
-      entity_id: appliedFilters.value.entity_id || undefined,
-      actor_user_id: appliedFilters.value.actor_user_id || undefined,
-    }, signal),
+  signal => assetWorkbenchApi.listEvents({ ...requestFilters(), page: page.value, page_size: pageSize }, signal),
   { items: [], total: 0 },
   '操作日志加载失败',
 )
-const rows = computed(() => (eventsRequest.data.value?.items ?? []).filter((row) => {
-  if (!visibleDate.value) return true
-  const date = new Date(row.created_at)
-  return !Number.isNaN(date.getTime()) && eventDayFormatter.format(date) === visibleDate.value
-}))
+const rows = computed(() => eventsRequest.data.value?.items ?? [])
 const pageCount = computed(() => Math.max(1, Math.ceil(total.value / pageSize)))
 const total = computed(() => eventsRequest.data.value?.total ?? 0)
 const loading = eventsRequest.loading
@@ -78,35 +84,42 @@ const error = eventsRequest.error
 const eventGridRowsWithLabels = computed<EventGridRow[]>(() =>
   rows.value.map((row) => ({
     ...row,
+    work_id: row.deletion_trace?.work_id ?? '—',
+    order_no: row.deletion_trace?.order_no || '—',
+    file_name: row.deletion_trace?.filename || '—',
+    file_id: row.event_type === 'file.deleted' ? row.entity_id : '—',
+    directory: row.deletion_trace?.directory || '—',
+    submission_no: row.deletion_trace?.submission_no || '—',
+    path: row.deletion_trace?.relative_path || '—',
+    voided_at: row.deletion_trace?.voided_at ? deletionTimeLabel(row.deletion_trace.voided_at) : '—',
     event_label: eventTypeMeta(row.event_type).label,
     entity_label: entityTypeMeta(row.entity_type).label,
     actor_label: row.actor_display_name || row.actor_username || (row.actor_user_id ? `人员编号 ${row.actor_user_id}` : '系统'),
     reason_label: eventReasonText(row.reason),
-    created_at_label: formatEventTime(row.created_at),
+    created_at_label: deletionTimeLabel(row.created_at),
   })),
 )
 const eventGridRows = computed(() => eventGridRowsWithLabels.value as unknown as Record<string, unknown>[])
 const eventGridColumns = computed<Array<{ key: string; label: string; width: number; align?: 'left' | 'right' | 'center' }>>(() => [
   { key: 'event_label', label: '事件', width: 180 },
-  { key: 'entity_label', label: '对象', width: 148 },
-  { key: 'entity_id', label: '记录编号', width: 100, align: 'right' },
+  ...(deletions.value ? [
+    { key: 'order_no', label: '系统订单号', width: 240 },
+    { key: 'work_id', label: '作品编号', width: 110 },
+    { key: 'file_name', label: '原始文件名', width: 260 },
+    { key: 'directory', label: '上传目录', width: 150 },
+  ] : [{ key: 'entity_label', label: '对象', width: 148 }]),
+  ...(deletions.value ? [] : [{ key: 'entity_id', label: '记录编号', width: 100 }]),
   { key: 'actor_label', label: '操作者', width: 140 },
   { key: 'reason_label', label: '原因', width: 220 },
-  { key: 'created_at_label', label: '时间', width: 190 },
+  { key: 'created_at_label', label: '日志时间', width: 190 },
+  ...(deletions.value ? [
+    { key: 'file_id', label: '文件编号', width: 110 },
+    { key: 'submission_no', label: '提交编号', width: 230 },
+    { key: 'path', label: '原始相对路径', width: 240 },
+    { key: 'voided_at', label: '作废快照时间', width: 190 },
+    { key: 'id', label: '审计事件编号', width: 140 },
+  ] : []),
 ])
-
-function formatEventTime(value: string) {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value || '—'
-  return new Intl.DateTimeFormat('zh-CN', {
-    timeZone: 'Asia/Shanghai',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(date)
-}
 
 function gridRowAsEvent(row: Record<string, unknown>): EventGridRow {
   return row as unknown as EventGridRow
@@ -133,10 +146,39 @@ function applyFilters() {
     error.value = '请从候选中选择操作者，或输入账号编号。'
     return
   }
+  exportNotice.value = ''
   appliedFilters.value = { ...filters.value, actor_user_id: id }
   page.value = 1
   void loadEvents()
 }
+
+function switchView(next: boolean) {
+  if (next === deletions.value) return
+  deletions.value = next
+  filters.value = { ...filters.value, event_type: 'all', entity_type: 'all', entity_id: '' }
+  appliedFilters.value = { ...appliedFilters.value, event_type: 'all', entity_type: 'all', entity_id: '' }
+  page.value = 1
+  eventsRequest.reset()
+  exportNotice.value = ''
+  void loadEvents()
+}
+
+async function downloadTrace() {
+  if (exportBusy.value) return
+  const params = requestFilters()
+  exportRequest = new AbortController()
+  exportBusy.value = true
+  exportNotice.value = ''
+  try {
+    const result = await exportDeletionTraces(params, exportRequest.signal)
+    exportNotice.value = result ? `已导出作废作品 ${result.works} 条、删除文件 ${result.files} 条。` : '当前筛选没有可导出的删除痕迹。'
+  } catch (err) {
+    if (!exportRequest.signal.aborted) exportNotice.value = err instanceof Error ? err.message : '导出失败，请重试。'
+  } finally {
+    exportBusy.value = false
+  }
+}
+onBeforeUnmount(() => exportRequest?.abort())
 
 function changePage(delta: number) {
   page.value = Math.min(pageCount.value, Math.max(1, page.value + delta))
@@ -162,24 +204,33 @@ onMounted(() => {
     </div>
 
     <div class="aw-data-surface">
+      <div class="aw-inline-actions" aria-label="操作记录视图">
+        <button type="button" :class="deletions ? 'aw-secondary-button' : 'aw-primary-button'" :aria-pressed="!deletions" :disabled="exportBusy" @click="switchView(false)">全部操作记录</button>
+        <button type="button" :class="deletions ? 'aw-primary-button' : 'aw-secondary-button'" :aria-pressed="deletions" :disabled="exportBusy" @click="switchView(true)">删除痕迹明细</button>
+      </div>
       <form class="aw-grid-toolbar" @submit.prevent="applyFilters">
         <select v-model="filters.event_type" aria-label="事件类型">
-          <option v-for="option in eventFilterOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
+          <template v-if="deletions">
+            <option value="all">全部删除痕迹</option><option value="item.voided">作废作品</option><option value="file.deleted">删除文件</option>
+          </template>
+          <option v-for="option in (deletions ? [] : eventFilterOptions)" :key="option.value" :value="option.value">{{ option.label }}</option>
         </select>
-        <select v-model="filters.entity_type" aria-label="对象类型">
+        <select v-if="!deletions" v-model="filters.entity_type" aria-label="对象类型">
           <option v-for="option in entityFilterOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
         </select>
         <PersonnelAutocomplete scope="audit_actor" label="操作者" placeholder="操作者姓名或编号"
           hide-label :model-value="filters.actor_user_id" :selected="selectedActor !== null"
           @update:model-value="updateActor" @selected="selectActor" />
-        <input v-model.trim="filters.entity_id" aria-label="对象记录编号" placeholder="对象记录编号" inputmode="numeric" pattern="[1-9][0-9]*" />
-        <button type="submit" :disabled="loading">筛选</button>
-        <span>{{ formatInt(total) }} 条匹配日志</span>
+        <input v-if="!deletions" v-model.trim="filters.entity_id" aria-label="对象记录编号" placeholder="对象记录编号" inputmode="numeric" pattern="[1-9][0-9]*" />
+        <label>日志日期（北京时间） <input v-model="filters.date" type="date" aria-label="日志日期" /></label>
+        <button type="submit" :disabled="loading || exportBusy">筛选</button>
+        <span v-if="deletions && filtersChanged" class="aw-copy">点击筛选后可导出。</span>
+        <span>{{ formatInt(total) }} 条匹配{{ deletions ? '痕迹' : '日志' }}</span>
+        <button v-if="deletions" class="aw-secondary-button" type="button" :disabled="exportBusy || loading || !!error || !total || filtersChanged" @click="downloadTrace">
+          {{ exportBusy ? '正在导出…' : '导出筛选结果 Excel' }}
+        </button>
       </form>
-      <div class="aw-grid-toolbar">
-        <label>筛选本页日期（北京时间） <input v-model="visibleDate" aria-label="筛选本页日期" type="date" /></label>
-        <span v-if="visibleDate">本页 {{ rows.length }} 条符合日期</span>
-      </div>
+      <p v-if="deletions && exportNotice" role="status" class="aw-copy">{{ exportNotice }}</p>
       <AsyncBoundary
         :loading="loading"
         :error="error"
@@ -191,7 +242,8 @@ onMounted(() => {
           :columns="eventGridColumns"
           :rows="eventGridRows"
           row-key="id"
-          storage-key="events"
+          :storage-key="deletions ? 'deletion-traces' : 'events'"
+          :key="deletions ? 'deletions' : 'events'"
         >
           <template #cell="{ row, column, value }">
             <span

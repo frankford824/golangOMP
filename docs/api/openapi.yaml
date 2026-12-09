@@ -14436,6 +14436,18 @@ paths:
         required_roles: [AssetManager, AssetTemplateAdmin, AssetSettlement, SuperAdmin]
       parameters:
         - in: query
+          name: view
+          description: Restrict to work voids and file deletions and return their trace details.
+          schema: { type: string, enum: [deletions] }
+        - in: query
+          name: date
+          description: Filter by the Beijing calendar day of the audit log, before pagination.
+          schema: { type: string, format: date }
+        - in: query
+          name: before_id
+          description: Only return events older than this event ID in descending ID order.
+          schema: { type: integer, format: int64, minimum: 1 }
+        - in: query
           name: event_type
           schema: { type: string }
         - in: query
@@ -14475,10 +14487,24 @@ paths:
                         event_type: { type: string }
                         entity_type: { type: string }
                         entity_id: { type: integer, format: int64, nullable: true }
+                        deletion_trace:
+                          type: object
+                          description: Available in the deletions view. Snapshot fields take precedence over retained records. Order numbers are workbench order numbers.
+                          properties:
+                            work_id: { type: integer, format: int64 }
+                            order_no: { type: string }
+                            filename: { type: string }
+                            relative_path: { type: string }
+                            directory: { type: string }
+                            voided_at: { type: string }
+                            submission_no: { type: string }
+                            difficulty_class: { type: string }
+                            business_month: { type: string }
                         reason: { type: string }
                         created_at: { type: string, format: date-time }
                   pagination:
                     $ref: '#/components/schemas/PaginationMeta'
+        '400': { description: Invalid view, date or cursor }
         '401':
           description: Unauthenticated
           content:

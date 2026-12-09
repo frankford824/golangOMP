@@ -10818,6 +10818,12 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
+                    /** @description Restrict to work voids and file deletions and return their trace details. */
+                    view?: "deletions";
+                    /** @description Filter by the Beijing calendar day of the audit log, before pagination. */
+                    date?: string;
+                    /** @description Only return events older than this event ID in descending ID order. */
+                    before_id?: number;
                     event_type?: string;
                     entity_type?: string;
                     entity_id?: number;
@@ -10849,6 +10855,19 @@ export interface paths {
                                 entity_type: string;
                                 /** Format: int64 */
                                 entity_id?: number | null;
+                                /** @description Available in the deletions view. Snapshot fields take precedence over retained records. Order numbers are workbench order numbers. */
+                                deletion_trace?: {
+                                    /** Format: int64 */
+                                    work_id?: number;
+                                    order_no?: string;
+                                    filename?: string;
+                                    relative_path?: string;
+                                    directory?: string;
+                                    voided_at?: string;
+                                    submission_no?: string;
+                                    difficulty_class?: string;
+                                    business_month?: string;
+                                };
                                 reason: string;
                                 /** Format: date-time */
                                 created_at: string;
@@ -10856,6 +10875,13 @@ export interface paths {
                             pagination: components["schemas"]["PaginationMeta"];
                         };
                     };
+                };
+                /** @description Invalid view */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
                 };
                 /** @description Unauthenticated */
                 401: {
@@ -24291,7 +24317,7 @@ export interface components {
             created_at?: string;
             /**
              * Format: date-time
-             * @description Latest business activity time for this list row, derived from the task event chain. Maintenance-only writes to the physical task row do not affect this value or updated-time sorting.
+             * @description Latest business activity time for this list row, derived from the task event chain. ERP filing and automatic sync events are excluded from both this value and updated-time sorting. Falls back to task creation time when no business event exists.
              */
             updated_at?: string;
             /** Format: date-time */
@@ -29182,7 +29208,7 @@ export interface operations {
                 date_to?: string;
                 /** @description Searches task number, task title, every child SKU code/name, task participants and indexed resource text. Multiple task/SKU codes separated by whitespace (including newlines), commas (English or Chinese), semicolons (English or Chinese), or Chinese enumeration commas match any listed code exactly, including child SKUs; duplicate codes and matching tasks are deduplicated, and data scope, filters and pagination still apply. List mode requires every token to contain ASCII letters and digits with optional hyphens, underscores or dots; other input retains phrase search. Single full child codes use indexed exact/prefix recall; numeric fragments of at least two characters are constrained to child SKU codes, while text fragments use the ngram search document. */
                 keyword?: string;
-                /** @description Stable list order. `updated_at` uses the latest business activity time from the task event chain; maintenance-only row updates are ignored. Every order uses task ID as a deterministic tie-breaker. */
+                /** @description Stable list order. `updated_at` uses the latest business activity time from the task event chain; ERP filing, automatic image sync, background cost acknowledgements and maintenance-only row updates are ignored. Tasks without business events use their creation time. Every order uses task ID as a deterministic tie-breaker. */
                 sort?: "created_at" | "-created_at" | "updated_at" | "-updated_at" | "due_at" | "-due_at" | "task_no" | "-task_no";
                 page?: number;
                 page_size?: number;

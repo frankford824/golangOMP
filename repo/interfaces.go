@@ -459,12 +459,15 @@ type AssetWorkbenchSupplementPermissionFilter struct {
 }
 
 type AssetWorkbenchEventFilter struct {
-	EventType  string
-	EntityType string
-	EntityID   *int64
-	ActorID    *int64
-	Page       int
-	PageSize   int
+	DeletionsOnly bool
+	DayStart      *time.Time
+	BeforeID      *int64
+	EventType     string
+	EntityType    string
+	EntityID      *int64
+	ActorID       *int64
+	Page          int
+	PageSize      int
 }
 
 type AssetWorkbenchSavedViewFilter struct {
