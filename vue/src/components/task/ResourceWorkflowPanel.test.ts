@@ -780,6 +780,34 @@ describe('ResourceWorkflowPanel action contract', () => {
     wrapper.unmount()
   })
 
+  it.each(['source', 'final'] as const)('reopens twelve SKU groups and uploads just the corrected %s', async (role) => {
+    const resources = bundleWithGroups(12)
+    resources.groups.forEach((group, index) => {
+      const working = group.working_revision!
+      working.source_stage = 'reopen'
+      working.items = [{ ...working.items[0], task_asset_id: 400 + index }]
+      group.finalized_revision = { ...working, id: 2000 + index, status: 'finalized' }
+    })
+    const wrapper = mount(ResourceWorkflowPanel, {
+      props: { taskId: 41, taskType: 'design', bundle: resources, allowedActions: ['task.audit.approve'] },
+    })
+    if (role === 'source') await wrapper.get('.replace-toggle input').setValue(true)
+    const input = wrapper.get(role === 'source' ? '.source-drop input[type="file"]' : '.final-drop input[type="file"]')
+    Object.defineProperty(input.element, 'files', { configurable: true, value: [new File(['fixed'], role === 'source' ? 'corrected.psd' : 'corrected.png')] })
+    await input.trigger('change')
+    await flushPromises()
+    await button(wrapper, '确认定稿并结单').trigger('click')
+    await button(wrapper, '确认通过并结单').trigger('click')
+    await flushPromises()
+    expect(mocks.upload).toHaveBeenCalledTimes(1)
+    expect(mocks.auditDecision).toHaveBeenCalledWith(41, resources, 'approve', '', resources.groups.map((group, index) => ({
+      group_id: group.id, expected_group_lock_version: group.lock_version, mode: 'single',
+      final_task_asset_ids: [role === 'final' && index === 0 ? 201 : 400 + index],
+      ...(role === 'source' && index === 0 ? { source_task_asset_id: 201 } : {}),
+    })))
+    wrapper.unmount()
+  })
+
   it('restores the designer source when audit replacement is cancelled', async () => {
     mocks.upload.mockResolvedValueOnce({ version: { id: 202 } })
     const wrapper = mountPanel(['task.audit.approve'])
