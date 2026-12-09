@@ -22,10 +22,10 @@ func TestAsyncProjectionOutboxClaimsTaskERPWithLease(t *testing.T) {
 	leaseUntil := now.Add(2 * time.Minute)
 
 	mock.ExpectBegin()
-	mock.ExpectQuery(`SELECT id, task_id, task_sku_item_id, job_type, generation, payload_json, attempt[\s\S]+FROM task_erp_outbox`).
+	mock.ExpectQuery(`SELECT id, task_id, task_sku_item_id, job_type, generation, payload_json, attempt[\s\S]+FROM task_erp_outbox[\s\S]+AND alert_status <> 'stopped'[\s\S]+FOR UPDATE SKIP LOCKED`).
 		WithArgs(now, now, 50).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "task_id", "task_sku_item_id", "job_type", "generation", "payload_json", "attempt"}).
-			AddRow(int64(1), int64(42), nil, "task_filing", 1, []byte(`{}`), 2))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "task_id", "task_sku_item_id", "job_type", "generation", "payload_json", "attempt", "task_status"}).
+			AddRow(int64(1), int64(42), nil, "task_filing", 1, []byte(`{}`), 2, "Completed"))
 	mock.ExpectExec(`UPDATE task_erp_outbox[\s\S]+status='processing'`).
 		WithArgs("lease", leaseUntil, int64(1)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -39,7 +39,7 @@ func TestAsyncProjectionOutboxClaimsTaskERPWithLease(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ClaimTaskERPOutbox() error = %v", err)
 	}
-	if len(items) != 1 || items[0].ID != 1 || items[0].Attempt != 3 {
+	if len(items) != 1 || items[0].ID != 1 || items[0].Attempt != 3 || items[0].TaskStatus != "Completed" {
 		t.Fatalf("items = %+v", items)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
@@ -90,5 +90,31 @@ func TestAsyncProjectionOutboxClaimsSearchAndRejectsUnknownEntity(t *testing.T) 
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("sql expectations: %v", err)
+	}
+}
+
+func TestStopTaskFilingOutboxRequiresCurrentLease(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store := New(db)
+	outbox := NewAsyncProjectionOutboxRepo(store)
+	for _, affected := range []int64{0, 1} {
+		mock.ExpectBegin()
+		mock.ExpectExec("UPDATE task_erp_outbox.*alert_status='stopped'.*next_retry_at=NULL.*NULLIF.*job_type='task_filing'.*lease_token=").WithArgs("", 15, "token").WillReturnResult(sqlmock.NewResult(0, affected))
+		if affected == 0 {
+			mock.ExpectRollback()
+		} else {
+			mock.ExpectCommit()
+		}
+		err = store.RunInTx(context.Background(), func(tx repo.Tx) error { return outbox.StopTaskFilingOutbox(context.Background(), tx, 15, "token", "") })
+		if affected == 0 && err != repo.ErrConflict || affected == 1 && err != nil {
+			t.Fatalf("affected=%d err=%v", affected, err)
+		}
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
 	}
 }

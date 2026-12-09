@@ -4,12 +4,14 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"go.uber.org/zap"
 
+	"workflow/domain"
 	"workflow/repo"
 	"workflow/service"
 )
@@ -44,6 +46,9 @@ func normalizeAsyncOutboxConfig(config AsyncOutboxWorkerConfig) AsyncOutboxWorke
 	}
 	return config
 }
+
+// Includes the first filing attempt. Other ERP job families have independent recovery policies.
+const maxTaskFilingAttempts = 12
 
 type TaskERPOutboxWorker struct {
 	repository repo.AsyncProjectionOutboxRepo
@@ -100,11 +105,30 @@ func (w *TaskERPOutboxWorker) RunOnce(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	for _, item := range items {
+		// A completed task can legitimately have its first finalization filing pending.
+		// Never dispatch a cancelled task or replay legacy rows already beyond the cap.
+		filing := item.JobType == "task_filing"
+		if filing && (item.TaskStatus == domain.TaskStatusCancelled || item.Attempt > maxTaskFilingAttempts) {
+			reason := "" // preserve the previous failure for exhausted legacy jobs
+			if item.TaskStatus == domain.TaskStatusCancelled {
+				reason = "task cancelled"
+			}
+			if err := w.stopFiling(ctx, item, leaseToken, reason); err != nil {
+				return 0, err
+			}
+			continue
+		}
 		processErr := w.processor.ProcessTaskERPOutbox(ctx, item)
 		if processErr == nil {
 			if err := w.txRunner.RunInTx(ctx, func(tx repo.Tx) error {
 				return w.repository.MarkTaskERPOutboxSucceeded(ctx, tx, item.ID, leaseToken)
 			}); err != nil {
+				return 0, err
+			}
+			continue
+		}
+		if filing && (item.Attempt == maxTaskFilingAttempts || errors.Is(processErr, service.ErrTerminalFilingNeedsInput)) {
+			if err := w.stopFiling(ctx, item, leaseToken, processErr.Error()); err != nil {
 				return 0, err
 			}
 			continue
@@ -121,6 +145,16 @@ func (w *TaskERPOutboxWorker) RunOnce(ctx context.Context) (int, error) {
 		}
 	}
 	return len(items), nil
+}
+
+func (w *TaskERPOutboxWorker) stopFiling(ctx context.Context, item repo.TaskERPOutboxItem, leaseToken, reason string) error {
+	err := w.txRunner.RunInTx(ctx, func(tx repo.Tx) error {
+		return w.repository.StopTaskFilingOutbox(ctx, tx, item.ID, leaseToken, reason)
+	})
+	if err == nil && w.logger != nil {
+		w.logger.Warn("automatic task filing stopped", zap.Int64("outbox_id", item.ID), zap.Int64("task_id", item.TaskID), zap.String("task_status", string(item.TaskStatus)), zap.Int("attempt", item.Attempt))
+	}
+	return err
 }
 
 type SearchReindexOutboxWorker struct {

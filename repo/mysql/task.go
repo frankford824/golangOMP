@@ -26,10 +26,10 @@ func (r *taskRepo) EnqueueTaskCreateFiling(ctx context.Context, taskID, actorID 
 			'task_id', ?, 'operator_id', ?, 'source', 'task_create'
 		))
 		ON DUPLICATE KEY UPDATE
-			status = IF(status = 'succeeded', status, 'pending'),
-			next_retry_at = IF(status = 'succeeded', next_retry_at, NULL),
-			lease_token = IF(status = 'succeeded', lease_token, NULL),
-			lease_until = IF(status = 'succeeded', lease_until, NULL)`,
+			status = IF(status = 'succeeded' OR alert_status='stopped', status, 'pending'),
+			next_retry_at = IF(status = 'succeeded' OR alert_status='stopped', next_retry_at, NULL),
+			lease_token = IF(status = 'succeeded' OR alert_status='stopped', lease_token, NULL),
+			lease_until = IF(status = 'succeeded' OR alert_status='stopped', lease_until, NULL)`,
 		taskID, fmt.Sprintf("task_filing:create:%d", taskID), taskID, actorID)
 	return err
 }
@@ -545,6 +545,19 @@ func (r *taskRepo) UpdateSKUItemCostInfo(ctx context.Context, tx repo.Tx, item *
 	return nil
 }
 
+// Keep both index columns in ORDER BY: MySQL can then stop its reverse
+// (task_id, sequence) scan as soon as it finds a qualifying event.
+const taskListBusinessTimeSQL = `COALESCE((SELECT activity_event.created_at
+     FROM task_event_logs activity_event
+    WHERE activity_event.task_id = t.id
+      AND activity_event.event_type NOT IN
+          ('task.filing.triggered','task.filing.readback_confirmed',
+           'task.erp_image.auto_synced','task.erp_image.auto_sync_failed','task.erp_image.awaiting_upload')
+      AND NOT (activity_event.event_type='task.cost.updated' AND
+            COALESCE(JSON_VALUE(activity_event.payload,'$.source'),'') IN ('cost_sync_ack','cost_sync_agree'))
+    ORDER BY activity_event.task_id DESC, activity_event.sequence DESC
+    LIMIT 1), t.created_at)`
+
 func (r *taskRepo) List(ctx context.Context, filter repo.TaskListFilter) ([]*domain.TaskListItem, int64, error) {
 	spec, err := buildTaskListQuerySpecWithOptions(filter, nil, taskListQueryBuildOptions{
 		UseSearchDocumentKeyword: taskListSearchDocumentKeywordSupported(filter.Keyword) && taskSearchDocumentsTableExists(ctx, r.db.db),
@@ -570,11 +583,7 @@ func (r *taskRepo) List(ctx context.Context, filter repo.TaskListFilter) ([]*dom
 		       t.task_type, t.source_mode, t.owner_team, COALESCE(t.owner_department, ''), COALESCE(t.owner_org_team, ''), t.owner_department_id, t.owner_team_id, t.workflow_revision, t.priority, t.creator_id, t.requester_id, t.designer_id, t.current_handler_id,
 		       COALESCE(requester_user.display_name, requester_user.username, ''), COALESCE(creator_user.display_name, creator_user.username, ''), COALESCE(designer_user.display_name, designer_user.username, ''), COALESCE(handler_user.display_name, handler_user.username, ''),
 		       t.task_status, t.created_at,
-		       COALESCE((SELECT activity_event.created_at
-		                   FROM task_event_logs activity_event
-		                  WHERE activity_event.task_id = t.id
-		                  ORDER BY activity_event.sequence DESC
-		                  LIMIT 1), t.created_at) AS business_updated_at,
+		       `+taskListBusinessTimeSQL+` AS business_updated_at,
 		       t.deadline_at, COALESCE(t.business_lane, ''), t.customization_required,
 		       t.is_batch_task, t.batch_item_count, t.batch_mode, COALESCE(t.primary_sku_code, ''), COALESCE(td.sku_code_type, ''),
 		       td.category, td.category_code, td.category_name,
