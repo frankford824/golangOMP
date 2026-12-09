@@ -1088,8 +1088,13 @@ func (s *taskResourceWorkflowService) AuditDecision(ctx context.Context, taskID 
 			if appErr := validateFinalGroupInput(input, true, task.AllowsFinalOutputWaiver()); appErr != nil {
 				return appErr
 			}
-			if err := s.validateBindingAssetsForStage(ctx, tx, actor.ID, groups[i], input, true); err != nil {
+			if err := s.validateBindingAssetsForStage(ctx, tx, actor.ID, groups[i], input, inheritedAuditFinals(groups[i], current)); err != nil {
 				return err
+			}
+			// Finalize the reopened clone itself when untouched, retaining its item
+			// labels and reference snapshots as well as the file version IDs.
+			if current.SourceStage == domain.TaskAssetSourceReopen && groups[i].FinalizedRevisionID != nil && sameReopenedAuditResources(current, input) {
+				continue
 			}
 			revisionID, err := s.repo.CreateRevision(ctx, tx, groups[i], input, domain.TaskAssetGroupRevisionSubmitted, sourceStage, actor.ID, request.Reason)
 			if err != nil {
@@ -1330,10 +1335,35 @@ func (s *taskResourceWorkflowService) createDesignSourceRevisions(ctx context.Co
 }
 
 func (s *taskResourceWorkflowService) validateBindingAssets(ctx context.Context, tx repo.Tx, actorID int64, group domain.TaskAssetGroup, input domain.SubmitResourceGroupInput) error {
-	return s.validateBindingAssetsForStage(ctx, tx, actorID, group, input, false)
+	return s.validateBindingAssetsForStage(ctx, tx, actorID, group, input, nil)
 }
 
-func (s *taskResourceWorkflowService) validateBindingAssetsForStage(ctx context.Context, tx repo.Tx, actorID int64, group domain.TaskAssetGroup, input domain.SubmitResourceGroupInput, requireStagedFinal bool) error {
+func sameReopenedAuditResources(current *domain.TaskAssetGroupRevision, input domain.SubmitResourceGroupInput) bool {
+	if current.SourceTaskAssetID == nil || input.SourceTaskAssetID == nil || *current.SourceTaskAssetID != *input.SourceTaskAssetID ||
+		current.Mode != input.Mode || current.FinalOutputWaived != input.FinalOutputWaived || len(input.ReferenceFileRefIDs) > 0 || len(current.Items) != len(input.FinalTaskAssetIDs) {
+		return false
+	}
+	for i, item := range current.Items {
+		if item.TaskAssetID != input.FinalTaskAssetIDs[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// A reopened audit may retain members of its locked working snapshot.
+// An empty allowlist keeps first-time approvals restricted to staged finals.
+func inheritedAuditFinals(group domain.TaskAssetGroup, current *domain.TaskAssetGroupRevision) map[int64]bool {
+	allowed := make(map[int64]bool)
+	if current.SourceStage == domain.TaskAssetSourceReopen && group.FinalizedRevisionID != nil && current.GroupID == group.ID {
+		for _, item := range current.Items {
+			allowed[item.TaskAssetID] = true
+		}
+	}
+	return allowed
+}
+
+func (s *taskResourceWorkflowService) validateBindingAssetsForStage(ctx context.Context, tx repo.Tx, actorID int64, group domain.TaskAssetGroup, input domain.SubmitResourceGroupInput, allowedBoundFinals map[int64]bool) error {
 	ids := append([]int64{}, input.FinalTaskAssetIDs...)
 	if input.SourceTaskAssetID != nil {
 		ids = append(ids, *input.SourceTaskAssetID)
@@ -1355,7 +1385,7 @@ func (s *taskResourceWorkflowService) validateBindingAssetsForStage(ctx context.
 			return domain.NewAppError(domain.ErrCodeInvalidRequest, "task asset cannot be bound to this task", map[string]interface{}{"task_asset_id": id})
 		}
 		if asset.BindingState == "bound" {
-			if expectedRole == "final" && requireStagedFinal {
+			if expectedRole == "final" && allowedBoundFinals != nil && !allowedBoundFinals[id] {
 				return domain.NewAppError(domain.ErrCodeInvalidRequest, "audit final output must be uploaded by the current auditor", map[string]interface{}{"task_asset_id": id})
 			}
 			if asset.BoundGroupID == nil || *asset.BoundGroupID != group.ID || asset.BoundRole != expectedRole {

@@ -27239,8 +27239,8 @@ export interface components {
         /**
          * @description One complete resource-group input. For ordinary and customization tasks, the designer selects
          *     `mode` and submits exactly one editable source while `final_task_asset_ids` MUST be empty.
-         *     During audit, the auditor may retain or revise `mode`; each group supplies a newly staged complete
-         *     final set (`single` exactly one, `set` at least two in array order), or explicitly waives it during customization audit. Omitting
+         *     During audit, the auditor may retain or revise `mode`; each group supplies a complete
+         *     final set (`single` exactly one, `set` at least two in array order), or explicitly waives it during customization audit. Reopened audits can retain finals from their current group snapshot. Omitting
          *     `source_task_asset_id` during audit inherits the designer source; supplying it replaces that source.
          *     Retouch submissions provide final files directly and may omit the source.
          */
@@ -27278,7 +27278,7 @@ export interface components {
         };
         /**
          * @description `approve` requires a complete `groups` array covering every resource group. Final files must be
-         *     newly staged by the current auditor and match the submitted audit mode. The auditor may retain or
+         *     newly staged by the current auditor or retained from the same group’s current reopened audit snapshot, and match the submitted audit mode. The auditor may retain or
          *     revise single/set per group and may replace the source; omitted sources continue to reference the
          *     existing asset without copying file bytes.
          *     `return_to_design` requires `reason` and does not accept partial resource replacement.
