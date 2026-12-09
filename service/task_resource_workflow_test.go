@@ -1053,6 +1053,46 @@ func TestAuditDecisionAllowsModeChangeButRejectsBoundDesignFinals(t *testing.T) 
 		}
 	})
 
+	for _, tc := range []struct {
+		name       string
+		memberID   int64
+		crossGroup bool
+		revoked    bool
+		wantCreate int
+	}{
+		{"reuse reopened final", finalID, false, false, 1},
+		{"reject historical final absent from reopened snapshot", finalID + 1, false, false, 0},
+		{"reject reopened final from another group", finalID, true, false, 0},
+		{"reject revoked reopened final", finalID, false, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repository, runner := base()
+			finalizedID := int64(99)
+			repository.group.FinalizedRevisionID = &finalizedID
+			repository.revision.SourceStage = domain.TaskAssetSourceReopen
+			repository.revision.Items = []domain.TaskAssetGroupRevisionItem{{TaskAssetID: tc.memberID}}
+			asset := repository.staged[finalID]
+			if tc.crossGroup {
+				other := int64(23)
+				asset.BoundGroupID = &other
+			}
+			asset.AccessRevoked = tc.revoked
+			repository.staged[finalID] = asset
+			replacement := int64(9898)
+			delete(repository.staged, sourceID)
+			repository.staged[replacement] = domain.StagedTaskAssetBinding{TaskAssetID: replacement, TaskID: 10, BindingState: "staged", StagedBy: &actorID, StagedRole: "source"}
+			repository.createErr = errors.New("stop after validating reopened inputs")
+			svc := NewTaskResourceWorkflowService(repository, runner, nil)
+			_, appErr := svc.AuditDecision(context.Background(), 10, globalCapabilityActor(actorID, domain.PermissionTaskAuditDecision), domain.AuditDecisionRequest{
+				Decision: domain.TaskAuditDecisionApprove, ExpectedWorkflowRevision: 4, IdempotencyKey: "reopened-audit",
+				Groups: []domain.SubmitResourceGroupInput{{GroupID: 20, ExpectedGroupLockVersion: 2, Mode: domain.TaskAssetGroupModeSingle, SourceTaskAssetID: &replacement, FinalTaskAssetIDs: []int64{finalID}}},
+			})
+			if appErr == nil || repository.createCalls != tc.wantCreate {
+				t.Fatalf("error/create = %+v/%d", appErr, repository.createCalls)
+			}
+		})
+	}
+
 	t.Run("audit finals must be newly staged by current auditor", func(t *testing.T) {
 		repository, runner := base()
 		svc := NewTaskResourceWorkflowService(repository, runner, nil)
