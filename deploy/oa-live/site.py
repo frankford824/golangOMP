@@ -240,6 +240,23 @@ def render(text,root,previous=None):
     # A native API URL may end in .png or another static file extension.
     vhost = vhost.replace(r'location ~* \.(?:', r'location ~* ^(?!/v1/).*\.(?:')
     vhost=vhost.replace('server_name yongbo.cloud;','server_name oa.yongbo.cloud;').replace('/etc/letsencrypt/live/yongbo.cloud/','/etc/letsencrypt/live/oa.yongbo.cloud/').replace('root /var/www/yongbo.cloud;',f'root {root};')
+    asset_workbench_media = """    location ~ ^/v1/(?:asset-workbench/(?:files|client-materials|system-assets)|task-assets)/[0-9]+/(?:preview|download|archive/entry)$ {
+        limit_req zone=yongbo_asset_per_ip burst=40 nodelay;
+        proxy_pass http://yongbo_main_api;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_connect_timeout 60s;
+        proxy_send_timeout 300s;
+        proxy_read_timeout 300s;
+        proxy_request_buffering off;
+    }
+
+"""
+    if 'asset-workbench/(?:files|client-materials|system-assets)' not in vhost:
+        vhost = vhost.replace('    location /v1/ {', asset_workbench_media + '    location /v1/ {', 1)
     vhost = browser_sessions(strip_external_cookies(vhost))
     extra="""
     location = /oa-api/session/migrate {
