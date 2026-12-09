@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { assetWorkbenchApi, type ErrorImportBatchRow, type QualityImportReviewRow, type QualityImportRowOverride } from '@aw/shared/api/assetWorkbenchApi'
+import { assetWorkbenchApi, type ErrorImportBatchRow, type QualityImportReviewRow } from '@aw/shared/api/assetWorkbenchApi'
 import { isImportBusinessMonth } from '@aw/shared/format/businessMonth'
 import { resolveApiUserMessage } from '@/utils/api-message-zh'
 
@@ -15,7 +15,6 @@ function replaceFile(event: Event) {
 }
 
 const rows = ref<QualityImportReviewRow[]>([])
-const choices = ref<Record<string, QualityImportRowOverride['payroll_row_type'] | ''>>({})
 const reviewing = ref(false)
 const submitting = ref(false)
 const error = ref('')
@@ -25,14 +24,13 @@ const pageSize = 25
 let request: AbortController | undefined
 
 const rowKey = (row: QualityImportReviewRow) => `${row.sheet}:${row.row}`
-const payrollType = (row: QualityImportReviewRow) => choices.value[rowKey(row)] || row.payroll_row_type
 const needsAttention = (row: QualityImportReviewRow) => row.blocking || row.match_status !== 'matched'
 const attentionCount = computed(() => rows.value.filter(needsAttention).length)
-const pendingCount = computed(() => rows.value.filter(row => row.blocking && (!row.needs_payroll_type || !choices.value[rowKey(row)])).length)
+const pendingCount = computed(() => rows.value.filter(row => row.blocking).length)
 const excludedCount = computed(() => rows.value.filter(row => !row.blocking && row.match_status !== 'matched').length)
-const countedRows = computed(() => rows.value.filter(row => row.match_status === 'matched'))
-const normalCount = computed(() => countedRows.value.filter(row => payrollType(row) === 'normal_piecework').length)
-const supplementCount = computed(() => countedRows.value.filter(row => payrollType(row) === 'supplement_piecework').length)
+const countedRows = computed(() => rows.value.filter(row => !row.blocking && row.match_status === 'matched'))
+const normalCount = computed(() => countedRows.value.filter(row => row.payroll_row_type === 'normal_piecework').length)
+const supplementCount = computed(() => countedRows.value.filter(row => row.payroll_row_type === 'supplement_piecework').length)
 const filtered = computed(() => showAll.value ? rows.value : rows.value.filter(needsAttention))
 const lastPage = computed(() => Math.max(1, Math.ceil(filtered.value.length / pageSize)))
 const visibleRows = computed(() => filtered.value.slice((page.value - 1) * pageSize, page.value * pageSize))
@@ -42,7 +40,6 @@ watch(() => [props.file, props.businessMonth] as const, async ([file, targetMont
   const current = new AbortController()
   request = current
   rows.value = []
-  choices.value = {}
   error.value = ''
   page.value = 1
   reviewing.value = isImportBusinessMonth(targetMonth)
@@ -64,22 +61,17 @@ watch(showAll, () => { page.value = 1 })
 onBeforeUnmount(() => request?.abort())
 
 function payrollLabel(row: QualityImportReviewRow) {
-  const type = payrollType(row)
+  const type = row.payroll_row_type
   if (row.match_status !== 'matched') return '—'
-  return type === 'supplement_piecework' ? '补录计件' : type === 'normal_piecework' ? '日常计件' : '待选择'
+  return type === 'supplement_piecework' ? '补录计件' : type === 'normal_piecework' ? '日常计件' : '待核对'
 }
 
 async function submit() {
   if (!isImportBusinessMonth(props.businessMonth) || reviewing.value || submitting.value || pendingCount.value || !rows.value.length) return
   submitting.value = true
   error.value = ''
-  const overrides: QualityImportRowOverride[] = []
-  for (const row of rows.value) {
-    const type = choices.value[rowKey(row)]
-    if (type) overrides.push({ sheet: row.sheet, row: row.row, payroll_row_type: type })
-  }
   try {
-    emit('imported', await assetWorkbenchApi.importErrorExcel(props.businessMonth, props.file, undefined, overrides))
+    emit('imported', await assetWorkbenchApi.importErrorExcel(props.businessMonth, props.file))
   } catch (err) {
     error.value = resolveApiUserMessage(err, { fallback: '质检导入失败，请核对后重试。' })
   } finally {
@@ -103,9 +95,10 @@ async function submit() {
     <p v-if="reviewing || submitting" class="aw-copy" role="status">
       {{ reviewing ? '正在核对人员和作品归属…' : '正在导入质检记录…' }}
     </p>
-    <div v-if="error">
+    <div v-if="error || pendingCount">
       <div class="aw-inline-alert aw-inline-alert--error" role="alert">
-        <p v-for="(line, index) in error.split('\n')" :key="index">{{ line }}</p>
+        <p v-if="pendingCount">有 {{ pendingCount }} 行未通过校对，请按下方原因修正 Excel 后重新选择。</p>
+        <p v-for="(line, index) in error.split('\n').filter(Boolean)" :key="index">{{ line }}</p>
       </div>
       <input ref="replacementInput" type="file" accept=".xlsx" hidden aria-label="重新选择质检 Excel" @change="replaceFile" />
       <button class="aw-secondary-button" type="button" @click="replacementInput?.click()">重新选择 Excel</button>
@@ -141,20 +134,9 @@ async function submit() {
                 <div v-if="row.issue_description" class="aw-copy">{{ row.issue_description }}</div>
               </td>
               <td>
-                <select
-                  v-if="row.needs_payroll_type"
-                  v-model="choices[rowKey(row)]"
-                  class="aw-input"
-                  :aria-label="`工作表 ${row.sheet} 第 ${row.row} 行工资条类型`"
-                  :disabled="submitting"
-                >
-                  <option value="">请选择</option>
-                  <option value="normal_piecework">日常计件</option>
-                  <option value="supplement_piecework">补录计件</option>
-                </select>
-                <span v-else>{{ payrollLabel(row) }}</span>
+                {{ payrollLabel(row) }}
               </td>
-              <td>{{ choices[rowKey(row)] ? '已手动选择' : row.message }}</td>
+              <td>{{ row.message }}</td>
             </tr>
           </tbody>
         </table>

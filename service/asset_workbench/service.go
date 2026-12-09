@@ -4675,8 +4675,8 @@ func (s *Service) ImportErrorRecordsExcel(ctx context.Context, actor domain.Requ
 	if appErr != nil {
 		return nil, appErr
 	}
-	if appErr := applyQualityImportOverrides(records, overrides); appErr != nil {
-		return nil, appErr
+	if len(overrides) > 0 {
+		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "质检工资条已改为按原作品归类，请刷新页面并重新校对 Excel。", nil)
 	}
 	return s.ImportErrorRecords(ctx, actor, ImportErrorRecordsParams{
 		BusinessMonth:    businessMonth,
