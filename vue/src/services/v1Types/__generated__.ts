@@ -24317,7 +24317,7 @@ export interface components {
             created_at?: string;
             /**
              * Format: date-time
-             * @description Latest business activity time for this list row, derived from the task event chain. Maintenance-only writes to the physical task row do not affect this value or updated-time sorting.
+             * @description Latest business activity time for this list row, derived from the task event chain. ERP filing and automatic sync events are excluded from both this value and updated-time sorting. Falls back to task creation time when no business event exists.
              */
             updated_at?: string;
             /** Format: date-time */
@@ -29208,7 +29208,7 @@ export interface operations {
                 date_to?: string;
                 /** @description Searches task number, task title, every child SKU code/name, task participants and indexed resource text. Multiple task/SKU codes separated by whitespace (including newlines), commas (English or Chinese), semicolons (English or Chinese), or Chinese enumeration commas match any listed code exactly, including child SKUs; duplicate codes and matching tasks are deduplicated, and data scope, filters and pagination still apply. List mode requires every token to contain ASCII letters and digits with optional hyphens, underscores or dots; other input retains phrase search. Single full child codes use indexed exact/prefix recall; numeric fragments of at least two characters are constrained to child SKU codes, while text fragments use the ngram search document. */
                 keyword?: string;
-                /** @description Stable list order. `updated_at` uses the latest business activity time from the task event chain; maintenance-only row updates are ignored. Every order uses task ID as a deterministic tie-breaker. */
+                /** @description Stable list order. `updated_at` uses the latest business activity time from the task event chain; ERP filing, automatic image sync, background cost acknowledgements and maintenance-only row updates are ignored. Tasks without business events use their creation time. Every order uses task ID as a deterministic tie-breaker. */
                 sort?: "created_at" | "-created_at" | "updated_at" | "-updated_at" | "due_at" | "-due_at" | "task_no" | "-task_no";
                 page?: number;
                 page_size?: number;
