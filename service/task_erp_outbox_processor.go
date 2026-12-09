@@ -3,12 +3,15 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
 	"workflow/domain"
 	"workflow/repo"
 )
+
+var ErrTerminalFilingNeedsInput = errors.New("terminal task filing needs business fields")
 
 type TaskERPOutboxFilingService interface {
 	TriggerFiling(ctx context.Context, p TriggerTaskFilingParams) (*domain.TaskFilingStatusView, *domain.AppError)
@@ -64,6 +67,9 @@ func (p *taskERPOutboxProcessor) ProcessTaskERPOutbox(ctx context.Context, item 
 		}
 		if view == nil {
 			return fmt.Errorf("task filing returned no status")
+		}
+		if (view.TaskStatus == domain.TaskStatusCompleted || view.TaskStatus == domain.TaskStatusArchived) && view.FilingStatus == domain.FilingStatusPending && len(view.MissingFields) > 0 {
+			return fmt.Errorf("%w: %s", ErrTerminalFilingNeedsInput, strings.Join(view.MissingFields, ", "))
 		}
 		if view.FilingStatus != domain.FilingStatusFiled || view.ERPSyncRequired {
 			return fmt.Errorf("task filing remains incomplete (%s): %s", view.FilingStatus, strings.TrimSpace(view.FilingErrorMessage))

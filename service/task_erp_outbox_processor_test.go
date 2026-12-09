@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"workflow/domain"
@@ -176,5 +177,15 @@ func TestTaskERPOutboxProcessorPlanningSKUUsesOutboxIdentity(t *testing.T) {
 	item.TaskSKUItemID = &wrongItemID
 	if err := processor.ProcessTaskERPOutbox(context.Background(), item); err == nil {
 		t.Fatal("identity mismatch error = nil")
+	}
+}
+
+func TestMissingFilingFieldsRequireInputForTerminalTasks(t *testing.T) {
+	for _, state := range []domain.TaskStatus{domain.TaskStatusCompleted, domain.TaskStatusArchived, domain.TaskStatusInProgress} {
+		p := NewTaskERPOutboxProcessor(&taskERPOutboxFilingStub{view: &domain.TaskFilingStatusView{TaskStatus: state, FilingStatus: domain.FilingStatusPending, MissingFields: []string{"category_code", "spec_text"}}}, nil, nil, nil, nil)
+		err := p.ProcessTaskERPOutbox(context.Background(), repo.TaskERPOutboxItem{TaskID: 7015, JobType: "task_filing"})
+		if err == nil || errors.Is(err, ErrTerminalFilingNeedsInput) != (state != domain.TaskStatusInProgress) {
+			t.Fatalf("%s: %v", state, err)
+		}
 	}
 }

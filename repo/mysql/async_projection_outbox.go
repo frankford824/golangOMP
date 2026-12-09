@@ -29,10 +29,12 @@ func (r *asyncProjectionOutboxRepo) ClaimTaskERPOutbox(ctx context.Context, tx r
 	}
 	sqlTx := Unwrap(tx)
 	rows, err := sqlTx.QueryContext(ctx, `
-		SELECT id, task_id, task_sku_item_id, job_type, generation, payload_json, attempt
+		SELECT id, task_id, task_sku_item_id, job_type, generation, payload_json, attempt,
+		       (SELECT t.task_status FROM tasks t WHERE t.id=task_erp_outbox.task_id)
 		FROM task_erp_outbox
 		WHERE ((status IN ('pending','retry') AND (next_retry_at IS NULL OR next_retry_at <= ?))
 		   OR (status = 'processing' AND lease_until IS NOT NULL AND lease_until <= ?))
+		  AND alert_status <> 'stopped'
 		ORDER BY id
 		LIMIT ?
 		FOR UPDATE SKIP LOCKED`, now, now, limit)
@@ -44,7 +46,7 @@ func (r *asyncProjectionOutboxRepo) ClaimTaskERPOutbox(ctx context.Context, tx r
 		var item repo.TaskERPOutboxItem
 		var skuItemID sql.NullInt64
 		var payload []byte
-		if err := rows.Scan(&item.ID, &item.TaskID, &skuItemID, &item.JobType, &item.Generation, &payload, &item.Attempt); err != nil {
+		if err := rows.Scan(&item.ID, &item.TaskID, &skuItemID, &item.JobType, &item.Generation, &payload, &item.Attempt, &item.TaskStatus); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}
@@ -84,6 +86,15 @@ func (r *asyncProjectionOutboxRepo) MarkTaskERPOutboxSucceeded(ctx context.Conte
 		UPDATE task_erp_outbox
 		SET status='succeeded', lease_token=NULL, lease_until=NULL, next_retry_at=NULL, last_error=NULL, alert_status='none', updated_at=CURRENT_TIMESTAMP
 		WHERE id=? AND status='processing' AND lease_token=?`, id, leaseToken))
+}
+
+// Keep the failed job and its diagnostic available without claiming it again.
+func (r *asyncProjectionOutboxRepo) StopTaskFilingOutbox(ctx context.Context, tx repo.Tx, id int64, leaseToken, reason string) error {
+	return requireAsyncOutboxUpdate(Unwrap(tx).ExecContext(ctx, `
+        UPDATE task_erp_outbox
+        SET status='retry', alert_status='stopped', next_retry_at=NULL, lease_token=NULL, lease_until=NULL,
+            last_error=COALESCE(NULLIF(?,''),last_error), updated_at=CURRENT_TIMESTAMP
+        WHERE id=? AND job_type='task_filing' AND status='processing' AND lease_token=?`, truncateAsyncOutboxError(reason), id, leaseToken))
 }
 
 func (r *asyncProjectionOutboxRepo) MarkTaskERPOutboxRetry(ctx context.Context, tx repo.Tx, id int64, leaseToken, lastError string, nextRetryAt time.Time, alert bool) error {

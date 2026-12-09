@@ -3014,7 +3014,7 @@ components:
         updated_at:
           type: string
           format: date-time
-          description: Latest business activity time for this list row, derived from the task event chain. Maintenance-only writes to the physical task row do not affect this value or updated-time sorting.
+          description: Latest business activity time for this list row, derived from the task event chain. ERP filing and automatic sync events are excluded from both this value and updated-time sorting. Falls back to task creation time when no business event exists.
         deadline_at: { type: string, format: date-time, nullable: true }
         business_lane: { type: string, enum: [normal, customization] }
         customization_required: { type: boolean }
@@ -12295,7 +12295,7 @@ paths:
           schema: { type: string }
         - in: query
           name: sort
-          description: Stable list order. `updated_at` uses the latest business activity time from the task event chain; maintenance-only row updates are ignored. Every order uses task ID as a deterministic tie-breaker.
+          description: Stable list order. `updated_at` uses the latest business activity time from the task event chain; ERP filing, automatic image sync, background cost acknowledgements and maintenance-only row updates are ignored. Tasks without business events use their creation time. Every order uses task ID as a deterministic tie-breaker.
           schema: { type: string, enum: [created_at, -created_at, updated_at, -updated_at, due_at, -due_at, task_no, -task_no], default: -updated_at }
         - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
         - { in: query, name: page_size, schema: { type: integer, minimum: 1, maximum: 200, default: 20 } }
