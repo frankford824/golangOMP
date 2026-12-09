@@ -153,7 +153,7 @@ export async function exportErrorImportTemplateWorkbook(): Promise<void> {
   sheet.addRow([{
     richText: [
       { text: `★ 必填（红色表头）：${requiredHeaders.join('、')}。`, font: { bold: true, color: { argb: 'FFB42318' } } },
-      { text: '填写线上订单号或完整文件名可匹配日常、补录作品，也可手填工资条类型。无作品线索且类型留空时按日常计件。导入时请选择结算年月，实际扣款在工作台录入。' },
+      { text: '每行填写线上订单号或完整文件名。工资条类型可留空，系统按原作品归入日常或补录。未找到或匹配多件作品时，请修正后重试。导入时请选择结算年月，实际扣款在工作台录入。' },
     ],
   }])
   sheet.mergeCells(1, 1, 1, errorImportTemplateHeaders.length)

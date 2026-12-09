@@ -17231,7 +17231,7 @@ export interface paths {
         put?: never;
         /**
          * Import asset workbench quality error deductions from Excel
-         * @description Imports all data sheets atomically. Explicit payroll type wins. Otherwise, an exact and unique order or filename for the same payee and month selects the payroll row. Unresolved work references require manual selection. A row without work references defaults to normal piecework. A month with an active settlement batch is locked.
+         * @description Imports all data sheets atomically. A unique work for the same payee and month determines the payroll row from the original entry kind. The spreadsheet payroll type is optional and cannot override this classification. Missing or ambiguous references block the entire import. A month with an active settlement batch is locked.
          */
         post: {
             parameters: {
@@ -17246,7 +17246,7 @@ export interface paths {
                         business_month: string;
                         /** Format: binary */
                         file: string;
-                        /** @description Optional JSON array of objects with one-based sheet and row and payroll_row_type normal_piecework or supplement_piecework. */
+                        /** @description Legacy parameter. Non-empty overrides are rejected; correct the workbook and preview again. */
                         payroll_overrides?: string;
                     };
                 };
@@ -17331,7 +17331,7 @@ export interface paths {
         put?: never;
         /**
          * Review quality Excel payroll row assignments
-         * @description Validates quality records and resolves payroll row types without creating an import.
+         * @description Resolves payroll row types from original works and reports blocking rows without creating an import.
          */
         post: {
             parameters: {

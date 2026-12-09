@@ -65,6 +65,29 @@ describe('quality import month selection', () => {
     wrapper.unmount()
   })
 
+  it('shows unmatched work with its sheet and row and blocks import without offering a manual payroll type', async () => {
+    vi.mocked(assetWorkbenchApi.previewQualityImportExcel).mockResolvedValueOnce([{
+      sheet: 1, row: 10, payee_name: '测试', occurred_date: '2025-11-01', difficulty_class: 'C', error_count: 1,
+      issue_description: '', order_no: 'QA100', file_name: '', payroll_row_type: '', needs_payroll_type: false,
+      match_status: 'unmatched', message: '未找到此订单号', blocking: true,
+    }])
+    const wrapper = await render()
+    await wrapper.get('[aria-label="出错记录月份"]').setValue('2025-11')
+    await wrapper.get('#aw-quality-import .aw-primary-button').trigger('click')
+    const input = wrapper.get('input[type=file]')
+    Object.defineProperty(input.element, 'files', { value: [new File(['qa'], '质检.xlsx')] })
+    await input.trigger('change')
+    await flushPromises()
+    const panel = wrapper.get('[aria-label="质检导入校对"]')
+    expect(panel.text()).toContain('1 / 10')
+    expect(panel.text()).toContain('未找到此订单号')
+    expect(panel.find('select').exists()).toBe(false)
+    expect(panel.get('.aw-primary-button').attributes('disabled')).toBeDefined()
+    expect(panel.text()).toContain('重新选择 Excel')
+    expect(assetWorkbenchApi.importErrorExcel).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('carries the manually selected history month through review and explicit confirmation', async () => {
     const wrapper = await render()
     await wrapper.get('[aria-label="出错记录月份"]').setValue('2025-11')
@@ -79,7 +102,7 @@ describe('quality import month selection', () => {
     expect(assetWorkbenchApi.importErrorExcel).not.toHaveBeenCalled()
     await wrapper.get('[aria-label="质检导入校对"] .aw-primary-button').trigger('click')
     await flushPromises()
-    expect(assetWorkbenchApi.importErrorExcel).toHaveBeenCalledWith('2025-11', file, undefined, [])
+    expect(assetWorkbenchApi.importErrorExcel).toHaveBeenCalledWith('2025-11', file)
     expect(wrapper.text()).toContain('2025-11 已导入 1 行')
     wrapper.unmount()
   })

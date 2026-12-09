@@ -16,31 +16,6 @@ type QualityImportRowOverride struct {
 	PayrollRowType string `json:"payroll_row_type"`
 }
 
-func applyQualityImportOverrides(records []ImportErrorRecordInput, overrides []QualityImportRowOverride) *domain.AppError {
-	type position struct{ sheet, row int }
-	byPosition := make(map[position]string, len(overrides))
-	for _, override := range overrides {
-		key := position{override.Sheet, override.Row}
-		_, duplicate := byPosition[key]
-		if _, valid := normalizeQualityPayrollRowType(override.PayrollRowType); duplicate || !valid || strings.TrimSpace(override.PayrollRowType) == "" {
-			return domain.NewAppError(domain.ErrCodeInvalidRequest, "工资条类型选择无效或存在重复。", nil)
-		}
-		byPosition[key] = override.PayrollRowType
-	}
-	for idx := range records {
-		row := &records[idx]
-		key := position{row.excelSheet, row.excelRow}
-		if rowType, ok := byPosition[key]; ok {
-			row.PayrollRowType = rowType
-			delete(byPosition, key)
-		}
-	}
-	if len(byPosition) != 0 {
-		return domain.NewAppError(domain.ErrCodeInvalidRequest, "工资条选择对应的行不存在，请重新校对表格。", nil)
-	}
-	return nil
-}
-
 type QualityImportReviewRow struct {
 	Sheet            int    `json:"sheet"`
 	Row              int    `json:"row"`
@@ -129,7 +104,7 @@ func (s *Service) reviewQualityImport(ctx context.Context, month string, inputs 
 		switch {
 		case input.ErrorCount < 0:
 			row.Message = "出错张数须为非负整数。"
-		case rowType == domain.AssetWorkbenchPayrollRowTypeSupplementPiecework && strings.TrimSpace(input.DifficultyClass) == "":
+		case input.excelSheet == 0 && rowType == domain.AssetWorkbenchPayrollRowTypeSupplementPiecework && strings.TrimSpace(input.DifficultyClass) == "":
 			row.Message = "补录出错记录必须填写出错分类。"
 		}
 		if row.Message != "" {
@@ -189,16 +164,30 @@ func (s *Service) reviewQualityImport(ctx context.Context, month string, inputs 
 			row.OccurredDate = match.OccurredDate.Format("2006-01-02")
 		}
 		switch {
-		case !valid:
+		case input.excelSheet == 0 && !valid:
 			row.NeedsPayrollType = true
 			row.Blocking = true
 			row.Message = "工资条类型无效，请重新选择。"
 		case match.Status != domain.AssetWorkbenchErrorMatchStatusMatched:
 			row.Message = qualityImportUnmatchedMessage(match.Reason)
-		case strings.TrimSpace(input.PayrollRowType) != "":
+			if input.excelSheet > 0 {
+				row.Blocking = true
+				row.PayrollRowType = ""
+				row.Message += "，请核对 Excel。"
+			} else {
+				row.Message += "，本行不计扣款"
+			}
+		case input.excelSheet == 0 && strings.TrimSpace(input.PayrollRowType) != "":
 			row.Message = "按手动选择"
 		case match.PayeeUserID == nil || (strings.TrimSpace(input.OrderNo) == "" && strings.TrimSpace(input.FileName) == "") || !qualityInput:
-			row.Message = "无作品线索，默认日常计件"
+			if input.excelSheet > 0 {
+				row.Message = "缺少作品线索，请填写线上订单号或完整文件名后重新校对。"
+				row.MatchStatus = domain.AssetWorkbenchErrorMatchStatusUnmatched
+				row.PayrollRowType = ""
+				row.Blocking = true
+			} else {
+				row.Message = "无作品线索，默认日常计件"
+			}
 		default:
 			payeeID := *match.PayeeUserID
 			lookup, ok := references[payeeID]
@@ -210,20 +199,25 @@ func (s *Service) reviewQualityImport(ctx context.Context, month string, inputs 
 				lookup = indexQualityWorkReferences(refs)
 				references[payeeID] = lookup
 			}
-			workID, supplement, message := lookup.resolve(input.OrderNo, input.FileName)
+			workID, supplement, status, message := lookup.resolve(input.OrderNo, input.FileName)
 			if workID == 0 {
 				row.PayrollRowType = ""
-				row.NeedsPayrollType = true
+				row.NeedsPayrollType = input.excelSheet == 0
+				row.MatchStatus = status
 				row.Blocking = true
 				row.Message = message
 			} else {
+				row.PayrollRowType = domain.AssetWorkbenchPayrollRowTypeNormalPiecework
 				if supplement {
 					row.PayrollRowType = domain.AssetWorkbenchPayrollRowTypeSupplementPiecework
 				}
 				if workID > 0 {
 					match.SubmissionItemID = &workID
 				}
-				row.Message = "已按作品匹配"
+				row.Message = "已按原作品自动归类"
+				if input.excelSheet > 0 && strings.TrimSpace(input.PayrollRowType) != "" && rowType != row.PayrollRowType {
+					row.Message += "（表内工资条类型与原作品不符）"
+				}
 			}
 		}
 		matches[idx] = match
@@ -235,11 +229,17 @@ func (s *Service) reviewQualityImport(ctx context.Context, month string, inputs 
 func qualityImportUnmatchedMessage(reason string) string {
 	switch reason {
 	case "difficulty_class_not_found":
-		return "出错分类未匹配，本行不计扣款"
+		return "未找到有效的出错分类"
 	case "payee_name_ambiguous":
-		return "人员重名，本行不计扣款"
+		return "出错人姓名匹配到多人"
+	case "payee_name_required":
+		return "缺少出错人"
+	case "payee_name_not_found", "payee_user_id_not_found":
+		return "未找到出错人"
+	case "payee_name_mismatch":
+		return "出错人姓名与人员编号不一致"
 	default:
-		return "未匹配到人员或作品，本行不计扣款"
+		return "未匹配到人员或作品"
 	}
 }
 
@@ -249,34 +249,47 @@ type qualityImportPayee struct {
 	reason     string
 }
 
-type qualityWorkLookup map[string]map[int64]bool
+type qualityWorkIndex map[string]map[int64]bool
+
+type qualityWorkLookup struct {
+	orders qualityWorkIndex
+	files  qualityWorkIndex
+}
+
+func (index qualityWorkIndex) add(value string, ref repo.AssetWorkbenchQualityWorkReference) {
+	key := qualityWorkKey(value)
+	if key == "" {
+		return
+	}
+	if index[key] == nil {
+		index[key] = make(map[int64]bool)
+	}
+	index[key][ref.WorkID] = ref.Supplement
+}
 
 func indexQualityWorkReferences(refs []repo.AssetWorkbenchQualityWorkReference) qualityWorkLookup {
-	index := make(qualityWorkLookup)
+	lookup := qualityWorkLookup{orders: make(qualityWorkIndex), files: make(qualityWorkIndex)}
 	for _, ref := range refs {
-		for _, value := range []string{ref.OrderNo, ref.OriginalName, ref.DisplayName, ref.RelativePath} {
-			key := qualityWorkKey(value)
-			if key == "" {
-				continue
-			}
-			if index[key] == nil {
-				index[key] = make(map[int64]bool)
-			}
-			index[key][ref.WorkID] = ref.Supplement
+		lookup.orders.add(ref.OrderNo, ref)
+		for _, name := range []string{ref.OriginalName, ref.DisplayName, ref.RelativePath} {
+			lookup.files.add(name, ref)
 		}
 	}
-	return index
+	return lookup
 }
 
 func qualityWorkKey(value string) string {
 	return strings.ToLower(strings.ReplaceAll(strings.TrimSpace(value), "\\", "/"))
 }
 
-func (index qualityWorkLookup) resolve(orderNo, fileName string) (int64, bool, string) {
-	order := index[qualityWorkKey(orderNo)]
-	file := index[qualityWorkKey(fileName)]
-	if (qualityWorkKey(orderNo) != "" && len(order) == 0) || (qualityWorkKey(fileName) != "" && len(file) == 0) {
-		return 0, false, "该人员在所选月份无匹配作品，请核对线索或手动选择工资条。"
+func (index qualityWorkLookup) resolve(orderNo, fileName string) (int64, bool, string, string) {
+	order := index.orders[qualityWorkKey(orderNo)]
+	file := index.files[qualityWorkKey(fileName)]
+	if qualityWorkKey(orderNo) != "" && len(order) == 0 {
+		return 0, false, domain.AssetWorkbenchErrorMatchStatusUnmatched, "该人员在所选结算月未找到此订单号。请核对订单号、人员和结算月；若线上订单号未登记在作品上，可改用原作品的完整文件名。"
+	}
+	if qualityWorkKey(fileName) != "" && len(file) == 0 {
+		return 0, false, domain.AssetWorkbenchErrorMatchStatusUnmatched, "该人员在所选结算月未找到此文件，请核对完整文件名（含扩展名）、人员和结算月。"
 	}
 	var workID int64
 	var supplement bool
@@ -288,14 +301,14 @@ func (index qualityWorkLookup) resolve(orderNo, fileName string) (int64, bool, s
 			continue
 		}
 		if workID != 0 {
-			return 0, false, "匹配到多件作品，请补全文件名或手动选择工资条。"
+			return 0, false, domain.AssetWorkbenchErrorMatchStatusAmbiguous, "匹配到多件作品，请填写能唯一定位作品的完整文件名。"
 		}
 		workID, supplement = id, isSupplement
 	}
 	if workID == 0 {
-		return 0, false, "订单号和文件名指向不同作品，请核对或手动选择工资条。"
+		return 0, false, domain.AssetWorkbenchErrorMatchStatusUnmatched, "订单号和文件名指向不同作品，请核对这两列后重新选择 Excel。"
 	}
-	return workID, supplement, ""
+	return workID, supplement, domain.AssetWorkbenchErrorMatchStatusMatched, ""
 }
 
 func qualityImportRowError(row QualityImportReviewRow) *domain.AppError {
