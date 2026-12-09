@@ -4089,6 +4089,17 @@ func (r *assetWorkbenchRepo) ListEvents(ctx context.Context, filter repo.AssetWo
 		where = append(where, "e.actor_user_id = ?")
 		args = append(args, *filter.ActorID)
 	}
+	if filter.DeletionsOnly {
+		where = append(where, "((e.event_type = 'item.voided' AND e.entity_type = 'submission_item') OR (e.event_type = 'file.deleted' AND e.entity_type = 'submission_file'))")
+	}
+	if filter.DayStart != nil {
+		where = append(where, "e.created_at >= ? AND e.created_at < ?")
+		args = append(args, *filter.DayStart, filter.DayStart.AddDate(0, 0, 1))
+	}
+	if filter.BeforeID != nil {
+		where = append(where, "e.id < ?")
+		args = append(args, *filter.BeforeID)
+	}
 	var total int64
 	if err := r.db.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM asset_workbench_events e WHERE `+strings.Join(where, " AND "), args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count asset workbench events: %w", err)
@@ -4125,7 +4136,7 @@ func (r *assetWorkbenchRepo) ListEvents(ctx context.Context, filter repo.AssetWo
 	for _, id := range ids {
 		hydrateArgs = append(hydrateArgs, id)
 	}
-	rows, err := r.db.db.QueryContext(ctx, assetWorkbenchEventListSelect()+`
+	rows, err := r.db.db.QueryContext(ctx, assetWorkbenchEventListSelect(filter.DeletionsOnly)+`
 		WHERE e.id IN (`+placeholders+`)
 		ORDER BY FIELD(e.id, `+placeholders+`)`, hydrateArgs...)
 	if err != nil {
@@ -4134,7 +4145,7 @@ func (r *assetWorkbenchRepo) ListEvents(ctx context.Context, filter repo.AssetWo
 	defer rows.Close()
 	items := []*domain.AssetWorkbenchEvent{}
 	for rows.Next() {
-		item, err := scanAssetWorkbenchEventList(rows)
+		item, err := scanAssetWorkbenchEventList(rows, filter.DeletionsOnly)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -4950,14 +4961,30 @@ func assetWorkbenchEventSelect() string {
 		FROM asset_workbench_events`
 }
 
-func assetWorkbenchEventListSelect() string {
+func assetWorkbenchEventListSelect(deletions bool) string {
+	cols, joins := "", ""
+	if deletions {
+		workID := `CASE WHEN e.event_type = 'item.voided' THEN e.entity_id
+        ELSE COALESCE(CAST(NULLIF(e.before_json->>'$.submission_item_id','null') AS UNSIGNED), f.submission_item_id) END`
+		cols = ", " + workID + `,
+        COALESCE(NULLIF(e.before_json->>'$.order_no',''),i.order_no,''),
+        COALESCE(NULLIF(e.before_json->>'$.original_filename',''),f.original_filename,''),
+        COALESCE(NULLIF(e.before_json->>'$.relative_path',''),f.relative_path,''),
+        COALESCE(NULLIF(e.before_json->>'$.upload_directory_name',''),f.upload_directory_name,''),
+        COALESCE(e.after_json->>'$.voided_at',''), COALESCE(sub.submission_no,''),
+        COALESCE(NULLIF(e.before_json->>'$.difficulty_class',''),NULLIF(e.before_json->>'$.upload_directory_difficulty_class',''),i.difficulty_class,''),
+        COALESCE(NULLIF(e.before_json->>'$.business_month',''),i.business_month,'')`
+		joins = ` LEFT JOIN asset_workbench_submission_files f ON e.event_type='file.deleted' AND f.id=e.entity_id
+              LEFT JOIN asset_workbench_submission_items i ON i.id=` + workID + `
+              LEFT JOIN asset_workbench_submissions sub ON sub.id=COALESCE(CAST(NULLIF(e.before_json->>'$.submission_id','null') AS UNSIGNED),i.submission_id)`
+	}
 	return `SELECT e.id, e.actor_user_id, e.event_type, e.entity_type, e.entity_id,
 		NULL AS before_json, NULL AS after_json, e.reason, e.created_at,
 		COALESCE(u.username, '') AS actor_username,
-		COALESCE(NULLIF(p.real_name, ''), NULLIF(u.display_name, ''), u.username, '') AS actor_display_name
+		COALESCE(NULLIF(p.real_name, ''), NULLIF(u.display_name, ''), u.username, '') AS actor_display_name` + cols + `
 		FROM asset_workbench_events e
 		LEFT JOIN users u ON u.id = e.actor_user_id
-		LEFT JOIN asset_workbench_profiles p ON p.user_id = e.actor_user_id`
+		LEFT JOIN asset_workbench_profiles p ON p.user_id = e.actor_user_id` + joins
 }
 
 func assetWorkbenchSavedViewSelect() string {
@@ -5644,24 +5671,21 @@ func scanAssetWorkbenchEvent(scanner interface{ Scan(...interface{}) error }) (*
 	return &item, nil
 }
 
-func scanAssetWorkbenchEventList(scanner interface{ Scan(...interface{}) error }) (*domain.AssetWorkbenchEvent, error) {
-	item, err := scanAssetWorkbenchEventWithActor(scanner)
-	if err != nil {
+func scanAssetWorkbenchEventList(scanner interface{ Scan(...interface{}) error }, deletions bool) (*domain.AssetWorkbenchEvent, error) {
+	var item domain.AssetWorkbenchEvent
+	var actorUserID, entityID, workID sql.NullInt64
+	var beforeJSON, afterJSON sql.NullString
+	fields := []interface{}{&item.ID, &actorUserID, &item.EventType, &item.EntityType, &entityID, &beforeJSON, &afterJSON, &item.Reason, &item.CreatedAt, &item.ActorUsername, &item.ActorDisplayName}
+	if deletions {
+		trace := new(domain.AssetWorkbenchDeletionTrace)
+		item.DeletionTrace = trace
+		fields = append(fields, &workID, &trace.OrderNo, &trace.Filename, &trace.RelativePath, &trace.Directory, &trace.VoidedAt, &trace.SubmissionNo, &trace.DifficultyClass, &trace.BusinessMonth)
+	}
+	if err := scanner.Scan(fields...); err != nil {
 		return nil, err
 	}
-	return item, nil
-}
-
-func scanAssetWorkbenchEventWithActor(scanner interface{ Scan(...interface{}) error }) (*domain.AssetWorkbenchEvent, error) {
-	var item domain.AssetWorkbenchEvent
-	var actorUserID, entityID sql.NullInt64
-	var beforeJSON, afterJSON sql.NullString
-	if err := scanner.Scan(
-		&item.ID, &actorUserID, &item.EventType, &item.EntityType, &entityID,
-		&beforeJSON, &afterJSON, &item.Reason, &item.CreatedAt,
-		&item.ActorUsername, &item.ActorDisplayName,
-	); err != nil {
-		return nil, err
+	if deletions {
+		item.DeletionTrace.WorkID = fromNullInt64(workID)
 	}
 	item.ActorUserID = fromNullInt64(actorUserID)
 	item.EntityID = fromNullInt64(entityID)

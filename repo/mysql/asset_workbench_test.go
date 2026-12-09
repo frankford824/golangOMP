@@ -329,7 +329,7 @@ func TestListEventsPagesIDsBeforeHydratingLightweightRows(t *testing.T) {
 		LIMIT ? OFFSET ?`)).
 		WithArgs(50, 0).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(3902)).AddRow(int64(3901)))
-	mock.ExpectQuery(regexp.QuoteMeta(assetWorkbenchEventListSelect()+`
+	mock.ExpectQuery(regexp.QuoteMeta(assetWorkbenchEventListSelect(false)+`
 		WHERE e.id IN (?,?)
 		ORDER BY FIELD(e.id, ?,?)`)).
 		WithArgs(int64(3902), int64(3901), int64(3902), int64(3901)).
@@ -353,5 +353,31 @@ func TestListEventsPagesIDsBeforeHydratingLightweightRows(t *testing.T) {
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("unmet sql expectations: %v", err)
+	}
+}
+
+func TestDeletionTraceFiltersCountAndPageAndLinksFiles(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	start := time.Date(2026, 12, 3, 0, 0, 0, 0, time.FixedZone("Asia/Shanghai", 8*3600))
+	end := start.AddDate(0, 0, 1)
+	actor, cursor := int64(350), int64(200)
+	where := "1=1 AND e.actor_user_id = ? AND ((e.event_type = 'item.voided' AND e.entity_type = 'submission_item') OR (e.event_type = 'file.deleted' AND e.entity_type = 'submission_file')) AND e.created_at >= ? AND e.created_at < ? AND e.id < ?"
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(*) FROM asset_workbench_events e WHERE "+where)).WithArgs(actor, start, end, cursor).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT e.id FROM asset_workbench_events e WHERE "+where+" ORDER BY e.id DESC LIMIT ? OFFSET ?")).WithArgs(actor, start, end, cursor, 100, 0).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(199))
+	mock.ExpectQuery(regexp.QuoteMeta(assetWorkbenchEventListSelect(true)+" WHERE e.id IN (?) ORDER BY FIELD(e.id, ?)")).WithArgs(199, 199).WillReturnRows(sqlmock.NewRows([]string{"id", "actor", "event", "entity", "entity_id", "before", "after", "reason", "date", "account", "person", "work", "order", "file", "path", "dir", "voided_at", "submission_no", "difficulty_class", "business_month"}).AddRow(199, 350, "file.deleted", "submission_file", 88, nil, nil, "归档错误", start, "qa", "测试", 64, "AWF123", "海报.jpg", "套图/海报.jpg", "B类", "", "AW123", "B", "2026-11"))
+	items, total, err := NewAssetWorkbenchRepo(New(db)).ListEvents(context.Background(), repo.AssetWorkbenchEventFilter{ActorID: &actor, DeletionsOnly: true, DayStart: &start, BeforeID: &cursor, PageSize: 100})
+	if err != nil || total != 1 || len(items) != 1 {
+		t.Fatalf("total=%d err=%v", total, err)
+	}
+	trace := items[0].DeletionTrace
+	if trace == nil || trace.WorkID == nil || *trace.WorkID != 64 || trace.Filename != "海报.jpg" || trace.OrderNo != "AWF123" || items[0].Before != nil {
+		t.Fatalf("unexpected event: %+v", items[0])
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
 	}
 }

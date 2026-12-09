@@ -8398,6 +8398,9 @@ curl -X GET https://api.example.com/v1/ai/chat/admin/conversations/<conversation
 
 | 参数 | 位置 | 类型 | 必填 | 说明 |
 |---|---|---|---|---|
+| `view` | query | enum(deletions) | 否 | Restrict to work voids and file deletions and return their trace details. |
+| `date` | query | string | 否 | Filter by the Beijing calendar day of the audit log, before pagination. |
+| `before_id` | query | integer | 否 | Only return events older than this event ID in descending ID order. |
 | `event_type` | query | string | 否 | - |
 | `entity_type` | query | string | 否 | - |
 | `entity_id` | query | integer | 否 | - |
@@ -8437,6 +8440,7 @@ curl -X GET https://api.example.com/v1/ai/chat/admin/conversations/<conversation
 ### 错误码
 | HTTP | code | deny_code | 说明 |
 |---|---|---|---|
+| 400 | 见 `error.code` | 见 `deny_code` | Invalid view |
 | 401 | 见 `error.code` | 见 `deny_code` | Unauthenticated |
 | 403 | 见 `error.code` | 见 `deny_code` | Forbidden |
 

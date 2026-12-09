@@ -10818,6 +10818,12 @@ export interface paths {
         get: {
             parameters: {
                 query?: {
+                    /** @description Restrict to work voids and file deletions and return their trace details. */
+                    view?: "deletions";
+                    /** @description Filter by the Beijing calendar day of the audit log, before pagination. */
+                    date?: string;
+                    /** @description Only return events older than this event ID in descending ID order. */
+                    before_id?: number;
                     event_type?: string;
                     entity_type?: string;
                     entity_id?: number;
@@ -10849,6 +10855,19 @@ export interface paths {
                                 entity_type: string;
                                 /** Format: int64 */
                                 entity_id?: number | null;
+                                /** @description Available in the deletions view. Snapshot fields take precedence over retained records. Order numbers are workbench order numbers. */
+                                deletion_trace?: {
+                                    /** Format: int64 */
+                                    work_id?: number;
+                                    order_no?: string;
+                                    filename?: string;
+                                    relative_path?: string;
+                                    directory?: string;
+                                    voided_at?: string;
+                                    submission_no?: string;
+                                    difficulty_class?: string;
+                                    business_month?: string;
+                                };
                                 reason: string;
                                 /** Format: date-time */
                                 created_at: string;
@@ -10856,6 +10875,13 @@ export interface paths {
                             pagination: components["schemas"]["PaginationMeta"];
                         };
                     };
+                };
+                /** @description Invalid view */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
                 };
                 /** @description Unauthenticated */
                 401: {

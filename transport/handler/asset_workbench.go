@@ -2161,9 +2161,36 @@ func (h *AssetWorkbenchHandler) ListEvents(c *gin.Context) {
 	if raw := strings.TrimSpace(c.Query("actor_user_id")); raw != "" {
 		if value, err := strconv.ParseInt(raw, 10, 64); err == nil && value > 0 {
 			actorID = &value
+		} else {
+			respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "操作者编号无效", nil))
+			return
 		}
 	}
+	view := c.Query("view")
+	if view != "" && view != "deletions" {
+		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "操作记录视图无效", nil))
+		return
+	}
+	var day *time.Time
+	if raw := c.Query("date"); raw != "" {
+		value, err := time.ParseInLocation("2006-01-02", raw, time.FixedZone("Asia/Shanghai", 8*3600))
+		if err != nil {
+			respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "请输入有效的日志日期", nil))
+			return
+		}
+		day = &value
+	}
+	var beforeID *int64
+	if raw := c.Query("before_id"); raw != "" {
+		value, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || value < 1 {
+			respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "分页事件编号无效", nil))
+			return
+		}
+		beforeID = &value
+	}
 	items, total, appErr := h.svc.ListEvents(c.Request.Context(), actor, repo.AssetWorkbenchEventFilter{
+		DeletionsOnly: view == "deletions", DayStart: day, BeforeID: beforeID,
 		EventType:  c.Query("event_type"),
 		EntityType: c.Query("entity_type"),
 		EntityID:   entityID,
