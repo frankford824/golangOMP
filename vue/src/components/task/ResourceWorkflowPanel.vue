@@ -428,7 +428,8 @@ watch(isDirty, (dirty) => emit('dirty-change', dirty), { immediate: true })
 function buildRows() {
   rows.value = props.bundle.groups.map((group) => {
     const revision = group.working_revision || group.finalized_revision
-    const preserveFinals = !isAuditStage.value || revision?.source_stage === 'audit'
+    const reopenedAudit = isAuditStage.value && group.working_revision?.source_stage === 'reopen' && Boolean(group.finalized_revision_id || group.finalized_revision)
+    const preserveFinals = !isAuditStage.value || revision?.source_stage === 'audit' || reopenedAudit
     const submittedSource = revision?.source_file ? { id: revision.source_file.task_asset_id, name: revision.source_file.file_name, inherited: true } : null
     return {
       group,
@@ -438,7 +439,7 @@ function buildRows() {
       sourceFiles: [],
       sourceMemberNames: [],
       finals: preserveFinals ? [...(revision?.items || [])].sort((a,b) => a.sort_order - b.sort_order).map((item) => ({ id: item.task_asset_id, name: item.file?.file_name || item.item_name || `文件 ${item.task_asset_id}`, inherited: true })) : [],
-      finalOutputWaived: false,
+      finalOutputWaived: reopenedAudit && isCustomization.value && Boolean(revision?.final_output_waived),
       uploading: '',
     }
   })
@@ -515,6 +516,7 @@ async function downloadSource(file: UploadedFile) {
 }
 function finalRequirement(row: EditorRow) {
   if (row.finalOutputWaived) return '审核确认本次无需成品图'
+  if (isAuditStage.value && row.group.working_revision?.source_stage === 'reopen' && row.finals.some(file => file.inherited)) return '已带入上次定稿，可沿用或替换本组文件'
   return row.mode === 'set' ? '套装至少 2 个成品文件，可拖拽排序' : '单项恰好 1 个成品文件'
 }
 function assetVersionId(uploaded: Awaited<ReturnType<typeof uploadTaskFileViaAssetSession>>): number {
