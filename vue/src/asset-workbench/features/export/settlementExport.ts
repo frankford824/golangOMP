@@ -385,11 +385,11 @@ function appendSummarySheet(workbook: import('exceljs').Workbook, preview: Settl
     { header: '应发净额', key: 'net_amount', width: 12 },
     { header: '实发净额', key: 'actual_net_amount', width: 12 },
   ]
-  const infoByPayee = new Map<number, { personnelNo?: string; supplementCount: number; actualDeduction?: number }>()
+  const infoByPayee = new Map<number, { personnelNo?: string; workCount: number; actualDeduction?: number }>()
   for (const row of preview.payroll_rows ?? []) {
-    const info = infoByPayee.get(row.payee_user_id) ?? { supplementCount: 0 }
+    const info = infoByPayee.get(row.payee_user_id) ?? { workCount: 0 }
     info.personnelNo ||= row.personnel_no
-    if (row.row_type === 'supplement_piecework') info.supplementCount += row.item_count
+    info.workCount += row.item_count
     if (row.quality_actual_deduction_amount != null) {
       info.actualDeduction = (info.actualDeduction ?? 0) + row.quality_actual_deduction_amount
     }
@@ -400,7 +400,7 @@ function appendSummarySheet(workbook: import('exceljs').Workbook, preview: Settl
   let actualDeduction: number | undefined
   for (const row of preview.rows) {
     const info = infoByPayee.get(row.payee_user_id)
-    const workCount = row.item_count + (info?.supplementCount ?? 0)
+    const workCount = info?.workCount ?? row.item_count
     itemCount += workCount
     if (info?.actualDeduction !== undefined) actualDeduction = (actualDeduction ?? 0) + info.actualDeduction
     sheet.addRow({

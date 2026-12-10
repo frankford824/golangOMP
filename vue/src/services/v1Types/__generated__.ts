@@ -18804,9 +18804,11 @@ export interface paths {
                                     payee_user_id?: number;
                                     payee_name?: string;
                                     worker_type?: string;
+                                    /** @description Counts each included work once. A submitted folder or archive counts as one work. */
                                     item_count?: number;
                                     page_count?: number;
                                     error_count?: number;
+                                    /** @description Normal piecework gross only. Supplement earnings are reported in supplement_amount. */
                                     gross_amount?: number;
                                     deduction_amount?: number;
                                     welfare_amount?: number;
@@ -18820,9 +18822,11 @@ export interface paths {
                                     payee_user_id?: number;
                                     payee_name?: string;
                                     worker_type?: string;
+                                    /** @description Counts each included work once. A submitted folder or archive counts as one work. */
                                     item_count?: number;
                                     page_count?: number;
                                     error_count?: number;
+                                    /** @description Normal piecework gross only. Supplement earnings are reported in supplement_amount. */
                                     gross_amount?: number;
                                     deduction_amount?: number;
                                     welfare_amount?: number;
@@ -18836,9 +18840,11 @@ export interface paths {
                                     payee_user_id?: number;
                                     payee_name?: string;
                                     worker_type?: string;
+                                    /** @description Counts each included work once. A submitted folder or archive counts as one work. */
                                     item_count?: number;
                                     page_count?: number;
                                     error_count?: number;
+                                    /** @description Normal piecework gross only. Supplement earnings are reported in supplement_amount. */
                                     gross_amount?: number;
                                     deduction_amount?: number;
                                     welfare_amount?: number;
@@ -18931,9 +18937,11 @@ export interface paths {
                                     payee_user_id?: number;
                                     payee_name?: string;
                                     worker_type?: string;
+                                    /** @description Counts each included work once. A submitted folder or archive counts as one work. */
                                     item_count?: number;
                                     page_count?: number;
                                     error_count?: number;
+                                    /** @description Normal piecework gross only. Supplement earnings are reported in supplement_amount. */
                                     gross_amount?: number;
                                     deduction_amount?: number;
                                     welfare_amount?: number;
@@ -19444,8 +19452,10 @@ export interface paths {
                                      */
                                     created_date_end?: string;
                                     order_count?: number;
+                                    /** @description Counts each included work once. A submitted folder or archive counts as one work. */
                                     item_count?: number;
                                     page_count?: number;
+                                    /** @description Normal piecework gross only. Supplement earnings are reported in supplement_amount. */
                                     gross_amount?: number;
                                     error_count?: number;
                                     deduction_amount?: number;
@@ -19466,8 +19476,10 @@ export interface paths {
                                         coefficient_subtotal?: number;
                                         difficulty_class?: string;
                                         order_count?: number;
+                                        /** @description Counts each included work once. A submitted folder or archive counts as one work. */
                                         item_count?: number;
                                         page_count?: number;
+                                        /** @description Normal piecework gross only. Supplement earnings are reported in supplement_amount. */
                                         gross_amount?: number;
                                         error_count?: number;
                                         deduction_amount?: number;
@@ -19508,8 +19520,10 @@ export interface paths {
                                      */
                                     created_date_end?: string;
                                     order_count?: number;
+                                    /** @description Counts each included work once. A submitted folder or archive counts as one work. */
                                     item_count?: number;
                                     page_count?: number;
+                                    /** @description Normal piecework gross only. Supplement earnings are reported in supplement_amount. */
                                     gross_amount?: number;
                                     error_count?: number;
                                     deduction_amount?: number;
@@ -19530,8 +19544,10 @@ export interface paths {
                                         coefficient_subtotal?: number;
                                         difficulty_class?: string;
                                         order_count?: number;
+                                        /** @description Counts each included work once. A submitted folder or archive counts as one work. */
                                         item_count?: number;
                                         page_count?: number;
+                                        /** @description Normal piecework gross only. Supplement earnings are reported in supplement_amount. */
                                         gross_amount?: number;
                                         error_count?: number;
                                         deduction_amount?: number;

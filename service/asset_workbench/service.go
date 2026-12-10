@@ -8503,6 +8503,7 @@ func (s *Service) buildSettlementPreview(ctx context.Context, businessMonth stri
 			rowsByPayee[supplement.PayeeUserID] = row
 		}
 		supplementPayrollRow := ensureSupplementPayrollRow(supplement.PayeeUserID)
+		row.ItemCount++
 		row.PageCount += supplement.PageCount
 		row.SupplementAmount += supplement.GrossAmount
 		row.NetAmount = row.GrossAmount - row.DeductionAmount + row.WelfareAmount + row.SupplementAmount
@@ -8794,10 +8795,8 @@ func (s *Service) buildSettlementReport(ctx context.Context, businessMonth strin
 		setSettlementReportCreatedDate(row, supplement.CreatedAt, s.loc)
 		metric.ItemCount++
 		metric.PageCount += supplement.PageCount
-		metric.GrossAmount += supplement.GrossAmount
 		totalMetric.ItemCount++
 		totalMetric.PageCount += supplement.PageCount
-		totalMetric.GrossAmount += supplement.GrossAmount
 		addOrderNoByKey(key, supplement.OrderNo)
 		addOrderNoByDifficulty(key, difficultyClass, supplement.OrderNo)
 	}
