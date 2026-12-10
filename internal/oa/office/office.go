@@ -42,6 +42,13 @@ func CheckSchema(ctx context.Context, db *sql.DB) error {
 	if hrTables != 10 {
 		return fmt.Errorf("OA HR schema incomplete: apply migration 165")
 	}
+	var grantTables int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN ('oa_user_app_grants','oa_user_data_visibility','oa_app_grant_events')`).Scan(&grantTables); err != nil {
+		return err
+	}
+	if grantTables != 3 {
+		return fmt.Errorf("OA app grant schema incomplete: apply migration 166")
+	}
 	if locks != 2 {
 		return fmt.Errorf("missing OA office coordination rows")
 	}
@@ -53,6 +60,7 @@ func Mount(mux *http.ServeMux, db, source *sql.DB, native http.Handler, baseline
 	app.mountFinance(mux)
 	mountAccounts(mux, app)
 	app.mountPeople(mux)
+	app.mountAppGrants(mux)
 	app.mountHR(mux)
 }
 

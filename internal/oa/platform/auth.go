@@ -15,20 +15,30 @@ import (
 	"time"
 )
 
+// DataVisibility is the workbench data scope stored beside app grants.
+type DataVisibility struct {
+	ShopScopeMode     string `json:"shop_scope_mode"`
+	CanViewCost       bool   `json:"can_view_cost"`
+	SettlementVisible bool   `json:"settlement_visible"`
+	PeopleScope       string `json:"people_scope"`
+}
+
 type Actor struct {
-	Activated         bool            `json:"activated"`
-	ID                int64           `json:"id"`
-	EmployeeNo        *int            `json:"employee_no"`
-	Name              string          `json:"name"`
-	DepartmentID      int64           `json:"department_id"`
-	TeamID            int64           `json:"team_id"`
-	Department        string          `json:"department"`
-	Team              string          `json:"team"`
-	SuperAdmin        bool            `json:"super_admin"`
-	Actions           map[string]bool `json:"actions"`
-	Roles             []string        `json:"roles"`
-	PeopleDepartments []int64         `json:"people_departments,omitempty"`
-	PeopleTeams       []int64         `json:"people_teams,omitempty"`
+	Activated         bool              `json:"activated"`
+	ID                int64             `json:"id"`
+	EmployeeNo        *int              `json:"employee_no"`
+	Name              string            `json:"name"`
+	DepartmentID      int64             `json:"department_id"`
+	TeamID            int64             `json:"team_id"`
+	Department        string            `json:"department"`
+	Team              string            `json:"team"`
+	SuperAdmin        bool              `json:"super_admin"`
+	Actions           map[string]bool   `json:"actions"`
+	Roles             []string          `json:"roles"`
+	GrantedApps       map[string]string `json:"granted_apps,omitempty"`
+	DataVisibility    *DataVisibility   `json:"data_visibility,omitempty"`
+	PeopleDepartments []int64           `json:"people_departments,omitempty"`
+	PeopleTeams       []int64           `json:"people_teams,omitempty"`
 }
 
 type actorKey struct{}

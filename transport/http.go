@@ -637,7 +637,9 @@ func NewOAExtensionRouter(db, source *sql.DB, coreURL string) http.Handler {
 	pricing.Mount(api, native)
 	api.Handle("POST /oa-api/tasks/batch-archive", taskarchive.New(db))
 	api.HandleFunc("GET /oa-api/data-alerts", dwalerts.List)
-	api.HandleFunc("GET /oa-api/me", func(w http.ResponseWriter, r *http.Request) { platform.JSON(w, 200, platform.ActorFrom(r)) })
+	api.HandleFunc("GET /oa-api/me", func(w http.ResponseWriter, r *http.Request) {
+		platform.JSON(w, 200, office.HydrateActorGrants(r.Context(), db, source, platform.ActorFrom(r)))
+	})
 	public := http.NewServeMux()
 	identity := platform.NewIdentity(coreURL)
 	public.HandleFunc("GET /oa-api/health", func(w http.ResponseWriter, r *http.Request) {
