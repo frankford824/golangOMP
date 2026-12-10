@@ -153,6 +153,7 @@ export interface FilingStatusResponse {
 
 /** GET /v1/tasks 请求参数 */
 export interface TaskListParams {
+  name_only?: boolean
   page?: number
   page_size?: number
   keyword?: string
