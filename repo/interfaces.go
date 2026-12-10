@@ -830,6 +830,7 @@ type TaskListFilter struct {
 	CreatedFrom                 *time.Time
 	CreatedTo                   *time.Time
 	Keyword                     string
+	NameOnly                    bool
 	ExcludePendingAuditHandover bool
 	ScopeViewAll                bool
 	ScopeDepartmentIDs          []int64

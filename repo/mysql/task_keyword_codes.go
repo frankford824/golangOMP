@@ -40,3 +40,31 @@ func taskListKeywordCodes(raw string) []string {
 	}
 	return codes
 }
+
+// Mixed Chinese and digits describe products (e.g. 2027金羊纳福). Only
+// ASCII identifiers should skip the text index in the task list.
+func normalizeTaskListKeyword(raw string) normalizedSearchKeyword {
+	kw := normalizeSearchKeyword(raw)
+	if strings.ContainsFunc(kw.Raw, func(r rune) bool { return r > unicode.MaxASCII }) {
+		kw.IsCode, kw.IsTaskNo, kw.IsSKUCode = false, false, false
+	}
+	return kw
+}
+
+// Match every literal term in a single name. Different children of a batch
+// must not each satisfy a different part of the query.
+func taskListNameMatch(terms []string) (string, []interface{}) {
+	args := make([]interface{}, 0, 3*len(terms))
+	match := func(column string) string {
+		parts := make([]string, 0, len(terms))
+		for _, term := range terms {
+			parts = append(parts, "INSTR("+column+", ?) > 0")
+			args = append(args, term)
+		}
+		return "(" + strings.Join(parts, " AND ") + ")"
+	}
+	title := match("t.product_name_snapshot")
+	full := match("child.product_name_snapshot")
+	short := match("child.product_short_name")
+	return "(" + title + " OR EXISTS (SELECT 1 FROM task_sku_items child WHERE child.task_id = t.id AND (" + full + " OR " + short + ")))", args
+}

@@ -57,6 +57,7 @@ func taskFilterToRepoTaskListFilter(filter TaskFilter, page, pageSize int, scope
 		CreatedFrom:               filter.CreatedFrom,
 		CreatedTo:                 filter.CreatedTo,
 		Keyword:                   filter.Keyword,
+		NameOnly:                  filter.NameOnly,
 		Sort:                      filter.Sort,
 		Page:                      page,
 		PageSize:                  pageSize,

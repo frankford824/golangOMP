@@ -30,6 +30,14 @@ func parseTaskFilterQuery(c *gin.Context) (service.TaskFilter, *domain.AppError)
 		Keyword: c.Query("keyword"),
 	}
 
+	if raw := c.Query("name_only"); raw != "" {
+		value, err := parseBool(raw)
+		if err != nil {
+			return service.TaskFilter{}, domain.NewAppError(domain.ErrCodeInvalidRequest, "name_only must be true/false/1/0", nil)
+		}
+		filter.NameOnly = value
+	}
+
 	if raw := c.Query("creator_id"); raw != "" {
 		id, err := parseInt64(raw)
 		if err != nil {
