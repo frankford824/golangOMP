@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { Workbook } from 'exceljs'
 
 import type { SettlementReport, SettlementReportRow } from '@aw/shared/api/assetWorkbenchApi'
 
@@ -6,6 +7,7 @@ import {
   buildSettlementPayrollExportRows,
   buildSettlementReportExportRow,
   errorImportTemplateHeaders,
+  exportSettlementWorkbook,
   payrollRowLabel,
 } from './settlementExport'
 
@@ -94,6 +96,37 @@ describe('asset workbench settlement export', () => {
     report.rows.unshift({ ...reportRow, row_type: 'normal_piecework' })
     expect(buildSettlementPayrollExportRows([payroll, supplement], report).map(row => row.monthly_contribution_rate))
       .toEqual([0.12, undefined])
+  })
+
+  it('counts supplement works exactly once in the downloaded person-month summary', async () => {
+    let output: Blob | undefined
+    const capture = vi.spyOn(URL, 'createObjectURL').mockImplementation(blob => {
+      output = blob as Blob
+      return 'blob:qa'
+    })
+    vi.stubGlobal('document', { createElement: () => ({ click() {} }), body: { appendChild() {}, removeChild() {} } })
+    try {
+      const normal = { payee_user_id: 1, business_month: '2026-11', item_count: 3, page_count: 7, gross_amount: 80,
+        error_count: 0, deduction_amount: 0, welfare_amount: 0, supplement_amount: 0, adjustment_amount: 0, net_amount: 80,
+        row_type: 'normal_piecework' as const }
+      const supplement = { ...normal, row_type: 'supplement_piecework' as const, item_count: 1, page_count: 4, gross_amount: 0, supplement_amount: 50, net_amount: 50 }
+      const aggregate = { ...normal, item_count: 4, page_count: 11, supplement_amount: 50, net_amount: 130 }
+      await exportSettlementWorkbook({ businessMonth: '2026-11', preview: {
+        business_month: '2026-11', rows: [aggregate], totals: aggregate, payroll_rows: [normal, supplement],
+      } })
+      const workbook = new Workbook()
+      await workbook.xlsx.load(await output!.arrayBuffer())
+      const summary = workbook.getWorksheet('人月汇总')!
+      expect(summary.getCell('D1').value).toBe('单数')
+      expect(summary.getCell('D2').value).toBe(4)
+      expect(summary.getCell('D3').value).toBe(4)
+      const payroll = workbook.getWorksheet('工资条')!
+      expect(payroll.getCell('G3').value).toBe(0)
+      expect(payroll.getCell('N3').value).toBe(50)
+    } finally {
+      capture.mockRestore()
+      vi.unstubAllGlobals()
+    }
   })
 
   it('keeps unknown row types on the normal payroll side', () => {

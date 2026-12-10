@@ -18774,10 +18774,10 @@ paths:
                             payee_user_id: { type: integer }
                             payee_name: { type: string }
                             worker_type: { type: string }
-                            item_count: { type: integer }
+                            item_count: { type: integer, description: Counts each included work once. A submitted folder or archive counts as one work. }
                             page_count: { type: integer }
                             error_count: { type: integer }
-                            gross_amount: { type: number }
+                            gross_amount: { type: number, description: Normal piecework gross only. Supplement earnings are reported in supplement_amount. }
                             deduction_amount: { type: number }
                             welfare_amount: { type: number }
                             supplement_amount: { type: number }
@@ -19097,9 +19097,9 @@ paths:
                             created_date: { type: string, format: date, description: Earliest upload or supplement creation date included in this monthly aggregate row. }
                             created_date_end: { type: string, format: date, description: Latest upload or supplement creation date included in this monthly aggregate row. }
                             order_count: { type: integer }
-                            item_count: { type: integer }
+                            item_count: { type: integer, description: Counts each included work once. A submitted folder or archive counts as one work. }
                             page_count: { type: integer }
-                            gross_amount: { type: number }
+                            gross_amount: { type: number, description: Normal piecework gross only. Supplement earnings are reported in supplement_amount. }
                             error_count: { type: integer }
                             deduction_amount: { type: number }
                             welfare_amount: { type: number }
@@ -19118,9 +19118,9 @@ paths:
                                   coefficient_subtotal: { type: number, description: item_count multiplied by the difficulty coefficient. }
                                   difficulty_class: { type: string }
                                   order_count: { type: integer }
-                                  item_count: { type: integer }
+                                  item_count: { type: integer, description: Counts each included work once. A submitted folder or archive counts as one work. }
                                   page_count: { type: integer }
-                                  gross_amount: { type: number }
+                                  gross_amount: { type: number, description: Normal piecework gross only. Supplement earnings are reported in supplement_amount. }
                                   error_count: { type: integer }
                                   deduction_amount: { type: number }
                                   error_rate: { type: number, description: difficulty error_count / difficulty page_count }

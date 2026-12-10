@@ -75,6 +75,13 @@ func TestSettlementReportCombinesFrozenAndOpenWithoutDoubleDeduction(t *testing.
 	if appErr != nil {
 		t.Fatal(appErr)
 	}
+	var categoryGross float64
+	for _, metric := range got.Totals.DifficultyMetrics {
+		categoryGross += metric.GrossAmount
+	}
+	if categoryGross != 283.06 || got.Totals.GrossAmount != categoryGross || got.Totals.SupplementAmount != 30 {
+		t.Fatalf("unexpected category gross or supplement total: %+v", got.Totals)
+	}
 	if got.Totals.ItemCount != 2 || got.Totals.MonthlyCoefficient != 2 ||
 		math.Abs(got.Totals.NetAmount-268.06) > 1e-9 || math.Abs(got.Totals.ActualNetAmount-288.06) > 1e-9 ||
 		got.Totals.QualityActualDeductionAmount != 25 || got.Rows[0].WorkerTypeAverageErrorRate == nil || *got.Rows[0].WorkerTypeAverageErrorRate != .2 {

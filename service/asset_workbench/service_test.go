@@ -5744,6 +5744,9 @@ func TestBuildSettlementPreviewEmitsTwoPayrollRowsForSupplementOnlyPayee(t *test
 	}
 	normal := preview.PayrollRows[0]
 	supplement := preview.PayrollRows[1]
+	if preview.Totals.ItemCount != 1 || preview.Rows[0].ItemCount != 1 || supplement.ItemCount != 1 || normal.ItemCount != 0 || supplement.GrossAmount != 0 {
+		t.Fatalf("one supplement work with three pages must count once: %+v", preview)
+	}
 	if normal.PayeeUserID != 1002 || normal.RowType != domain.AssetWorkbenchPayrollRowTypeNormalPiecework || normal.NetAmount != 0 {
 		t.Fatalf("normal payroll row = %+v, want zero normal row for supplement-only payee", normal)
 	}
