@@ -1305,6 +1305,7 @@ components:
         token: { type: string }
         revision: { type: integer, format: int64, minimum: 1 }
         erp_cost: { type: number, nullable: true }
+        acknowledged_price: { type: number, minimum: 0, maximum: 1000000000, description: Explicitly chosen effective price. Required when either the existing Yongbo price or the resulting price differs from the observed ERP price. Must match the resulting price at four decimal places. }
         reason_code: { type: string, enum: [area_incorrect, style_binding_incorrect, cost_incorrect, other], description: Required for modify; other requires reason_detail. }
         reason_detail: { type: string, maxLength: 200 }
         product_name: { type: string }

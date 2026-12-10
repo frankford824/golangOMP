@@ -4404,6 +4404,7 @@ Content-Type: `application/json`
 | `token` | string | 是 | - |
 | `revision` | integer | 是 | - |
 | `erp_cost` | number | 是 | - |
+| `acknowledged_price` | number | 否 | Explicitly chosen effective price. Required when either the existing Yongbo price or the resulting price differs from the observed ERP price. Must match the resulting price at four decimal places. |
 | `reason_code` | enum(area_incorrect/style_binding_incorrect/cost_incorrect/other) | 否 | Required for modify; other requires reason_detail. |
 | `reason_detail` | string | 否 | - |
 | `product_name` | string | 否 | - |

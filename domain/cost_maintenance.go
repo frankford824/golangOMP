@@ -39,19 +39,20 @@ type CostMaintenanceRow struct {
 }
 
 type CostMaintenanceRequest struct {
-	Action       string     `json:"action"` // confirm or modify
-	Token        string     `json:"token"`
-	Revision     int64      `json:"revision"`
-	ERPCost      *float64   `json:"erp_cost"`
-	ReasonCode   string     `json:"reason_code"`
-	ReasonDetail string     `json:"reason_detail"`
-	ProductName  *string    `json:"product_name"`
-	StyleCode    *string    `json:"style_code"`
-	WidthCM      *float64   `json:"width_cm"`
-	HeightCM     *float64   `json:"height_cm"`
-	AreaM2       *float64   `json:"area_m2"`
-	CostInput    *CostInput `json:"cost_input"`
-	CostPrice    *float64   `json:"cost_price"`
+	Action            string     `json:"action"` // confirm or modify
+	AcknowledgedPrice *float64   `json:"acknowledged_price,omitempty"`
+	Token             string     `json:"token"`
+	Revision          int64      `json:"revision"`
+	ERPCost           *float64   `json:"erp_cost"`
+	ReasonCode        string     `json:"reason_code"`
+	ReasonDetail      string     `json:"reason_detail"`
+	ProductName       *string    `json:"product_name"`
+	StyleCode         *string    `json:"style_code"`
+	WidthCM           *float64   `json:"width_cm"`
+	HeightCM          *float64   `json:"height_cm"`
+	AreaM2            *float64   `json:"area_m2"`
+	CostInput         *CostInput `json:"cost_input"`
+	CostPrice         *float64   `json:"cost_price"`
 }
 
 type CostMaintenanceLog struct {
