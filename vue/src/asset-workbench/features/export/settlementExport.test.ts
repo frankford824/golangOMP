@@ -8,6 +8,7 @@ import {
   buildSettlementReportExportRow,
   errorImportTemplateHeaders,
   exportSettlementWorkbook,
+  exportSettlementReportWorkbook,
   payrollRowLabel,
 } from './settlementExport'
 
@@ -98,7 +99,7 @@ describe('asset workbench settlement export', () => {
       .toEqual([0.12, undefined])
   })
 
-  it('counts supplement works exactly once in the downloaded person-month summary', async () => {
+  it('exports normal and supplement gross by row and counts each work and payment once', async () => {
     let output: Blob | undefined
     const capture = vi.spyOn(URL, 'createObjectURL').mockImplementation(blob => {
       output = blob as Blob
@@ -106,11 +107,11 @@ describe('asset workbench settlement export', () => {
     })
     vi.stubGlobal('document', { createElement: () => ({ click() {} }), body: { appendChild() {}, removeChild() {} } })
     try {
-      const normal = { payee_user_id: 1, business_month: '2026-11', item_count: 3, page_count: 7, gross_amount: 80,
-        error_count: 0, deduction_amount: 0, welfare_amount: 0, supplement_amount: 0, adjustment_amount: 0, net_amount: 80,
+      const normal = { payee_user_id: 1, business_month: '2026-11', item_count: 3, page_count: 7, gross_amount: 43.76,
+        error_count: 0, deduction_amount: 25, welfare_amount: 0, supplement_amount: 0, adjustment_amount: 0, net_amount: 18.76, actual_net_amount: 43.76,
         row_type: 'normal_piecework' as const }
-      const supplement = { ...normal, row_type: 'supplement_piecework' as const, item_count: 1, page_count: 4, gross_amount: 0, supplement_amount: 50, net_amount: 50 }
-      const aggregate = { ...normal, item_count: 4, page_count: 11, supplement_amount: 50, net_amount: 130 }
+      const supplement = { ...normal, row_type: 'supplement_piecework' as const, item_count: 1, page_count: 4, gross_amount: 0, deduction_amount: 0, supplement_amount: 706.79, net_amount: 706.79, actual_net_amount: 706.79 }
+      const aggregate = { ...normal, item_count: 4, page_count: 11, supplement_amount: 706.79, net_amount: 725.55, actual_net_amount: 750.55 }
       await exportSettlementWorkbook({ businessMonth: '2026-11', preview: {
         business_month: '2026-11', rows: [aggregate], totals: aggregate, payroll_rows: [normal, supplement],
       } })
@@ -121,8 +122,30 @@ describe('asset workbench settlement export', () => {
       expect(summary.getCell('D2').value).toBe(4)
       expect(summary.getCell('D3').value).toBe(4)
       const payroll = workbook.getWorksheet('工资条')!
-      expect(payroll.getCell('G3').value).toBe(0)
-      expect(payroll.getCell('N3').value).toBe(50)
+      expect([payroll.getCell('G2').value, payroll.getCell('G3').value]).toEqual([43.76, 706.79])
+      expect(payroll.getCell('N3').value).toBe(706.79)
+      expect([summary.getCell('E2').value, summary.getCell('E3').value]).toEqual([750.55, 750.55])
+
+      const rows: SettlementReportRow[] = [normal, supplement].map(row => ({
+        ...row, personnel_no: 'J83', creator_name: '测试人员', worker_type: 'parttime', job_grade: 'J1',
+        created_date: '2026-11-01', created_date_end: '2026-11-28', order_count: row.item_count,
+        monthly_coefficient: 0, monthly_contribution_rate: 0, monthly_error_rate: 0, error_rate: 0,
+        quality_actual_deduction_amount: 0, page_count_share: 0, error_count_share: 0, month_amount_share: 0,
+        difficulty_metrics: [],
+      }))
+      const totals = { ...rows[0], ...aggregate, row_type: 'total' as const }
+      await exportSettlementReportWorkbook({ businessMonth: '2026-11', report: {
+        business_month: '2026-11', rows, totals, difficulty_classes: [], difficulty_coefficients: {},
+        worker_type_average_error_rates: {}, generated_at: '2026-12-01',
+        order_count_policy: 'distinct_non_empty_order_no', settlement_data_mode: 'monthly_settlement_sources',
+      } })
+      const reportWorkbook = new Workbook()
+      await reportWorkbook.xlsx.load(await output!.arrayBuffer())
+      const sheet = reportWorkbook.getWorksheet('计件统计')!
+      const amounts = (row: number) => ['J', 'Q', 'S', 'T'].map(column => sheet.getCell(column + row).value)
+      expect(amounts(2)).toEqual([43.76, 0, 18.76, 43.76])
+      expect(amounts(3)).toEqual([706.79, 706.79, 706.79, 706.79])
+      expect(amounts(4)).toEqual([750.55, 706.79, 725.55, 750.55])
     } finally {
       capture.mockRestore()
       vi.unstubAllGlobals()

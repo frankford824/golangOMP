@@ -1,5 +1,10 @@
 import type { SettlementPayrollRow, SettlementReport } from '@aw/shared/api/assetWorkbenchApi'
 
+// The API stores normal and supplement earnings separately, including on aggregate rows.
+export function pieceworkGross(row: Pick<SettlementPayrollRow, 'gross_amount' | 'supplement_amount'>) {
+  return (Math.round(row.gross_amount * 100) + Math.round(row.supplement_amount * 100)) / 100
+}
+
 export function reportDifficultyKey(difficulty: string, field: string) {
   return `difficulty_${difficulty}_${field}`
 }

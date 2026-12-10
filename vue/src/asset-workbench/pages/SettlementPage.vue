@@ -19,7 +19,7 @@ import {
 } from '@aw/shared/api/assetWorkbenchApi'
 import { useAssetWorkbenchSessionStore } from '@aw/app/session.store'
 import { uploadWorkbenchFile } from '@aw/features/upload/uploadFlow'
-import { payrollMetricRows, payrollMetrics, reportDifficultyKey, reportDifficultyLabel } from '@aw/features/settlement/reportMetrics'
+import { pieceworkGross, payrollMetricRows, payrollMetrics, reportDifficultyKey, reportDifficultyLabel } from '@aw/features/settlement/reportMetrics'
 import { exportErrorImportTemplateWorkbook, exportSettlementWorkbook, exportSupplementImportTemplateWorkbook, payrollRowLabel as payrollTypeLabel } from '@aw/features/export/settlementExport'
 import { usePageRequest } from '@aw/shared/composables/usePageRequest'
 import LedgerReadout from '@aw/shared/console/LedgerReadout.vue'
@@ -462,6 +462,7 @@ function toPayrollGridRow(row: SettlementPayrollRow): PayrollGridRow {
   return {
     ...row,
     ...payrollMetrics(row, monthlyReport.value, monthlyMetricsByRow.value),
+    gross_amount: pieceworkGross(row),
     actual_net_amount: row.actual_net_amount ?? row.net_amount,
     grid_id: `${row.payee_user_id}-${row.row_type}`,
     row_label: payrollRowLabel(row),
