@@ -560,7 +560,7 @@ const taskListBusinessTimeSQL = `COALESCE((SELECT activity_event.created_at
 
 func (r *taskRepo) List(ctx context.Context, filter repo.TaskListFilter) ([]*domain.TaskListItem, int64, error) {
 	spec, err := buildTaskListQuerySpecWithOptions(filter, nil, taskListQueryBuildOptions{
-		UseSearchDocumentKeyword: taskListSearchDocumentKeywordSupported(filter.Keyword) && taskSearchDocumentsTableExists(ctx, r.db.db),
+		UseSearchDocumentKeyword: !filter.NameOnly && taskListSearchDocumentKeywordSupported(filter.Keyword) && taskSearchDocumentsTableExists(ctx, r.db.db),
 	})
 	if err != nil {
 		return nil, 0, err
@@ -1787,8 +1787,12 @@ func buildTaskListQuerySpecWithOptions(filter repo.TaskListFilter, candidateFilt
 		where = append(where, "t.created_at <= ?")
 		args = append(args, *filter.CreatedTo)
 	}
-	if filter.Keyword != "" {
-		kw := normalizeSearchKeyword(filter.Keyword)
+	if terms := strings.Fields(filter.Keyword); filter.NameOnly && len(terms) > 0 {
+		clause, values := taskListNameMatch(terms)
+		where = append(where, clause)
+		args = append(args, values...)
+	} else if !filter.NameOnly && strings.TrimSpace(filter.Keyword) != "" {
+		kw := normalizeTaskListKeyword(filter.Keyword)
 		if codes := taskListKeywordCodes(filter.Keyword); len(codes) > 0 {
 			// A pasted list is a union of exact identities, not a full-text
 			// phrase. Use source tables so child SKUs do not wait for indexing.
@@ -1956,7 +1960,7 @@ func taskListBaseFromSQL() string {
 }
 
 func taskListSearchDocumentKeywordSupported(keyword string) bool {
-	kw := normalizeSearchKeyword(keyword)
+	kw := normalizeTaskListKeyword(keyword)
 	return kw.HasInt64 || kw.IsCode || len([]rune(kw.Raw)) >= 2
 }
 

@@ -54,9 +54,12 @@
         <BaseInput
           v-model="quickKeyword"
           class="quick-search"
-          placeholder="搜索任务号、SKU 或任务名称"
+          :placeholder="nameOnly ? '搜索任务或子项名称，多个词用空格分隔' : '搜索任务号、SKU 或任务名称'"
           @keyup.enter="applyQuickFilters"
         />
+        <label class="name-search-toggle">
+          <input v-model="nameOnly" type="checkbox" @change="applyNameScope" />仅搜名称
+        </label>
         <BaseSelect
           v-model="quickStatus"
           class="quick-status"
@@ -101,7 +104,7 @@
           }}
         </BaseButton>
         <BaseButton
-          v-if="activeAdvancedFilterCount > 0 || searchKeyword"
+          v-if="activeAdvancedFilterCount > 0 || searchKeyword || nameOnly"
           size="sm"
           variant="secondary"
           class="clear-all-filter-button"
@@ -213,7 +216,7 @@
         :loading="tasksStore.loading"
         :error="tasksStore.loadError"
         :empty="filteredList.length === 0"
-        empty-title="暂无任务"
+        :empty-title="searchKeyword ? '没有匹配的任务' : '暂无任务'"
         :empty-description="emptyDescription"
         :skeleton-rows="6"
         @retry="refreshList(true)"
@@ -783,6 +786,9 @@ const draftsSelected = computed(() => canUseDrafts.value && route.name === 'Task
 const visibleTab = computed<TaskCenterTab>(() => draftsSelected.value ? 'drafts' : activeTab.value)
 
 const emptyDescription = computed(() => {
+  if (searchKeyword.value) return nameOnly.value
+    ? '试试去掉一个词，或关闭「仅搜名称」查找设计要求和素材文件名。'
+    : '可勾选「仅搜名称」，用空格分开年份、图案或品类，例如「2027 金羊纳福 门头」。'
   if (activeTab.value === 'terminated') return '当前暂无已终止任务'
   if (activeTab.value !== 'pool') return '当前筛选条件下没有任务'
   return '当前暂无可接单任务'
@@ -818,6 +824,7 @@ function parseStatusQuery(value: unknown): ActiveTaskStatus[] {
 }
 
 const searchKeyword = ref(queryString(route.query.q))
+const nameOnly = ref(route.query.name_only === 'true')
 const activeTab = ref<TaskListTab>(listTabFromQuery(route.query, canUseDrafts.value))
 type TaskSortKey = 'taskNo' | 'updatedAt' | 'createdAt' | 'dueAt'
 const sortKey = ref<TaskSortKey>('updatedAt')
@@ -1068,7 +1075,7 @@ const activeFilterChips = computed(() => {
   const chips: Array<{ key: ActiveFilterKey; label: string }> = []
   const f = filters.value
   if (operationalBucket.value) chips.push({ key: 'operationalBucket', label: `首页口径：${operationalBucketLabels[operationalBucket.value]}` })
-  if (searchKeyword.value) chips.push({ key: 'keyword', label: `关键词：${searchKeyword.value}` })
+  if (searchKeyword.value) chips.push({ key: 'keyword', label: `${nameOnly.value ? '名称' : '关键词'}：${searchKeyword.value}` })
   if (f.status.length) chips.push({ key: 'status', label: `状态：${f.status.map((item) => statusDisplay[item] || item).join('、')}` })
   if (f.taskCategory) chips.push({ key: 'taskCategory', label: `分组：${f.taskCategory === 'customization' ? '定制' : '常规'}` })
   if (f.taskType) chips.push({ key: 'taskType', label: `类型：${f.taskType}` })
@@ -1084,6 +1091,11 @@ const activeFilterChips = computed(() => {
   if (f.overdueOnly) chips.push({ key: 'overdueOnly', label: '仅逾期' })
   return chips
 })
+
+function applyNameScope() {
+  searchKeyword.value = quickKeyword.value.trim()
+  void refreshList(true)
+}
 
 function applyQuickFilters() {
   searchKeyword.value = quickKeyword.value.trim()
@@ -1109,6 +1121,7 @@ function removeActiveFilter(key: ActiveFilterKey) {
 }
 
 function clearAllTaskFilters() {
+  nameOnly.value = false
   searchKeyword.value = ''
   quickKeyword.value = ''
   quickStatus.value = ''
@@ -1243,6 +1256,7 @@ function buildListParams(opt?: { page?: number; append?: boolean }): TaskListPar
   }
   if (operationalBucket.value) params.operational_bucket = operationalBucket.value
   if (kw) params.keyword = kw
+  if (kw && nameOnly.value) params.name_only = true
   if (activeTab.value === 'mine') params.filter = 'mine'
   if (activeTab.value === 'pool') {
     if (f.taskCategory === 'customization') {
@@ -1311,6 +1325,7 @@ function onFilterApply(nextFilters: TaskListFilters, nextKeyword: string) {
 }
 
 function onFilterReset(nextFilters: TaskListFilters, nextKeyword: string) {
+  nameOnly.value = false
   filters.value = nextFilters
   searchKeyword.value = nextKeyword
   quickKeyword.value = nextKeyword
@@ -1888,16 +1903,38 @@ function batchItemKey(item: TaskSkuItem, index: number): string {
   return `${item.id ?? item.skuCode ?? item.sequenceNo ?? index}-${index}`
 }
 
-/** 卡片批量预览:固定展示前 2 项(其余进「查看全部」弹窗),预映射成展示结构 */
+const previewTerms = computed(() => searchKeyword.value.trim().toLowerCase().split(/\s+/u).filter(Boolean))
+
+function matchingPreviewText(item: TaskSkuItem): string {
+  const terms = previewTerms.value
+  if (!terms.length) return ''
+  const fields = [item.productNameSnapshot, item.productShortName]
+  if (!nameOnly.value) fields.push(item.skuCode, item.designRequirement)
+  return fields.find(text => text && terms.every(term => text.toLowerCase().includes(term))) || ''
+}
+
 function taskCardBatchPreview(task: Task) {
-  return batchSkuItems(task)
-    .slice(0, 2)
-    .map((item, index) => ({
+  const items = batchSkuItems(task)
+  const indices: number[] = []
+  if (previewTerms.value.length) {
+    for (let i = 0; i < items.length && indices.length < 2; i++) {
+      if (matchingPreviewText(items[i]!)) indices.push(i)
+    }
+  }
+  for (let i = 0; i < items.length && indices.length < 2; i++) {
+    if (!indices.includes(i)) indices.push(i)
+  }
+  return indices.map(index => {
+    const item = items[index]!
+    const match = matchingPreviewText(item)
+    return {
       key: batchItemKey(item, index),
       seq: item.sequenceNo ?? index + 1,
       skuCode: normalizeCardText(item.skuCode),
-      summary: batchItemSummary(item),
-    }))
+      summary: match && match !== item.skuCode ? match : batchItemSummary(item),
+      matched: Boolean(match),
+    }
+  })
 }
 
 function taskCardTitle(task: Task): string {
@@ -2212,11 +2249,13 @@ watch(activeTab, () => {
 })
 
 watch(
-  () => [filters.value, searchKeyword.value, activeTab.value, sortKey.value, sortOrder.value, operationalBucket.value, page.value, pageSize.value, taskView.value] as const,
+  () => [filters.value, searchKeyword.value, nameOnly.value, activeTab.value, sortKey.value, sortOrder.value, operationalBucket.value, page.value, pageSize.value, taskView.value] as const,
   () => {
     if (oaEnabled && (route.name !== 'TaskList' || draftsSelected.value || restoringListQuery)) return
     const q = { ...route.query } as Record<string, string | string[] | undefined>
     const kw = searchKeyword.value.trim()
+    if (nameOnly.value) q.name_only = 'true'
+    else delete q.name_only
     if (kw) q.q = kw
     else delete q.q
     if (activeTab.value !== 'all') q.tab = activeTab.value
@@ -2300,6 +2339,12 @@ watch(
     }
     if (operationalBucket.value !== nextOperationalBucket) {
       operationalBucket.value = nextOperationalBucket
+      changed = true
+      filterChanged = true
+    }
+    const nextNameOnly = query.name_only === 'true'
+    if (nameOnly.value !== nextNameOnly) {
+      nameOnly.value = nextNameOnly
       changed = true
       filterChanged = true
     }
@@ -3530,6 +3575,14 @@ watch(totalPages, (value) => {
 
 .toolbar {
   gap: 0.55rem;
+}
+
+.name-search-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  white-space: nowrap;
+  cursor: pointer;
 }
 
 .quick-search {

@@ -100,7 +100,7 @@
         >
           <span class="tc-batch-index">{{ item.seq }}</span>
           <span v-if="item.skuCode" class="tc-batch-sku">{{ item.skuCode }}</span>
-          <span class="tc-batch-text">{{ item.summary }}</span>
+          <span class="tc-batch-text"><strong v-if="item.matched">匹配 · </strong>{{ item.summary }}</span>
         </div>
       </div>
       <button
@@ -169,6 +169,7 @@ export interface TaskCardBatchPreviewItem {
   seq: number | string
   skuCode?: string
   summary: string
+  matched?: boolean
 }
 
 const props = defineProps<{

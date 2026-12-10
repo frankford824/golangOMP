@@ -81,3 +81,30 @@ func TestTaskListMultiCodeQueryPreservesScopeAndFilters(t *testing.T) {
 		}
 	}
 }
+
+func TestTaskListMixedLanguageProductUsesTextRecall(t *testing.T) {
+	for _, text := range []string{"2027金羊纳福", "金羊纳福2027", "RW新年门头"} {
+		spec, err := buildTaskListQuerySpecWithOptions(repo.TaskListFilter{Keyword: text, ScopeViewAll: true}, nil, taskListQueryBuildOptions{UseSearchDocumentKeyword: true})
+		if err != nil || !strings.Contains(spec.whereSQL, "MATCH(search_text)") || !reflect.DeepEqual(spec.args, []interface{}{booleanPhraseSearchQuery(text)}) {
+			t.Fatalf("%s: spec=%+v err=%v", text, spec, err)
+		}
+	}
+}
+
+func TestTaskListNameOnlyMatchesTermsInOneNameBeforePaging(t *testing.T) {
+	for _, indexed := range []bool{true, false} {
+		spec, err := buildTaskListQuerySpecWithOptions(repo.TaskListFilter{Keyword: "门头  2027金羊纳福", NameOnly: true, ScopeUserIDs: []int64{42}}, nil, taskListQueryBuildOptions{UseSearchDocumentKeyword: indexed})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, col := range []string{"t.product_name_snapshot", "child.product_name_snapshot", "child.product_short_name"} {
+			cond := "(INSTR(" + col + ", ?) > 0 AND INSTR(" + col + ", ?) > 0)"
+			if !strings.Contains(spec.whereSQL, cond) {
+				t.Fatalf("missing %q in %s", cond, spec.whereSQL)
+			}
+		}
+		if !strings.Contains(spec.whereSQL, "child.task_id = t.id") || !strings.Contains(spec.whereSQL, "t.creator_id IN (?)") || strings.Contains(spec.whereSQL, "MATCH(") || !reflect.DeepEqual(spec.args[:6], []interface{}{"门头", "2027金羊纳福", "门头", "2027金羊纳福", "门头", "2027金羊纳福"}) {
+			t.Fatalf("unexpected filter: %+v", spec)
+		}
+	}
+}

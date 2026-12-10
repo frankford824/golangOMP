@@ -187,6 +187,7 @@ type TaskFilter struct {
 	CreatedFrom       *time.Time
 	CreatedTo         *time.Time
 	Keyword           string
+	NameOnly          bool
 	// Sort is an optional order token such as "-updated_at", "task_no", or "due_at".
 	Sort     string
 	Page     int
