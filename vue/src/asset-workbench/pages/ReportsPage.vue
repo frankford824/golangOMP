@@ -3,7 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { Download, RefreshCw } from 'lucide-vue-next'
 
 import SettlementHubTabs from '@aw/shared/console/SettlementHubTabs.vue'
-import { reportDifficultyKey as difficultyKey, reportDifficultyLabel as difficultyLabel } from '@aw/features/settlement/reportMetrics'
+import { pieceworkGross, reportDifficultyKey as difficultyKey, reportDifficultyLabel as difficultyLabel } from '@aw/features/settlement/reportMetrics'
 import { exportSettlementReportWorkbook } from '@aw/features/export/settlementExport'
 import {
   mergeBusinessMonths,
@@ -150,7 +150,7 @@ const baseColumns: GridColumn[] = [
   { key: 'order_count', label: '去重订单数', width: 88, align: 'right' },
   { key: 'item_count', label: '单数', width: 80, align: 'right' },
   { key: 'page_count', label: '作图量', width: 88, align: 'right' },
-  { key: 'gross_amount', label: '正常金额', width: 112, align: 'right' },
+  { key: 'gross_amount', label: '毛额', width: 112, align: 'right' },
   { key: 'supplement_amount', label: '补录金额', width: 112, align: 'right' },
   { key: 'error_count', label: '出错数', width: 84, align: 'right' },
   { key: 'error_rate', label: '出错率', width: 92, align: 'right' },
@@ -238,6 +238,7 @@ function buildGridRows(rows: SettlementReportRow[]): ReportGridRow[] {
   return rows.map((row) => {
     const output: ReportGridRow = {
       ...row,
+      gross_amount: pieceworkGross(row),
       grid_id: `${row.payee_user_id}-${row.row_type}`,
       row_type: row.row_type,
       created_date_range: settlementReportDateRange(row),
