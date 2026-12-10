@@ -23,7 +23,7 @@ onMounted(() => dialog.value?.showModal());
 
 <style scoped>
 dialog { max-width: min(34rem, 90vw); padding: 1.25rem; border: 1px solid rgb(var(--yb-border)); border-radius: 12px; background: rgb(var(--yb-surface)); color: inherit; }
-dialog::backdrop { background: rgb(0 0 0 / .42); }
+dialog::backdrop { background: rgb(var(--yb-overlay-night) / .42); }
 h3 { margin: 0 0 .75rem; }
 .choices { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; margin-top: 1rem; }
 button { padding: .55rem .8rem; cursor: pointer; }
