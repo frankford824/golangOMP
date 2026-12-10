@@ -49,7 +49,7 @@
             <th>编码与名称</th>
             <th>款式编码</th>
             <th>尺寸与面积</th>
-            <th class="money">成本价（元）</th>
+            <th class="money">永箔成本（元）</th>
             <th>状态</th>
             <th>操作</th>
           </tr>
@@ -97,7 +97,7 @@
                 "
                 @click="confirm(row)"
               >
-                {{ busyID === row.id ? "提交中…" : "确认" }}</button
+                {{ busyID === row.id ? "提交中…" : confirmLabel(row) }}</button
               ><button
                 :disabled="!canEdit || busyID !== null || row.revision < 1"
                 class="accent"
@@ -250,11 +250,11 @@
             /></label>
             <p
               v-if="
-                selected.status === 'conflict' && selected.erp_cost !== null
+                selected.cost_price !== selected.erp_cost && selected.erp_cost !== null
               "
               class="erp-price-choice"
             >
-              ERP 观察价：{{ money(selected.erp_cost) }} 元
+              聚水潭当前成本：{{ money(selected.erp_cost) }} 元
               <button
                 type="button"
                 @click="
@@ -391,7 +391,7 @@
               <p>
                 {{
                   entry.payload.action === "confirm"
-                    ? "确认当前成本"
+                    ? "确认永箔成本"
                     : maintenanceReasons[entry.payload.reason_code] ||
                       entry.payload.reason_code
                 }}<template v-if="entry.payload.reason_detail">
@@ -431,10 +431,13 @@
         </section>
       </div>
     </Teleport>
+    <CostPriceDecision v-if="priceDecision" :sku="priceDecision.row.sku_code" :local="priceDecision.row.cost_price"
+      :erp="priceDecision.row.erp_cost" :target="priceDecision.target" :offer-erp="priceDecision.offerERP" @decide="finishPriceDecision" />
   </section>
 </template>
 
 <script setup lang="ts">
+import CostPriceDecision from "./CostPriceDecision.vue";
 import { retryCostRead } from '@/utils/cost-read-retry';
 import {
   computed,
@@ -643,13 +646,32 @@ function previous() {
   if (resultRegion.value) resultRegion.value.scrollTop = 0;
   load();
 }
+const priceDecision = ref<{ row: MaintenanceRow; target: number; offerERP: boolean; resolve: (price: number | null) => void } | null>(null);
+function confirmLabel(row: MaintenanceRow) {
+  return row.cost_price !== null && row.cost_price !== row.erp_cost ? "选择成本价" : "确认";
+}
+function choosePrice(row: MaintenanceRow, target: number, offerERP: boolean) {
+  return new Promise<number | null>(resolve => { priceDecision.value = { row, target, offerERP, resolve }; });
+}
+function finishPriceDecision(price: number | null) {
+  const decision = priceDecision.value;
+  priceDecision.value = null;
+  decision?.resolve(price);
+}
 async function confirm(row: MaintenanceRow) {
   busyID.value = row.id;
   error.value = "";
   notice.value = "";
   try {
+    const price = row.cost_price!;
+    const conflict = price !== row.erp_cost;
+    const chosen = conflict ? await choosePrice(row, price, true) : price;
+    if (chosen === null) return;
     const updated = await costMaintenanceApi.maintain(row.id, {
-      action: "confirm",
+      ...(chosen === price ? { action: "confirm" as const } : {
+        action: "modify" as const, cost_price: chosen, reason_code: "cost_incorrect", reason_detail: "核对后采用聚水潭成本",
+      }),
+      ...(conflict ? { acknowledged_price: chosen } : {}),
       token: row.token,
       revision: row.revision,
       erp_cost: row.erp_cost,
@@ -811,15 +833,25 @@ async function save(event?: SubmitEvent) {
   editError.value = "";
   try {
     const row = selected.value;
-    const updated = await costMaintenanceApi.maintain(row.id, {
+    const fields = modification();
+    const target = fields.cost_price ?? row.cost_price;
+    if (target == null) { editError.value = "请填写本次要保存的成本价"; return; }
+    const needsChoice = row.cost_price !== row.erp_cost || target !== row.erp_cost;
+    const request: MaintenanceRequest = {
       action: "modify",
       token: row.token,
       revision: row.revision,
       erp_cost: row.erp_cost,
       reason_code: reason.value,
       reason_detail: reasonDetail.value,
-      ...modification(),
-    });
+      ...fields,
+    };
+    if (needsChoice) {
+      const chosen = await choosePrice(row, target, false);
+      if (chosen === null) return;
+      request.acknowledged_price = chosen;
+    }
+    const updated = await costMaintenanceApi.maintain(row.id, request);
     applyCommittedRow(updated);
     notice.value = `${row.sku_code} 已保存并记录日志，等待 ERP 同步核对。`;
     saving.value = false;
@@ -891,6 +923,7 @@ onMounted(() => {
   }, 15000);
 });
 onBeforeUnmount(() => {
+  finishPriceDecision(null);
   countController?.abort();
   epoch++;
   controller?.abort();
