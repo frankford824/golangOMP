@@ -47,13 +47,18 @@ func TestMaintenanceConfirmationIsAtomicIntentAndNeverBusinessReplay(t *testing.
 		price  *float64
 		token  string
 		erp    *float64
+		ack    *float64
 		want   bool
 	}{
-		{"confirm current", "confirm", nil, "", float64Ptr(9.9), true},
-		{"price edit", "modify", float64Ptr(4.4), "", float64Ptr(9.9), true},
-		{"stale list", "confirm", nil, "stale", float64Ptr(9.9), false},
-		{"changed ERP", "confirm", nil, "", float64Ptr(10), false},
-		{"empty modification", "modify", nil, "", float64Ptr(9.9), false},
+		{"confirm current", "confirm", nil, "", float64Ptr(9.9), float64Ptr(3.3), true},
+		{"price edit", "modify", float64Ptr(4.4), "", float64Ptr(9.9), float64Ptr(4.4), true},
+		{"ambiguous confirmation", "confirm", nil, "", float64Ptr(9.9), nil, false},
+		{"edit without choice", "modify", float64Ptr(4.4), "", float64Ptr(9.9), nil, false},
+		{"different acknowledged amount", "confirm", nil, "", float64Ptr(9.9), float64Ptr(9.9), false},
+		{"adopt ERP", "modify", float64Ptr(9.9), "", float64Ptr(9.9), float64Ptr(9.9), true},
+		{"stale list", "confirm", nil, "stale", float64Ptr(9.9), nil, false},
+		{"changed ERP", "confirm", nil, "", float64Ptr(10), nil, false},
+		{"empty modification", "modify", nil, "", float64Ptr(9.9), nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			copy := *row
@@ -68,7 +73,7 @@ func TestMaintenanceConfirmationIsAtomicIntentAndNeverBusinessReplay(t *testing.
 			if tc.token != "" {
 				token = tc.token
 			}
-			result, err := s.MaintainCost(ctx, 10, domain.CostMaintenanceRequest{Action: tc.action, Token: token, Revision: 2, ERPCost: float64Ptr(9.9), ReasonCode: "cost_incorrect", CostPrice: tc.price})
+			result, err := s.MaintainCost(ctx, 10, domain.CostMaintenanceRequest{Action: tc.action, AcknowledgedPrice: tc.ack, Token: token, Revision: 2, ERPCost: float64Ptr(9.9), ReasonCode: "cost_incorrect", CostPrice: tc.price})
 			if (err == nil) != tc.want {
 				t.Fatalf("unexpected result %v", err)
 			}

@@ -23165,6 +23165,8 @@ export interface components {
             /** Format: int64 */
             revision: number;
             erp_cost: number | null;
+            /** @description Explicitly chosen effective price. Required when either the existing Yongbo price or the resulting price differs from the observed ERP price. Must match the resulting price at four decimal places. */
+            acknowledged_price?: number;
             /**
              * @description Required for modify; other requires reason_detail.
              * @enum {string}

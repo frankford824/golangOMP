@@ -50,6 +50,7 @@ const row = {
   updated_at: "2026-10-23T00:00:00Z",
 };
 beforeEach(() => {
+  HTMLDialogElement.prototype.showModal = vi.fn();
   window.scrollTo = vi.fn();
   vi.clearAllMocks();
   mocks.can.mockReturnValue(true);
@@ -264,6 +265,26 @@ describe("completed SKU maintenance", () => {
     expect(w.find(".maintenance-reviewed").exists()).toBe(false);
     expect(w.findAll("button").some((b) => b.text() === "确认")).toBe(false);
   });
+  it.each(["cancel", "erp", "local"] as const)("requires an explicit price direction for 100 versus 8.50 (%s)", async choice => {
+    mocks.list.mockResolvedValue({ data: [{ ...row, sku_code: "CGK007350", cost_price: 100, erp_cost: 8.5, status: "conflict" }], next_before_id: 0 });
+    const w = mount(CostMaintenanceList, { global: { stubs: { Teleport: true } } });
+    await flushPromises();
+    await w.findAll("button").find(b => b.text() === "选择成本价")!.trigger("click");
+    const dialog = w.get("dialog");
+    expect(dialog.text()).toContain("CGK007350");
+    expect(dialog.text()).toContain("从 ¥8.50 更新为 ¥100.00");
+    expect(mocks.maintain).not.toHaveBeenCalled();
+    const label = { cancel: "取消", erp: "采用聚水潭价 ¥8.50，更新永箔", local: "采用永箔价 ¥100.00，同步到聚水潭" }[choice];
+    await dialog.findAll("button").find(b => b.text() === label)!.trigger("click");
+    await flushPromises();
+    if (choice === "cancel") expect(mocks.maintain).not.toHaveBeenCalled();
+    else expect(mocks.maintain).toHaveBeenCalledWith(10, expect.objectContaining({
+      action: choice === "erp" ? "modify" : "confirm", erp_cost: 8.5,
+      acknowledged_price: choice === "erp" ? 8.5 : 100,
+      ...(choice === "erp" ? {cost_price: 8.5} : {}),
+    }));
+    w.unmount();
+  });
   it("requires a reason and submits only changed fields", async () => {
     const w = mount(CostMaintenanceList, {
       global: { stubs: { Teleport: true } },
@@ -282,6 +303,8 @@ describe("completed SKU maintenance", () => {
     await form.get('input[value="cost_incorrect"]').setValue(true);
     await form.trigger("submit");
     await flushPromises();
+    if (w.find("dialog").exists()) await w.get("dialog").findAll("button").at(-1)!.trigger("click");
+    await flushPromises();
     expect(mocks.maintain).toHaveBeenCalledWith(10, {
       action: "modify",
       token: "visible-baseline",
@@ -290,6 +313,7 @@ describe("completed SKU maintenance", () => {
       reason_code: "cost_incorrect",
       reason_detail: "",
       cost_price: 4.4,
+      acknowledged_price: 4.4,
     });
     expect(w.find('form[role="dialog"]').exists()).toBe(false);
   });
@@ -304,6 +328,9 @@ describe("completed SKU maintenance", () => {
     await form.findAll('input[type="number"]')[3]!.setValue("4.4");
     await form.get('input[value="cost_incorrect"]').setValue(true);
     await form.trigger("submit", { submitter: form.get("button[data-next]").element });
+    await flushPromises();
+    expect(mocks.maintain).not.toHaveBeenCalled();
+    await wrapper.get("dialog").findAll("button").at(-1)!.trigger("click");
     await flushPromises();
     expect(wrapper.get('form[role="dialog"]').text()).toContain("CGK002");
     expect(mocks.list).toHaveBeenCalledTimes(2);
@@ -327,6 +354,8 @@ describe("completed SKU maintenance", () => {
     await form.get('input[value="cost_incorrect"]').setValue(true);
     await flushPromises();
     await form.trigger("submit");
+    await flushPromises();
+    if (w.find("dialog").exists()) await w.get("dialog").findAll("button").at(-1)!.trigger("click");
     await flushPromises();
     expect(mocks.maintain).toHaveBeenCalledTimes(1);
     expect(w.get('form[role="dialog"]').text()).toContain("记录已更新");

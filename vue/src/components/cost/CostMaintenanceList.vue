@@ -53,7 +53,7 @@
             <th>编码与名称</th>
             <th>款式编码</th>
             <th>尺寸与面积</th>
-            <th class="money">{{ oaEnabled ? "ERP 现价 / 系统成本" : "成本价（元）" }}</th>
+            <th class="money">{{ oaEnabled ? "聚水潭现价 / 永箔成本" : "永箔成本（元）" }}</th>
             <th>状态</th>
             <th>操作</th>
           </tr>
@@ -84,7 +84,7 @@
             <td class="money">
               <template v-if="oaEnabled">
                 <span>ERP {{ observedPrice(row.erp_cost) }}</span>
-                <small>系统 {{ observedPrice(row.cost_price, '待定') }}</small>
+                <small>永箔 {{ observedPrice(row.cost_price, '待定') }}</small>
               </template>
               <template v-else>{{ money(row.cost_price) }}</template>
             </td>
@@ -119,11 +119,11 @@
                 :title="confirmBlocker(row)"
                 :aria-label="`确认不可用：${confirmBlocker(row)}`"
               >
-                <button disabled>{{ busyID === row.id ? "提交中…" : "确认" }}</button>
+                <button disabled>{{ busyID === row.id ? "提交中…" : confirmLabel(row) }}</button>
                 <small>{{ confirmBlocker(row) }}</small>
               </span>
               <button v-else :disabled="Boolean(confirmBlocker(row))" @click="confirm(row)">
-                {{ busyID === row.id ? "提交中…" : "确认" }}
+                {{ busyID === row.id ? "提交中…" : confirmLabel(row) }}
               </button>
               <button
                 :disabled="!canEdit || busyID !== null || row.revision < 1"
@@ -222,7 +222,7 @@
               <dt>产品名称</dt><dd>{{ selected.product_name || "—" }}</dd>
               <dt>款式编码</dt><dd>{{ selected.style_code || "—" }}</dd>
               <dt>尺寸与面积</dt><dd>{{ dimensions(selected) }} · {{ area(selected.area_m2) }} ㎡</dd>
-              <dt>系统成本</dt><dd>{{ observedPrice(selected.cost_price, "待定") }}</dd>
+              <dt>永箔成本</dt><dd>{{ observedPrice(selected.cost_price, "待定") }}</dd>
               <dt>ERP 现价</dt><dd>{{ observedPrice(selected.erp_cost) }}</dd>
               <dt>同步状态</dt><dd>{{ maintenanceStatuses[selected.status] || "待核对" }}</dd>
             </dl>
@@ -296,11 +296,11 @@
             /></label>
             <p
               v-if="
-                selected.status === 'conflict' && selected.erp_cost !== null
+                selected.cost_price !== selected.erp_cost && selected.erp_cost !== null
               "
               class="erp-price-choice"
             >
-              ERP 观察价：{{ money(selected.erp_cost) }} 元
+              聚水潭当前成本：{{ money(selected.erp_cost) }} 元
               <button
                 type="button"
                 @click="
@@ -350,7 +350,7 @@
             </p>
           </div>
           <footer v-if="!editing">
-            <button v-if="!selected.reviewed || selected.status === 'conflict'" type="button" :disabled="Boolean(confirmBlocker(selected))" :title="confirmBlocker(selected)" @click="confirm(selected)">确认</button>
+            <button v-if="!selected.reviewed || selected.status === 'conflict'" type="button" :disabled="Boolean(confirmBlocker(selected))" :title="confirmBlocker(selected)" @click="confirm(selected)">{{ confirmLabel(selected) }}</button>
             <button type="button" class="primary" :disabled="!canEdit || busyID !== null || selected.revision < 1" @click="edit(selected)">修改</button>
           </footer>
           <footer v-else>
@@ -443,7 +443,7 @@
               <p>
                 {{
                   entry.payload.action === "confirm"
-                    ? "确认当前成本"
+                    ? "确认永箔成本"
                     : maintenanceReasons[entry.payload.reason_code] ||
                       entry.payload.reason_code
                 }}<template v-if="entry.payload.reason_detail">
@@ -483,10 +483,13 @@
         </section>
       </div>
     </Teleport>
+    <CostPriceDecision v-if="priceDecision" :sku="priceDecision.row.sku_code" :local="priceDecision.row.cost_price"
+      :erp="priceDecision.row.erp_cost" :target="priceDecision.target" :offer-erp="priceDecision.offerERP" @decide="finishPriceDecision" />
   </section>
 </template>
 
 <script setup lang="ts">
+import CostPriceDecision from "./CostPriceDecision.vue";
 import DesktopSlot from '@/oa/components/DesktopSlot.vue';
 import OAEmpty from '@/oa/components/OAEmpty.vue';
 import { oaReturnLabel } from '@/oa/pageTitle'
@@ -611,7 +614,7 @@ function maySwitch(row?: MaintenanceRow) {
     window.confirm("当前修改尚未保存。放弃修改？");
 }
 function navigateRows(event: KeyboardEvent) {
-  if (!selected.value || logsOpen.value || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (priceDecision.value || !selected.value || logsOpen.value || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
   if (event.key === "Escape") {
     event.preventDefault();
     closeEditor();
@@ -857,14 +860,33 @@ function previous() {
   if (resultRegion.value) resultRegion.value.scrollTop = 0;
   load();
 }
+const priceDecision = ref<{ row: MaintenanceRow; target: number; offerERP: boolean; resolve: (price: number | null) => void } | null>(null);
+function confirmLabel(row: MaintenanceRow) {
+  return row.cost_price !== null && row.cost_price !== row.erp_cost ? "选择成本价" : "确认";
+}
+function choosePrice(row: MaintenanceRow, target: number, offerERP: boolean) {
+  return new Promise<number | null>(resolve => { priceDecision.value = { row, target, offerERP, resolve }; });
+}
+function finishPriceDecision(price: number | null) {
+  const decision = priceDecision.value;
+  priceDecision.value = null;
+  decision?.resolve(price);
+}
 async function confirm(row: MaintenanceRow) {
   if (confirmBlocker(row)) return;
   busyID.value = row.id;
   error.value = "";
   notice.value = "";
   try {
+    const price = row.cost_price!;
+    const conflict = price !== row.erp_cost;
+    const chosen = conflict ? await choosePrice(row, price, true) : price;
+    if (chosen === null) return;
     const updated = await costMaintenanceApi.maintain(row.id, {
-      action: "confirm",
+      ...(chosen === price ? { action: "confirm" as const } : {
+        action: "modify" as const, cost_price: chosen, reason_code: "cost_incorrect", reason_detail: "核对后采用聚水潭成本",
+      }),
+      ...(conflict ? { acknowledged_price: chosen } : {}),
       token: row.token,
       revision: row.revision,
       erp_cost: row.erp_cost,
@@ -975,7 +997,7 @@ const labels: Record<string, string> = {
   width_cm: "宽（cm）",
   height_cm: "高（cm）",
   area_m2: "面积（㎡）",
-  cost_price: "成本价（元）",
+  cost_price: "永箔成本（元）",
 };
 function changedFields(before: MaintenanceRow, after: Partial<MaintenanceRow>) {
   return Object.entries(labels)
@@ -1037,15 +1059,25 @@ async function save(event?: SubmitEvent) {
   editError.value = "";
   try {
     const row = selected.value;
-    const updated = await costMaintenanceApi.maintain(row.id, {
+    const fields = modification();
+    const target = fields.cost_price ?? row.cost_price;
+    if (target == null) { editError.value = "请填写本次要保存的成本价"; return; }
+    const needsChoice = row.cost_price !== row.erp_cost || target !== row.erp_cost;
+    const request: MaintenanceRequest = {
       action: "modify",
       token: row.token,
       revision: row.revision,
       erp_cost: row.erp_cost,
       reason_code: reason.value,
       reason_detail: reasonDetail.value,
-      ...modification(),
-    });
+      ...fields,
+    };
+    if (needsChoice) {
+      const chosen = await choosePrice(row, target, false);
+      if (chosen === null) return;
+      request.acknowledged_price = chosen;
+    }
+    const updated = await costMaintenanceApi.maintain(row.id, request);
     applyCommittedRow(updated);
     notice.value = `${row.sku_code} 已保存并记录日志，等待 ERP 同步核对。`;
     saving.value = false;
@@ -1144,6 +1176,7 @@ onActivated(() => {
   }
 });
 onDeactivated(() => {
+  finishPriceDecision(null);
   if (oaEnabled) {
     visitActive = false;
     countController?.abort();
@@ -1158,6 +1191,7 @@ onDeactivated(() => {
   usedInspector = false;
 });
 onBeforeUnmount(() => {
+  finishPriceDecision(null);
   countController?.abort();
   epoch++;
   controller?.abort();

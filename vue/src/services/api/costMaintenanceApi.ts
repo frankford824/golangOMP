@@ -42,6 +42,7 @@ export interface MaintenanceRequest {
   token: string;
   revision: number;
   erp_cost: number | null;
+  acknowledged_price?: number;
   reason_code?: string;
   reason_detail?: string;
   product_name?: string;

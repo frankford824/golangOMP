@@ -373,6 +373,13 @@ func (s *taskService) MaintainCost(ctx context.Context, id int64, p domain.CostM
 		}
 		item.RequiresManualReview = false
 	}
+	// Check the effective price after pricing rules have run. The ERP baseline
+	// was read live above and is checked again by the existing revision lock.
+	if !domain.EqualCost(before.CostPrice, p.ERPCost) || !domain.EqualCost(item.CostPrice, p.ERPCost) || p.AcknowledgedPrice != nil {
+		if !domain.ValidObservedCost(p.AcknowledgedPrice) || !domain.EqualCost(p.AcknowledgedPrice, item.CostPrice) {
+			return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "请核对永箔与聚水潭成本，明确选择本次生效的金额后再提交", nil)
+		}
+	}
 	syncDetail := len(items) == 1 || task.PrimarySKUCode == item.SKUCode || task.SKUCode == item.SKUCode
 	err = s.runCostMaintenanceTransaction(ctx, id, func(tx repo.Tx) error {
 		locked, e := s.costMaintenance.LockRow(ctx, tx, id)
@@ -407,6 +414,9 @@ func (s *taskService) MaintainCost(ctx context.Context, id int64, p domain.CostM
 		hydrateMaintenanceRow(after)
 		after.Reviewed = true
 		payload := map[string]interface{}{"sku_code": item.SKUCode, "sku_item_id": id, "action": p.Action, "reason_code": p.ReasonCode, "reason_detail": strings.TrimSpace(p.ReasonDetail), "before": before, "after": after}
+		if p.AcknowledgedPrice != nil {
+			payload["acknowledged_price"] = *p.AcknowledgedPrice
+		}
 		if e = s.costMaintenance.AppendLog(ctx, tx, task.ID, id, item.SKUCode, p.Action, p.ReasonCode, actor.ID, payload); e != nil {
 			return e
 		}
