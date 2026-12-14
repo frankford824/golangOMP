@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/go-sql-driver/mysql"
 
 	"workflow/repo"
 )
@@ -305,6 +306,48 @@ func TestUpdateSubmissionFileDisplayName(t *testing.T) {
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("unmet sql expectations: %v", err)
+	}
+}
+
+func TestDriveOrderFileSearchKeepsDigitsAndScope(t *testing.T) {
+	owner := int64(7)
+	for _, keyword := range []string{"5127642470127003603", "5127642470127003603-1.psd", "261210-520324411021797", "00001234567890123456789"} {
+		filter := repo.AssetWorkbenchDriveFilter{Keyword: keyword, OwnerUserID: &owner, UploadDirectoryIDs: []int64{12, 15}}
+		base, args := buildDriveSearchBase(filter, driveUsesFullText(keyword))
+		if strings.Contains(base, "MATCH(") || args[0] != "%"+keyword+"%" {
+			t.Fatalf("expected intact literal identifier %q, got %v", keyword, args)
+		}
+		for _, clause := range []string{"f.original_filename LIKE ?", "f.display_name LIKE ?", "f.relative_path LIKE ?", "i.order_no LIKE ?", "f.owner_user_id = ?", "f.upload_directory_id IN (?, ?)", "i.voided_at IS NULL", "f.deleted_at IS NULL"} {
+			if !strings.Contains(base, clause) {
+				t.Fatalf("missing %q in %s", clause, base)
+			}
+		}
+	}
+}
+
+func TestDriveSearchRetriesFullTextErrorsOnCountOrPage(t *testing.T) {
+	for _, onPage := range []bool{false, true} {
+		db, mock, err := sqlmock.New()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		count := mock.ExpectQuery("SELECT COUNT.*MATCH")
+		failure := &mysql.MySQLError{Number: 188, Message: "FTS query exceeds result cache limit"}
+		if onPage {
+			count.WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+			mock.ExpectQuery("SELECT f.id,.*MATCH").WillReturnError(failure)
+		} else {
+			count.WillReturnError(failure)
+		}
+		mock.ExpectQuery("SELECT COUNT.*original_filename LIKE").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+		_, total, err := NewAssetWorkbenchRepo(New(db)).DriveSearchFiles(context.Background(), repo.AssetWorkbenchDriveFilter{Keyword: "海报"})
+		if err != nil || total != 0 {
+			t.Fatalf("page failure=%v: total=%d err=%v", onPage, total, err)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

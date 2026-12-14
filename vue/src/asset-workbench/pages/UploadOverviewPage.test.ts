@@ -131,6 +131,28 @@ describe('UploadOverviewPage operation source', () => {
     },
   )
 
+  it('retries the submitted order number after a failed ledger search', async () => {
+    const order = '5127642470127003603'
+    const items = [1, 2, 3].map(id => ({
+      id, submission_item_id: id, original_filename: `${order}-${id}.psd`,
+      upload_directory_name: '看效果-不计费', operation_source: 'normal_upload',
+    }))
+    mocks.driveFiles.mockResolvedValueOnce({ items: [], total: 0 })
+      .mockRejectedValueOnce(new Error('search failed'))
+      .mockResolvedValueOnce({ items, total: items.length })
+    const wrapper = mount(UploadOverviewPage, { global: { stubs: { RouterLink: true } } })
+    await flushPromises()
+    await wrapper.get('input[type="search"]').setValue(order)
+    await wrapper.get('form.aw-upload-ledger__filters').trigger('submit')
+    await flushPromises()
+    expect(wrapper.get('[aria-label="已应用筛选"]').text()).toContain(order)
+    await wrapper.get('tbody button').trigger('click')
+    await flushPromises()
+    expect(mocks.driveFiles).toHaveBeenLastCalledWith(expect.objectContaining({ q: order, page: 1 }), expect.any(AbortSignal))
+    for (const item of items) expect(wrapper.get('tbody').text()).toContain(item.original_filename)
+    wrapper.unmount()
+  })
+
   it('queries by the selected uploader ID and clears it when the creator text is edited', async () => {
     vi.useFakeTimers()
     mocks.suggestPersonnel.mockResolvedValueOnce({

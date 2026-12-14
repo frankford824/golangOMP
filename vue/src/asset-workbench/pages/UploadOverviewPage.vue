@@ -508,8 +508,6 @@ async function loadFiles(nextPage = page.value, filters = currentFileFilters()) 
     if (requestID !== requestSeq) return
     files.value = result.items
     total.value = result.total
-    appliedFilters.value = { ...filters }
-    page.value = nextPage
     if (selectedFile.value) {
       selectedFile.value = result.items.find((file) => file.id === selectedFile.value?.id) || null
     }
@@ -520,7 +518,12 @@ async function loadFiles(nextPage = page.value, filters = currentFileFilters()) 
     total.value = 0
     listError.value = '上传记录加载失败，请重试。'
   } finally {
-    if (requestID === requestSeq) loading.value = false
+    if (requestID === requestSeq) {
+      // Retry must repeat this request even when it failed before returning rows.
+      appliedFilters.value = { ...filters }
+      page.value = nextPage
+      loading.value = false
+    }
   }
 }
 

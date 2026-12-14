@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -303,25 +304,31 @@ func (r *assetWorkbenchRepo) DriveListFiles(ctx context.Context, filter repo.Ass
 }
 
 func (r *assetWorkbenchRepo) DriveSearchFiles(ctx context.Context, filter repo.AssetWorkbenchDriveFilter) ([]*domain.AssetWorkbenchDriveFile, int64, error) {
-	keyword := strings.TrimSpace(filter.Keyword)
-	base, args := buildDriveSearchBase(filter, true)
-	var total int64
-	usedFallback := false
-	if err := r.db.db.QueryRowContext(ctx, `SELECT COUNT(*) `+base, args...).Scan(&total); err != nil {
-		if keyword == "" || !isMySQLFullTextIndexMissing(err) {
-			return nil, 0, fmt.Errorf("count drive search files: %w", err)
-		}
-		base, args = buildDriveSearchBase(filter, false)
-		usedFallback = true
-		if err := r.db.db.QueryRowContext(ctx, `SELECT COUNT(*) `+base, args...).Scan(&total); err != nil {
-			return nil, 0, fmt.Errorf("count drive search files fallback: %w", err)
-		}
+	fullText := driveUsesFullText(filter.Keyword)
+	items, total, err := r.searchDriveFiles(ctx, filter, fullText)
+	if fullText && retryDriveSearch(ctx, err, total == 0) {
+		return r.searchDriveFiles(ctx, filter, false)
 	}
-	if !usedFallback && total == 0 && keyword != "" && externalAssetBooleanQuery(keyword) != "" {
-		base, args = buildDriveSearchBase(filter, false)
-		if err := r.db.db.QueryRowContext(ctx, `SELECT COUNT(*) `+base, args...).Scan(&total); err != nil {
-			return nil, 0, fmt.Errorf("count drive search files fallback: %w", err)
-		}
+	return items, total, err
+}
+
+// Long order numbers occur inside filenames as well as order_no. Keep all
+// digits intact and avoid expanding them into common numeric ngrams.
+var driveOrderDigits = regexp.MustCompile(`[0-9]{8,}`)
+
+func driveUsesFullText(keyword string) bool {
+	return !driveOrderDigits.MatchString(keyword) && externalAssetBooleanQuery(keyword) != ""
+}
+
+func retryDriveSearch(ctx context.Context, err error, empty bool) bool {
+	return ctx.Err() == nil && (isExternalAssetFullTextFallbackError(err) || (err == nil && empty))
+}
+
+func (r *assetWorkbenchRepo) searchDriveFiles(ctx context.Context, filter repo.AssetWorkbenchDriveFilter, fullText bool) ([]*domain.AssetWorkbenchDriveFile, int64, error) {
+	base, args := buildDriveSearchBase(filter, fullText)
+	var total int64
+	if err := r.db.db.QueryRowContext(ctx, `SELECT COUNT(*) `+base, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count drive search files: %w", err)
 	}
 	if total == 0 {
 		return []*domain.AssetWorkbenchDriveFile{}, 0, nil
@@ -355,10 +362,11 @@ func (r *assetWorkbenchRepo) DriveExportFiles(ctx context.Context, filter repo.A
 		base, args := buildDriveListBase(filter)
 		return r.readDriveExportRows(ctx, base, args, driveListFileOrderBy(filter, strings.TrimSpace(filter.OrderNo)))
 	}
-	base, args := buildDriveSearchBase(filter, true)
+	fullText := driveUsesFullText(keyword)
+	base, args := buildDriveSearchBase(filter, fullText)
 	orderBy := driveListFileOrderBy(filter, "")
 	items, err := r.readDriveExportRows(ctx, base, args, orderBy)
-	if isMySQLFullTextIndexMissing(err) || (err == nil && len(items) == 0 && externalAssetBooleanQuery(keyword) != "") {
+	if fullText && retryDriveSearch(ctx, err, len(items) == 0) {
 		base, args = buildDriveSearchBase(filter, false)
 		return r.readDriveExportRows(ctx, base, args, orderBy)
 	}
@@ -414,9 +422,9 @@ func (r *assetWorkbenchRepo) DriveUploadDays(ctx context.Context, filter repo.As
 		}
 		return days, rows.Err()
 	}
-	days, err := query(true)
-	if strings.TrimSpace(filter.Keyword) != "" && (isMySQLFullTextIndexMissing(err) ||
-		(err == nil && len(days) == 0 && externalAssetBooleanQuery(filter.Keyword) != "")) {
+	fullText := driveUsesFullText(filter.Keyword)
+	days, err := query(fullText)
+	if fullText && retryDriveSearch(ctx, err, len(days) == 0) {
 		return query(false)
 	}
 	return days, err
