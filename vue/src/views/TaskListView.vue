@@ -48,6 +48,11 @@
           {{ tab.label }}
         </BaseButton>
       </div>
+      <div v-if="activeTab === 'all' || activeTab === 'mine'" class="node-filter" role="group" aria-label="当前节点">
+        <span>当前节点</span>
+        <button v-for="node in taskNodes" :key="node.value" type="button"
+          :aria-pressed="currentNode === node.value" @click="selectNode(node.value)">{{ node.label }}</button>
+      </div>
       <div class="toolbar">
         <BaseInput
           v-model="quickKeyword"
@@ -58,13 +63,6 @@
         <label class="name-search-toggle">
           <input v-model="nameOnly" type="checkbox" @change="applyNameScope" />仅搜名称
         </label>
-        <BaseSelect
-          v-model="quickStatus"
-          class="quick-status"
-          :options="quickStatusOptions"
-          placeholder="全部状态"
-          clearable
-        />
         <BaseSelect
           v-model="quickPriority"
           class="quick-priority"
@@ -936,18 +934,41 @@ const filters = ref<TaskListFilters>({
   ...defaultTaskFilters,
 })
 const quickKeyword = ref(searchKeyword.value)
-const quickStatus = ref<ActiveTaskStatus | ''>('')
 const quickPriority = ref('')
-const quickStatusOptions: BaseSelectOption[] = [
-  { label: '全部状态', value: '' },
+const taskNodes = [
+  { label: '全部', value: '' },
   { label: '待指派', value: 'PendingAssign' },
-  { label: '进行中', value: 'InProgress' },
-  { label: '待审核', value: 'PendingAudit' },
+  { label: '已指派', value: 'Assigned' },
+  { label: '设计中', value: 'design' },
+  { label: '修图中', value: 'retouch' },
+  { label: '审核', value: 'PendingAudit' },
   { label: '已结单', value: 'Completed' },
-  { label: '已归档', value: 'Archived' },
   { label: '阻塞', value: 'Blocked' },
-  { label: '已取消', value: 'Cancelled' },
-]
+] as const
+type TaskNode = typeof taskNodes[number]['value']
+function processingNode(value: unknown) {
+  return value === 'design' || value === 'retouch' ? value : ''
+}
+const processingStage = ref(processingNode(route.query.node))
+const currentNode = computed(() => {
+  const statuses = filters.value.status
+  if (statuses.length === 0) return ''
+  if (statuses.length !== 1) return null
+  if (statuses[0] === 'InProgress') return processingStage.value || null
+  return statuses[0]
+})
+function selectNode(node: TaskNode) {
+  const processing = node === 'design' || node === 'retouch'
+  processingStage.value = processing ? node : ''
+  const status: ActiveTaskStatus | '' = processing ? 'InProgress' : node
+  const type = filters.value.taskType
+  const resetType = (node === 'retouch' && type !== 'RETOUCH_TASK') ||
+    (node === 'design' && !['ORIGINAL_PRODUCT_DEV', 'NEW_PRODUCT_DEV'].includes(type)) ||
+    (node === 'PendingAudit' && ['RETOUCH_TASK', 'SKU_PLANNING'].includes(type))
+  filters.value = { ...filters.value, status: status ? [status] : [], taskType: resetType ? '' : type }
+  operationalBucket.value = ''
+  applyQuickFilters()
+}
 const quickPriorityOptions: BaseSelectOption[] = [
   { label: '全部优先级', value: '' },
   ...TASK_PRIORITY_OPTIONS,
@@ -959,7 +980,10 @@ const activeFilterChips = computed(() => {
   const f = filters.value
   if (operationalBucket.value) chips.push({ key: 'operationalBucket', label: `首页口径：${operationalBucketLabels[operationalBucket.value]}` })
   if (searchKeyword.value) chips.push({ key: 'keyword', label: `${nameOnly.value ? '名称' : '关键词'}：${searchKeyword.value}` })
-  if (f.status.length) chips.push({ key: 'status', label: `状态：${f.status.map((item) => statusDisplay[item] || item).join('、')}` })
+  const selectedNode = taskNodes.find(node => node.value === currentNode.value)
+  if (f.status.length) chips.push({ key: 'status', label: selectedNode
+    ? `当前节点：${selectedNode.label}`
+    : `状态：${f.status.map(item => statusDisplay[item] || item).join('、')}` })
   if (f.taskCategory) chips.push({ key: 'taskCategory', label: `分组：${f.taskCategory === 'customization' ? '定制' : '常规'}` })
   if (f.taskType) chips.push({ key: 'taskType', label: `类型：${f.taskType}` })
   if (f.priority) {
@@ -984,7 +1008,6 @@ function applyQuickFilters() {
   searchKeyword.value = quickKeyword.value.trim()
   filters.value = {
     ...filters.value,
-    status: quickStatus.value ? [quickStatus.value] : [],
     priority: quickPriority.value,
   }
   page.value = 1
@@ -994,7 +1017,7 @@ function applyQuickFilters() {
 function removeActiveFilter(key: ActiveFilterKey) {
   if (key === 'operationalBucket') operationalBucket.value = ''
   else if (key === 'keyword') { searchKeyword.value = ''; quickKeyword.value = '' }
-  else if (key === 'status') { filters.value = { ...filters.value, status: [] }; quickStatus.value = '' }
+  else if (key === 'status') { filters.value = { ...filters.value, status: [] }; processingStage.value = '' }
   else if (key === 'priority') { filters.value = { ...filters.value, priority: '' }; quickPriority.value = '' }
   else if (key === 'dateFrom' || key === 'dateTo') filters.value = { ...filters.value, dateFrom: '', dateTo: '' }
   else if (key === 'overdueOnly') filters.value = { ...filters.value, overdueOnly: false }
@@ -1004,10 +1027,10 @@ function removeActiveFilter(key: ActiveFilterKey) {
 }
 
 function clearAllTaskFilters() {
+  processingStage.value = ''
   nameOnly.value = false
   searchKeyword.value = ''
   quickKeyword.value = ''
-  quickStatus.value = ''
   quickPriority.value = ''
   operationalBucket.value = ''
   filters.value = { ...defaultTaskFilters }
@@ -1075,11 +1098,11 @@ if (typeof route.query.sort === 'string') {
     sortOrder.value = direction
   }
 }
-quickStatus.value = filters.value.status.length === 1 ? filters.value.status[0] : ''
 quickPriority.value = filters.value.priority
 
 function setTaskTab(tab: TaskListTab) {
   if (activeTab.value === tab) return
+  processingStage.value = ''
   operationalBucket.value = ''
   if (filters.value.status.length > 0) {
     filters.value = { ...filters.value, status: [] }
@@ -1153,6 +1176,10 @@ function buildListParams(opt?: { page?: number; append?: boolean }): TaskListPar
     }
     params.task_type = map[f.taskType] ?? f.taskType
   }
+  if (currentNode.value === 'retouch') params.task_type = 'retouch_task'
+  if (currentNode.value === 'design' && !params.task_type) {
+    params.task_type = 'original_product_development,new_product_development'
+  }
   if (f.priority) params.priority = f.priority
   if (f.dateFrom) params.date_from = f.dateFrom
   if (f.dateTo) params.date_to = f.dateTo
@@ -1182,10 +1209,12 @@ function ownershipPrimary(task: Task): string {
 const filteredList = computed(() => tasksStore.list)
 
 function onFilterApply(nextFilters: TaskListFilters, nextKeyword: string) {
+  if (nextFilters.status.length !== 1 || nextFilters.status[0] !== 'InProgress' || nextFilters.taskType !== filters.value.taskType) {
+    processingStage.value = ''
+  }
   filters.value = nextFilters
   searchKeyword.value = nextKeyword
   quickKeyword.value = nextKeyword
-  quickStatus.value = nextFilters.status.length === 1 ? nextFilters.status[0] : ''
   quickPriority.value = nextFilters.priority
   advancedFilterOpen.value = false
   page.value = 1
@@ -1193,11 +1222,11 @@ function onFilterApply(nextFilters: TaskListFilters, nextKeyword: string) {
 }
 
 function onFilterReset(nextFilters: TaskListFilters, nextKeyword: string) {
+  processingStage.value = ''
   nameOnly.value = false
   filters.value = nextFilters
   searchKeyword.value = nextKeyword
   quickKeyword.value = nextKeyword
-  quickStatus.value = ''
   quickPriority.value = ''
   advancedFilterOpen.value = false
   page.value = 1
@@ -1878,7 +1907,7 @@ watch(activeTab, () => {
 })
 
 watch(
-  () => [filters.value, searchKeyword.value, nameOnly.value, activeTab.value, sortKey.value, sortOrder.value, operationalBucket.value] as const,
+  () => [filters.value, searchKeyword.value, nameOnly.value, processingStage.value, activeTab.value, sortKey.value, sortOrder.value, operationalBucket.value] as const,
   () => {
     const q = { ...route.query } as Record<string, string | string[] | undefined>
     const kw = searchKeyword.value.trim()
@@ -1890,6 +1919,8 @@ watch(
     else delete q.tab
     if (operationalBucket.value) q.operational_bucket = operationalBucket.value
     else delete q.operational_bucket
+    if (currentNode.value === 'design' || currentNode.value === 'retouch') q.node = currentNode.value
+    else delete q.node
     if (filters.value.status.length) q.status = filters.value.status.join(',')
     else delete q.status
     if (filters.value.ownerDepartment) q.owner_department = filters.value.ownerDepartment
@@ -1948,6 +1979,12 @@ watch(
     const nextKeyword = queryString(query.q)
     let changed = false
     let filterChanged = false
+    const nextStage = processingNode(query.node)
+    if (processingStage.value !== nextStage) {
+      processingStage.value = nextStage
+      changed = true
+      filterChanged = true
+    }
     if (activeTab.value !== nextTab) {
       activeTab.value = nextTab
       changed = true
@@ -1985,7 +2022,6 @@ watch(
     }
     if (JSON.stringify(filters.value) !== JSON.stringify(nextFilters)) {
       filters.value = nextFilters
-      quickStatus.value = nextFilters.status.length === 1 ? nextFilters.status[0] : ''
       quickPriority.value = nextFilters.priority
       changed = true
       filterChanged = true
@@ -3175,6 +3211,33 @@ watch(totalPages, (value) => {
   gap: 0.55rem;
 }
 
+.node-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding-block: 4px;
+  color: rgb(var(--yb-text-muted));
+  font-size: 13px;
+}
+.node-filter > span { margin-right: 8px; font-weight: 600; }
+.node-filter button {
+  padding: 5px 12px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+}
+.node-filter button:hover { background: rgb(var(--yb-surface-muted)); }
+.node-filter button[aria-pressed="true"] {
+  color: rgb(var(--yb-brand-strong));
+  background: rgb(var(--yb-brand-soft));
+  border-color: rgb(var(--yb-brand-border));
+  font-weight: 600;
+}
+.node-filter button:focus-visible { outline: 2px solid rgb(var(--yb-brand)); }
 .name-search-toggle {
   display: inline-flex;
   align-items: center;
@@ -3188,9 +3251,6 @@ watch(totalPages, (value) => {
   min-width: min(18rem, 100%);
 }
 
-.quick-status {
-  flex: 0 0 10rem;
-}
 
 .quick-priority {
   flex: 0 0 10rem;
@@ -3251,7 +3311,6 @@ watch(totalPages, (value) => {
     flex-basis: 100%;
   }
 
-  .quick-status,
   .quick-priority {
     flex: 1 1 9rem;
   }
