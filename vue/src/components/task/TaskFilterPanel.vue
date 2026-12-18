@@ -1,22 +1,35 @@
 <template>
   <section class="filter-panel" aria-labelledby="task-filter-title">
     <header class="filter-heading">
-      <div><p>缩小任务范围</p><h2 id="task-filter-title">高级筛选</h2></div>
-      <button type="button" aria-label="关闭筛选" @click="emit('close')">×</button>
+      <h2 id="task-filter-title"><SlidersHorizontal :size="19" aria-hidden="true" />高级筛选</h2>
+      <button type="button" aria-label="关闭筛选" @click="emit('close')"><X :size="20" /></button>
     </header>
-    <NForm label-placement="top" size="medium" :show-feedback="false" class="filter-form">
+    <NForm label-placement="top" size="medium" :show-feedback="false" class="filter-form" @submit.prevent="apply">
       <div class="filter-scroll">
+        <section class="node-section">
+          <div class="node-heading">
+            <h3>当前节点</h3>
+            <button type="button" class="multi-mode" :aria-pressed="multi" @click="toggleMulti">
+              <ListChecks :size="15" aria-hidden="true" />多选
+            </button>
+            <button type="button" class="any-node" :aria-pressed="!draft.status.length" @click="clearNode">不限</button>
+          </div>
+          <div class="status-options" role="group" aria-label="当前节点">
+            <button v-for="node in nodes" :key="node" type="button" class="status-option"
+              :aria-pressed="isSelected(node)" @click="selectNode(node)">
+              {{ taskNodeLabels[node] }}
+            </button>
+          </div>
+          <TaskAuditFilters v-if="onlyAudit" :state="progress" :auditor-id="reviewer"
+            :options="reviewerOptions" :loading="optionsLoading" @change="selectAudit" />
+          <p v-else-if="multi && draft.status.includes('PendingAudit')" class="multi-hint">单独选择「审核」可细分审核进度和当前审核人。</p>
+        </section>
         <section class="filter-section">
           <h3>任务属性</h3>
-          <NFormItem label="任务状态" class="wide">
-            <div class="status-options" role="group" aria-label="任务状态">
-              <button v-for="option in statusOptions" :key="option.value" type="button" class="status-option" :class="{ active: draft.status.includes(option.value as TaskStatus) }" :aria-pressed="draft.status.includes(option.value as TaskStatus)" @click="toggleStatus(option.value as TaskStatus)">{{ option.label }}</button>
-            </div>
-          </NFormItem>
           <NFormItem label="任务分组"><NSelect :to="false" :value="draft.taskCategory || null" clearable aria-label="任务分组" :input-props="{ 'aria-label': '任务分组' }" placeholder="全部分组" :options="taskCategoryOptions" @update:value="patch({ taskCategory: String($event || '') })" /></NFormItem>
-          <NFormItem label="任务类型"><NSelect :to="false" :value="draft.taskType || null" clearable aria-label="任务类型" :input-props="{ 'aria-label': '任务类型' }" placeholder="全部类型" :options="taskTypeOptions" @update:value="patch({ taskType: String($event || '') })" /></NFormItem>
+          <NFormItem label="任务类型"><NSelect :to="false" :value="draft.taskType || null" clearable aria-label="任务类型" :input-props="{ 'aria-label': '任务类型' }" placeholder="全部类型" :options="availableTypes" @update:value="patch({ taskType: String($event || '') })" /></NFormItem>
           <NFormItem label="优先级"><NSelect :to="false" :value="draft.priority || null" clearable aria-label="优先级" :input-props="{ 'aria-label': '优先级' }" placeholder="全部" :options="priorityOptions" @update:value="patch({ priority: String($event || '') })" /></NFormItem>
-          <NFormItem label="其他"><NCheckbox :checked="draft.overdueOnly" @update:checked="patch({ overdueOnly: !!$event })">仅看已逾期任务</NCheckbox></NFormItem>
+          <NFormItem label="截止情况"><NCheckbox :checked="draft.overdueOnly" @update:checked="patch({ overdueOnly: !!$event })">仅看已逾期</NCheckbox></NFormItem>
         </section>
 
         <section v-if="optionsLoading || optionsLoadError || !hasLoadedOptions" class="options-status" :class="{ 'is-error': Boolean(optionsLoadError) }" role="status">
@@ -29,51 +42,105 @@
         </section>
 
         <section class="filter-section">
-          <h3>组织归属</h3>
+          <h3>组织与人员</h3>
           <NFormItem label="归属部门"><NSelect :to="false" :value="draft.ownerDepartment || null" clearable filterable aria-label="归属部门" :input-props="{ 'aria-label': '归属部门' }" placeholder="全部部门" :options="departmentSelectOptions" @update:value="onOwnerDepartmentChange(String($event || ''))" /></NFormItem>
           <NFormItem label="归属团队"><NSelect :to="false" :value="draft.ownerOrgTeam || null" clearable filterable aria-label="归属团队" :input-props="{ 'aria-label': '归属团队' }" placeholder="全部团队" :options="teamSelectOptions" @update:value="patch({ ownerOrgTeam: String($event || '') })" /></NFormItem>
-        </section>
-
-        <section class="filter-section">
-          <h3>相关人员</h3>
           <NFormItem label="创建人"><NSelect :to="false" :value="draft.creatorId || null" clearable filterable aria-label="创建人" :input-props="{ 'aria-label': '创建人' }" placeholder="选择创建人" :options="creatorSelectOptions" @update:value="patch({ creatorId: String($event || '') })" /></NFormItem>
           <NFormItem label="设计师 / 执行人"><NSelect :to="false" :value="draft.assigneeId || null" clearable filterable aria-label="设计师或执行人" :input-props="{ 'aria-label': '设计师或执行人' }" placeholder="选择人员" :options="assigneeSelectOptions" @update:value="patch({ assigneeId: String($event || '') })" /></NFormItem>
         </section>
 
         <section class="filter-section">
           <h3>创建时间</h3>
-          <NFormItem label="开始日期"><NDatePicker :to="false" :value="dateFromMs" type="date" clearable class="w-full" @update:value="onDateFrom" /></NFormItem>
-          <NFormItem label="结束日期"><NDatePicker :to="false" :value="dateToMs" type="date" clearable class="w-full" @update:value="onDateTo" /></NFormItem>
+          <NFormItem label="开始日期"><NDatePicker :to="false" :value="dateFromMs" type="date" placeholder="选择日期" clearable class="w-full" @update:value="onDateFrom" /></NFormItem>
+          <NFormItem label="结束日期"><NDatePicker :to="false" :value="dateToMs" type="date" placeholder="选择日期" clearable class="w-full" @update:value="onDateTo" /></NFormItem>
         </section>
 
         <section class="filter-section keyword-section">
-          <h3>精确查找</h3>
           <NFormItem label="关键词" class="wide"><NInput :value="draftKeyword" clearable placeholder="任务号、SKU、任务名称" @update:value="draftKeyword = $event || ''" /></NFormItem>
         </section>
       </div>
-      <footer class="filter-actions"><NButton @click="reset">重置</NButton><NButton type="primary" @click="apply">应用筛选</NButton></footer>
+      <footer class="filter-actions"><button type="button" @click="reset">重置</button><button type="button" class="apply-filter" @click="apply">应用筛选</button></footer>
     </NForm>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
-import { NButton, NCheckbox, NDatePicker, NForm, NFormItem, NInput, NSelect } from 'naive-ui'
-import type { ActiveTaskStatus as TaskStatus } from '@/domain/types/task'
+import { computed, reactive, ref } from 'vue'
+import { NCheckbox, NDatePicker, NForm, NFormItem, NInput, NSelect } from 'naive-ui'
+import { SlidersHorizontal, ListChecks, X } from 'lucide-vue-next'
+import TaskAuditFilters from './TaskAuditFilters.vue'
+import { taskNodeLabels, taskTypeOptions, type ProcessingStage } from '@/domain/task-list-status-filter'
+import type { ActiveTaskStatus as TaskStatus, TaskAuditState } from '@/domain/types/task'
 import { useTaskFilterOptions } from '@/composables/useTaskFilterOptions'
 import { TASK_PRIORITY_OPTIONS } from '@/domain/task-priority'
 
 export interface TaskListFilters { status: TaskStatus[]; taskCategory: string; taskType: string; priority: string; creatorId: string; assigneeId: string; dateFrom: string; dateTo: string; overdueOnly: boolean; ownerDepartment: string; ownerOrgTeam: string }
 const emptyFilters = (): TaskListFilters => ({ status: [], taskCategory: '', taskType: '', priority: '', creatorId: '', assigneeId: '', dateFrom: '', dateTo: '', overdueOnly: false, ownerDepartment: '', ownerOrgTeam: '' })
-const props = withDefaults(defineProps<{ filters: TaskListFilters; keyword?: string }>(), { filters: () => ({ status: [], taskCategory: '', taskType: '', priority: '', creatorId: '', assigneeId: '', dateFrom: '', dateTo: '', overdueOnly: false, ownerDepartment: '', ownerOrgTeam: '' }), keyword: '' })
-const emit = defineEmits<{ apply: [TaskListFilters, string]; reset: [TaskListFilters, string]; close: [] }>()
+export interface NodeFilters {
+  stage: ProcessingStage
+  progress: TaskAuditState | ''
+  reviewer: string
+  reviewerLabel?: string
+}
+const props = withDefaults(defineProps<{
+  filters: TaskListFilters
+  keyword?: string
+  node?: NodeFilters
+  mine?: boolean
+}>(), { keyword: '' })
+const emit = defineEmits<{ apply: [TaskListFilters, string, NodeFilters]; reset: [TaskListFilters, string]; close: [] }>()
 const cloneFilters = (filters: TaskListFilters): TaskListFilters => ({ ...filters, status: [...filters.status] })
 const draft = reactive<TaskListFilters>(cloneFilters(props.filters))
 const draftKeyword = ref(props.keyword)
-watch(() => props.filters, (value) => Object.assign(draft, cloneFilters(value)), { deep: true })
-watch(() => props.keyword, (value) => { draftKeyword.value = value })
 function patch(partial: Partial<TaskListFilters>) { Object.assign(draft, partial) }
-function toggleStatus(status: TaskStatus) { patch({ status: draft.status.includes(status) ? draft.status.filter((item) => item !== status) : [...draft.status, status] }) }
+type NodeKey = keyof typeof taskNodeLabels
+const stage = ref<ProcessingStage>(props.node?.stage || '')
+const progress = ref<TaskAuditState | ''>(props.node?.progress || '')
+const reviewer = ref(props.node?.reviewer || '')
+const multi = ref(draft.status.length > 1 || (draft.status.includes('InProgress') && !stage.value))
+const nodes = computed(() => (Object.keys(taskNodeLabels) as NodeKey[]).filter(node => {
+  if (node === 'Completed' && props.mine && !draft.status.includes('Completed')) return false
+  if (multi.value) return node !== 'design' && node !== 'retouch'
+  return node !== 'InProgress'
+}))
+const onlyAudit = computed(() => draft.status.length === 1 && draft.status[0] === 'PendingAudit')
+const availableTypes = computed(() => taskTypeOptions.filter(option => {
+  if (stage.value === 'design') return ['ORIGINAL_PRODUCT_DEV', 'NEW_PRODUCT_DEV'].includes(option.value)
+  if (stage.value === 'retouch') return option.value === 'RETOUCH_TASK'
+  if (onlyAudit.value) return !['RETOUCH_TASK', 'SKU_PLANNING'].includes(option.value)
+  return true
+}))
+function selectAudit(state: TaskAuditState | '', id: string) {
+  progress.value = state
+  reviewer.value = id
+}
+function isSelected(node: NodeKey) {
+  if (node === 'design' || node === 'retouch') return stage.value === node
+  return draft.status.includes(node)
+}
+function clearNode() {
+  draft.status = []
+  stage.value = ''
+  selectAudit('', '')
+}
+function toggleMulti() {
+  multi.value = !multi.value
+  if (!multi.value && (draft.status.length > 1 || draft.status.includes('InProgress'))) clearNode()
+  if (multi.value) stage.value = ''
+}
+function selectNode(node: NodeKey) {
+  const wasSelected = isSelected(node)
+  const processing = node === 'design' || node === 'retouch'
+  const status: TaskStatus = processing ? 'InProgress' : node
+  if (multi.value) {
+    draft.status = wasSelected ? draft.status.filter(item => item !== status) : [...draft.status, status]
+  } else {
+    draft.status = wasSelected ? [] : [status]
+  }
+  stage.value = processing && !wasSelected ? node : ''
+  if (!onlyAudit.value) selectAudit('', '')
+  if (draft.taskType && !availableTypes.value.some(item => item.value === draft.taskType)) draft.taskType = ''
+}
 function onOwnerDepartmentChange(value: string) { patch({ ownerDepartment: value, ownerOrgTeam: '' }) }
 function parseDateMs(value: string): number | null { if (!value) return null; const ms = Date.parse(value.includes('T') ? value : `${value}T00:00:00`); return Number.isFinite(ms) ? ms : null }
 function formatDate(ms: number | null): string { if (ms == null) return ''; const date = new Date(ms); return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}` }
@@ -81,12 +148,11 @@ const dateFromMs = computed(() => parseDateMs(draft.dateFrom))
 const dateToMs = computed(() => parseDateMs(draft.dateTo))
 function onDateFrom(value: number | null) { patch({ dateFrom: formatDate(value) }) }
 function onDateTo(value: number | null) { patch({ dateTo: formatDate(value) }) }
-const statusOptions = [{ value: 'Draft', label: '草稿' }, { value: 'PendingAssign', label: '待指派' }, { value: 'InProgress', label: '进行中' }, { value: 'PendingAudit', label: '待审核' }, { value: 'Completed', label: '已结单' }, { value: 'Archived', label: '已归档' }, { value: 'Blocked', label: '阻塞' }, { value: 'Cancelled', label: '已取消' }]
 const taskCategoryOptions = [{ label: '常规任务', value: 'normal' }, { label: '定制任务', value: 'customization' }]
-const taskTypeOptions = [{ label: '原有产品开发', value: 'ORIGINAL_PRODUCT_DEV' }, { label: '新品开发', value: 'NEW_PRODUCT_DEV' }, { label: '策划 SKU', value: 'SKU_PLANNING' }, { label: 'P 图任务', value: 'RETOUCH_TASK' }, { label: '客户定制', value: 'CUSTOMER_CUSTOMIZATION' }, { label: '常规定制', value: 'REGULAR_CUSTOMIZATION' }]
 const priorityOptions = [...TASK_PRIORITY_OPTIONS]
 const {
   creatorOptions,
+  auditorOptions,
   assigneeOptions,
   ownerDepartmentOptions,
   ownerTeamOptions,
@@ -94,6 +160,13 @@ const {
   loadError: optionsLoadError,
   loading: optionsLoading,
 } = useTaskFilterOptions(true, '全部', () => draft.ownerDepartment ?? '')
+const reviewerOptions = computed(() => {
+  const options = auditorOptions.value.map(item => ({ value: String(item.value), label: item.label }))
+  if (reviewer.value && !options.some(item => item.value === reviewer.value)) {
+    options.push({ value: reviewer.value, label: props.node?.reviewerLabel || '审核人 #' + reviewer.value })
+  }
+  return options
+})
 const departmentSelectOptions = computed(() => ownerDepartmentOptions.value.map((item) => ({ label: item.label, value: item.value })))
 const teamSelectOptions = computed(() => ownerTeamOptions.value.map((item) => ({ label: item.label, value: item.value })))
 const creatorSelectOptions = computed(() => creatorOptions.value.filter((item) => item.value).map((item) => ({ label: item.label, value: item.value })))
@@ -103,13 +176,94 @@ const hasLoadedOptions = computed(() => Boolean(
   departmentSelectOptions.value.length
   || teamSelectOptions.value.length
   || creatorSelectOptions.value.length
-  || assigneeSelectOptions.value.length,
+  || assigneeSelectOptions.value.length
+  || reviewerOptions.value.length,
 ))
-function apply() { emit('apply', cloneFilters(draft), draftKeyword.value.trim()) }
-function reset() { const next = emptyFilters(); Object.assign(draft, next); draftKeyword.value = ''; emit('reset', next, '') }
+function apply() {
+  emit('apply', cloneFilters(draft), draftKeyword.value.trim(), {
+    stage: stage.value,
+    progress: onlyAudit.value ? progress.value : '',
+    reviewer: onlyAudit.value ? reviewer.value : '',
+    reviewerLabel: reviewerOptions.value.find(option => option.value === reviewer.value)?.label,
+  })
+}
+function reset() {
+  clearNode()
+  multi.value = false
+  const next = emptyFilters()
+  Object.assign(draft, next)
+  draftKeyword.value = ''
+  emit('reset', next, '')
+}
 </script>
 
 <style scoped>
-.filter-panel{height:100%;display:grid;grid-template-rows:auto 1fr;background:rgb(var(--yb-surface));color:rgb(var(--yb-text))}.filter-heading{display:flex;align-items:center;justify-content:space-between;padding:20px 22px;border-bottom:1px solid rgb(var(--yb-border))}.filter-heading p{margin:0;color:rgb(var(--yb-brand));font-size:11px;font-weight:850;letter-spacing:.1em}.filter-heading h2{margin:3px 0 0;font-size:22px}.filter-heading button{width:40px;height:40px;border:1px solid rgb(var(--yb-border));border-radius:10px;background:rgb(var(--yb-surface));color:rgb(var(--yb-text));font-size:24px;cursor:pointer}.filter-form{min-height:0;display:grid;grid-template-rows:1fr auto}.filter-scroll{min-height:0;overflow:auto}.filter-section{display:grid;grid-template-columns:1fr 1fr;gap:4px 13px;padding:18px 22px;border-bottom:1px solid rgb(var(--yb-border))}.filter-section h3{grid-column:1/-1;margin:0 0 7px;font-size:13px}.wide{grid-column:1/-1}.status-options{display:flex;flex-wrap:wrap;gap:7px}.status-option{min-height:32px;padding:0 11px;border:1px solid rgb(var(--yb-border));border-radius:999px;background:rgb(var(--yb-surface));color:rgb(var(--yb-text-muted));font-size:12px;cursor:pointer}.status-option.active{border-color:rgb(var(--yb-brand-border));background:rgb(var(--yb-brand-soft));color:rgb(var(--yb-brand));font-weight:750}.options-status{display:flex;flex-wrap:wrap;align-items:center;gap:9px;padding:12px 22px;border-bottom:1px solid rgb(var(--yb-border));background:rgb(var(--yb-surface-muted));color:rgb(var(--yb-text-secondary));font-size:12px;line-height:1.55}.options-status.is-error{background:rgb(var(--yb-danger-soft));color:rgb(var(--yb-danger-text))}.options-status button{min-height:30px;padding:0 11px;border:1px solid currentColor;border-radius:8px;background:transparent;color:inherit;font-size:12px;font-weight:700;cursor:pointer}
-.filter-actions{position:sticky;bottom:0;display:flex;justify-content:flex-end;gap:10px;padding:15px 22px;border-top:1px solid rgb(var(--yb-border));background:rgb(var(--yb-surface))}.w-full{width:100%}@media(max-width:520px){.filter-section{grid-template-columns:1fr}.filter-section h3,.wide{grid-column:auto}.filter-heading{padding:16px}.filter-section{padding:16px}}
+.filter-panel {
+  height: 100%;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  background: rgb(var(--yb-surface));
+  color: rgb(var(--yb-text));
+  --gutter: 24px;
+}
+.filter-heading, .filter-actions, .node-heading, h2, .multi-mode { display: flex; align-items: center; }
+.filter-heading { justify-content: space-between; padding: 16px var(--gutter); border-bottom: 1px solid rgb(var(--yb-border)); }
+h2 { gap: 10px; font-size: 19px; font-weight: 680; margin: 0; }
+h2 svg { color: rgb(var(--yb-brand)); }
+h3 { font-size: 14px; font-weight: 650; margin: 0; line-height: 22px; }
+button { font: inherit; cursor: pointer; background: transparent; color: inherit; border: 0; }
+button:focus-visible { outline: 2px solid rgb(var(--yb-brand)); outline-offset: 2px; }
+.filter-heading button { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 8px; color: rgb(var(--yb-text-secondary)); }
+.filter-heading button:hover { background: rgb(var(--yb-surface-muted)); }
+.filter-form { min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; }
+.filter-scroll { min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.node-section, .filter-section { padding: 16px 0; margin-inline: var(--gutter); border-bottom: 1px solid rgb(var(--yb-border)); }
+.node-heading { gap: 12px; margin-bottom: 12px; }
+.node-heading h3 { margin-right: auto; }
+.node-heading button { font-size: 12px; color: rgb(var(--yb-text-secondary)); padding: 3px 0; }
+.node-heading button[aria-pressed="true"], .node-heading button:hover { color: rgb(var(--yb-brand)); font-weight: 600; }
+.multi-mode { gap: 4px; }
+.node-heading .any-node { padding-left: 12px; border-left: 1px solid rgb(var(--yb-border)); }
+.status-options { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+.status-option {
+  min-height: 36px;
+  border: 1px solid rgb(var(--yb-border));
+  border-radius: 8px;
+  font-size: 13px;
+  padding: 0 3px;
+  color: rgb(var(--yb-text-secondary));
+}
+.status-option:hover { border-color: rgb(var(--yb-brand-border)); color: rgb(var(--yb-brand)); }
+.status-option[aria-pressed="true"] {
+  border-color: rgb(var(--yb-brand));
+  background: rgb(var(--yb-brand-soft));
+  color: rgb(var(--yb-brand-strong));
+  font-weight: 650;
+}
+.multi-hint, .options-status { font-size: 12px; color: rgb(var(--yb-text-muted)); margin: 10px 0 0; }
+.filter-section { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; }
+.filter-section h3, .wide { grid-column: 1 / -1; }
+.filter-section :deep(.n-form-item-label) { font-size: 13px; color: rgb(var(--yb-text-secondary)); padding-bottom: 6px; }
+.filter-section :deep(.n-form-item), .filter-section :deep(.n-form-item-blank) { min-width: 0; }
+.filter-panel :deep(.n-base-selection), .filter-panel :deep(.n-input) { --n-border-radius: 7px !important; }
+.options-status { margin-inline: var(--gutter); }
+.options-status.is-error { color: rgb(var(--yb-danger-text)); }
+.options-status button { color: rgb(var(--yb-brand)); }
+.w-full { width: 100%; }
+.keyword-section { border: 0; }
+.filter-actions { justify-content: flex-end; gap: 12px; padding: 14px var(--gutter) max(14px, env(safe-area-inset-bottom)); border-top: 1px solid rgb(var(--yb-border)); }
+.filter-actions button { min-height: 38px; padding: 0 22px; border: 1px solid rgb(var(--yb-border)); border-radius: 8px; font-size: 14px; }
+.filter-actions .apply-filter { border-color: rgb(var(--yb-brand)); background: rgb(var(--yb-brand)); color: rgb(var(--yb-text-inverse)); font-weight: 600; }
+@media (max-width: 520px) {
+  .filter-panel { --gutter: 16px; }
+  .filter-heading { padding-block: 12px; }
+  .status-options { gap: 6px; }
+  .filter-section { gap: 12px 10px; }
+  .filter-actions .apply-filter { flex: 1; }
+  .filter-panel :deep(.n-base-selection), .filter-panel :deep(.n-input) { --n-font-size: 13px !important; }
+}
+@media (max-width: 359px) {
+  .filter-section { grid-template-columns: minmax(0, 1fr); }
+  .status-option { font-size: 12px; }
+}
 </style>

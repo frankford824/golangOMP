@@ -62,7 +62,7 @@
         <p v-else class="empty-copy">{{ waivedCount ? '审核确认无需成品图' : '等待审核人员上传最终成品' }}</p>
       </article>
     </div>
-    <footer v-if="canOperate"><span>{{ actionHint }}</span><button type="button" @click="$emit('openWorkflow')">{{ actionLabel }} <ArrowRight :size="15" aria-hidden="true" /></button></footer>
+    <footer v-if="canOperate"><span>{{ actionHint }}</span><button type="button" :disabled="actionBusy" @click="$emit('openWorkflow')">{{ actionLabel }} <ArrowRight :size="15" aria-hidden="true" /></button></footer>
 
     <ImagePreviewLightbox
       v-model="lightboxOpen"
@@ -85,7 +85,7 @@ import type { ReferenceFileRef } from '@/services/api/assetsApi'
 
 type SourceWithStage = ResourceFile & { stage: string }
 type RailReference = (ResourceReference | ReferenceFileRef) & { source?: 'task' | 'resource'; preview_url?: string | null }
-const props = defineProps<{ bundle: ResourceBundle; taskStatus: string; taskType: string; taskReferences?: ReferenceFileRef[]; canOperate?: boolean; actionLabel?: string }>()
+const props = defineProps<{ bundle: ResourceBundle; taskStatus: string; taskType: string; taskReferences?: ReferenceFileRef[]; canOperate?: boolean; actionBusy?: boolean; actionLabel?: string }>()
 const emit = defineEmits<{ openResources: []; openAttachments: []; openWorkflow: []; refreshReferences: [] }>()
 const failedThumbnails = ref(new Set<string>())
 function referenceThumbnail(file: RailReference): string {
