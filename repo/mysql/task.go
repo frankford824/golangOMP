@@ -558,6 +558,12 @@ const taskListBusinessTimeSQL = `COALESCE((SELECT activity_event.created_at
     ORDER BY activity_event.task_id DESC, activity_event.sequence DESC
     LIMIT 1), t.created_at)`
 
+// A handover clears current_handler_id until the recipient accepts it.
+const taskPendingHandoverSQL = `EXISTS (
+	SELECT 1 FROM audit_handovers ah_pending
+	WHERE ah_pending.task_id = t.id AND ah_pending.status = 'pending_takeover'
+)`
+
 func (r *taskRepo) List(ctx context.Context, filter repo.TaskListFilter) ([]*domain.TaskListItem, int64, error) {
 	spec, err := buildTaskListQuerySpecWithOptions(filter, nil, taskListQueryBuildOptions{
 		UseSearchDocumentKeyword: !filter.NameOnly && taskListSearchDocumentKeywordSupported(filter.Keyword) && taskSearchDocumentsTableExists(ctx, r.db.db),
@@ -595,7 +601,11 @@ func (r *taskRepo) List(ctx context.Context, filter repo.TaskListFilter) ([]*dom
 		       td.requires_manual_review, td.manual_cost_override, td.manual_cost_override_reason, td.override_actor, td.override_at,
 		       td.filing_status, COALESCE(td.filing_error_message, ''), COALESCE(td.filing_trigger_source, ''),
 		       td.last_filing_attempt_at, td.last_filed_at, COALESCE(td.erp_sync_required, 0), COALESCE(td.erp_sync_version, 0),
-		       COALESCE(td.last_filing_payload_hash, ''), COALESCE(td.last_filing_payload_json, ''), td.filed_at
+		       COALESCE(td.last_filing_payload_hash, ''), COALESCE(td.last_filing_payload_json, ''), td.filed_at,
+		       CASE WHEN t.task_status <> 'PendingAudit' THEN ''
+		            WHEN t.current_handler_id > 0 THEN 'claimed'
+		            WHEN `+taskPendingHandoverSQL+` THEN 'handover'
+		            ELSE 'unclaimed' END AS audit_state
 		%s
 		%s
 		WHERE %s
@@ -674,6 +684,10 @@ func (r *taskRepo) ListFilterOptions(ctx context.Context, filter repo.TaskListFi
 	if err != nil {
 		return nil, fmt.Errorf("list task designer filter options: %w", err)
 	}
+	auditors, err := r.listTaskActorFilterOptions(ctx, "current_handler_id", filter)
+	if err != nil {
+		return nil, fmt.Errorf("list current task auditors: %w", err)
+	}
 	departments, err := r.listTaskDepartmentFilterOptions(ctx, filter)
 	if err != nil {
 		return nil, fmt.Errorf("list task department filter options: %w", err)
@@ -684,6 +698,7 @@ func (r *taskRepo) ListFilterOptions(ctx context.Context, filter repo.TaskListFi
 	}
 	return &domain.TaskFilterOptions{
 		Creators:         creators,
+		Auditors:         auditors,
 		Designers:        designers,
 		OwnerDepartments: departments,
 		OwnerTeams:       teams,
@@ -692,11 +707,14 @@ func (r *taskRepo) ListFilterOptions(ctx context.Context, filter repo.TaskListFi
 
 func (r *taskRepo) listTaskActorFilterOptions(ctx context.Context, actorColumn string, filter repo.TaskListFilter) ([]domain.TaskFilterActorOption, error) {
 	switch actorColumn {
-	case "creator_id", "designer_id":
+	case "creator_id", "designer_id", "current_handler_id":
 	default:
 		return nil, fmt.Errorf("unsupported task actor filter column %q", actorColumn)
 	}
 	whereSQL, scopeArgs := taskFilterOptionsScopeWhere(filter)
+	if actorColumn == "current_handler_id" {
+		whereSQL += " AND t.task_status = 'PendingAudit'"
+	}
 	query := fmt.Sprintf(`
 		SELECT actor_id,
 		       COALESCE(NULLIF(u.display_name, ''), NULLIF(u.username, ''), CAST(actor_id AS CHAR)) AS name,
@@ -1382,7 +1400,7 @@ func scanTaskListItemRow(rows *sql.Rows) (*domain.TaskListItem, error) {
 		&matchedRuleVersion, &prefillSource, &prefillAt,
 		&requiresManualReview, &manualCostOverride, &manualCostOverrideReason, &overrideActor, &overrideAt,
 		&filingStatus, &filingErrorMessage, &filingTriggerSource, &lastFilingAttemptAt, &lastFiledAt, &erpSyncRequired, &erpSyncVersion,
-		&lastFilingPayloadHash, &lastFilingPayloadJSON, &filedAt,
+		&lastFilingPayloadHash, &lastFilingPayloadJSON, &filedAt, &item.AuditState,
 	); err != nil {
 		return nil, fmt.Errorf("scan task list item: %w", err)
 	}
@@ -1757,6 +1775,14 @@ func buildTaskListQuerySpecWithOptions(filter repo.TaskListFilter, candidateFilt
 	} else if filter.CreatorID != nil {
 		where = append(where, "t.creator_id = ?")
 		args = append(args, *filter.CreatorID)
+	}
+	switch filter.AuditState {
+	case domain.TaskAuditClaimed:
+		where = append(where, "t.current_handler_id > 0")
+	case domain.TaskAuditUnclaimed:
+		where = append(where, "COALESCE(t.current_handler_id, 0) = 0", "NOT "+taskPendingHandoverSQL)
+	case domain.TaskAuditHandover:
+		where = append(where, "COALESCE(t.current_handler_id, 0) = 0", taskPendingHandoverSQL)
 	}
 	if filter.CurrentHandlerID != nil {
 		where = append(where, "t.current_handler_id = ?")

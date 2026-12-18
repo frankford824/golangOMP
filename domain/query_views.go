@@ -130,14 +130,24 @@ type TaskFilterOrgOption struct {
 }
 
 type TaskFilterOptions struct {
+	Auditors         []TaskFilterActorOption `json:"auditors"`
 	Creators         []TaskFilterActorOption `json:"creators"`
 	Designers        []TaskFilterActorOption `json:"designers"`
 	OwnerDepartments []TaskFilterOrgOption   `json:"owner_departments"`
 	OwnerTeams       []TaskFilterOrgOption   `json:"owner_teams"`
 }
 
+type TaskAuditState string
+
+const (
+	TaskAuditUnclaimed TaskAuditState = "unclaimed"
+	TaskAuditClaimed   TaskAuditState = "claimed"
+	TaskAuditHandover  TaskAuditState = "handover"
+)
+
 // TaskListItem is the frontend-oriented task list projection for STEP_05.
 type TaskListItem struct {
+	AuditState                   TaskAuditState               `json:"audit_state,omitempty"`
 	ID                           int64                        `json:"id"`
 	TaskNo                       string                       `json:"task_no"`
 	ProductID                    *int64                       `json:"product_id,omitempty"`

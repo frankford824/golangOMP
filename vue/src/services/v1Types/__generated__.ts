@@ -7873,7 +7873,7 @@ export interface paths {
         };
         /**
          * Get task center filter options
-         * @description Returns task-derived creator, designer, owner-department, and owner-team options within the caller's explicit task-view scope. It does not expose the global organization master.
+         * @description Returns task-derived creator, designer, current auditor, owner-department, and owner-team options within the caller's explicit task-view scope. It does not expose the global organization master.
          */
         get: {
             parameters: {
@@ -24356,6 +24356,8 @@ export interface components {
         TaskFilterOptions: {
             creators: components["schemas"]["TaskFilterActorOption"][];
             designers: components["schemas"]["TaskFilterActorOption"][];
+            /** @description Current handlers of visible PendingAudit tasks, grouped by user ID. */
+            auditors: components["schemas"]["TaskFilterActorOption"][];
             owner_departments: components["schemas"]["TaskFilterOrgOption"][];
             owner_teams: components["schemas"]["TaskFilterOrgOption"][];
         };
@@ -24387,6 +24389,11 @@ export interface components {
             requester_id?: number | null;
             /** Format: int64 */
             designer_id?: number | null;
+            /**
+             * @description Present only while pending audit. Pending handovers without a handler are separate from unclaimed work.
+             * @enum {string}
+             */
+            audit_state?: "unclaimed" | "claimed" | "handover";
             /** Format: int64 */
             current_handler_id?: number | null;
             requester_name?: string | null;
@@ -29283,6 +29290,10 @@ export interface operations {
                 status?: ("Draft" | "PendingAssign" | "Assigned" | "InProgress" | "PendingAudit" | "Completed" | "Archived" | "Cancelled" | "Blocked")[];
                 task_type?: ("original_product_development" | "new_product_development" | "retouch_task" | "sku_planning")[];
                 creator_id?: number;
+                /** @description Restrict to PendingAudit tasks without a reviewer or pending handover (unclaimed), with a current reviewer (claimed), or awaiting takeover (handover). */
+                audit_state?: "unclaimed" | "claimed" | "handover";
+                /** @description Current reviewer user ID. Implies PendingAudit and claimed. Incompatible with unclaimed, handover or a status filter excluding PendingAudit. */
+                auditor_id?: number;
                 designer_id?: number;
                 owner_department_id?: number;
                 owner_team_id?: number;

@@ -5048,6 +5048,8 @@ curl -X POST https://api.example.com/v1/tasks/prepare-product-codes \
 | `status` | query | array<enum(Draft/PendingAssign/Assigned/InProgress/PendingAudit/Completed/Archived/Cancelled/Blocked)> | 否 | - |
 | `task_type` | query | array<enum(original_product_development/new_product_development/retouch_task/sku_planning)> | 否 | - |
 | `creator_id` | query | integer | 否 | - |
+| `audit_state` | query | enum(unclaimed/claimed/handover) | 否 | Restrict to PendingAudit tasks without a reviewer or pending handover (unclaimed), with a current reviewer (claimed), or awaiting takeover (handover). |
+| `auditor_id` | query | integer | 否 | Current reviewer user ID. Implies PendingAudit and claimed. Incompatible with unclaimed, handover or a status filter excluding PendingAudit. |
 | `designer_id` | query | integer | 否 | - |
 | `owner_department_id` | query | integer | 否 | - |
 | `owner_team_id` | query | integer | 否 | - |
@@ -5367,7 +5369,7 @@ curl -X PATCH https://api.example.com/v1/tasks/<id>/cost-specifications \
 ### 简介
 支持方法: GET。
 
-- `GET`: Returns task-derived creator, designer, owner-department, and owner-team options within the caller's explicit task-view scope. It does not expose the global organization master.
+- `GET`: Returns task-derived creator, designer, current auditor, owner-department, and owner-team options within the caller's explicit task-view scope. It does not expose the global organization master.
 
 ### 鉴权与 RBAC
 - 需要 Bearer token(`Authorization: Bearer <token>`)，除非本节标为公开。
@@ -5391,6 +5393,9 @@ curl -X PATCH https://api.example.com/v1/tasks/<id>/cost-specifications \
       "..."
     ],
     "designers": [
+      "..."
+    ],
+    "auditors": [
       "..."
     ],
     "owner_departments": [

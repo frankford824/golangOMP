@@ -2960,7 +2960,7 @@ components:
           nullable: true
     TaskFilterOptions:
       type: object
-      required: [creators, designers, owner_departments, owner_teams]
+      required: [creators, designers, auditors, owner_departments, owner_teams]
       properties:
         creators:
           type: array
@@ -2968,6 +2968,11 @@ components:
             $ref: '#/components/schemas/TaskFilterActorOption'
         designers:
           type: array
+          items:
+            $ref: '#/components/schemas/TaskFilterActorOption'
+        auditors:
+          type: array
+          description: Current handlers of visible PendingAudit tasks, grouped by user ID.
           items:
             $ref: '#/components/schemas/TaskFilterActorOption'
         owner_departments:
@@ -2999,6 +3004,10 @@ components:
         creator_id: { type: integer, format: int64 }
         requester_id: { type: integer, format: int64, nullable: true }
         designer_id: { type: integer, format: int64, nullable: true }
+        audit_state:
+          type: string
+          enum: [unclaimed, claimed, handover]
+          description: Present only while pending audit. Pending handovers without a handler are separate from unclaimed work.
         current_handler_id: { type: integer, format: int64, nullable: true }
         requester_name: { type: string, nullable: true }
         creator_name: { type: string, nullable: true }
@@ -12273,6 +12282,14 @@ paths:
           style: form
           explode: false
         - { in: query, name: creator_id, schema: { type: integer, format: int64 } }
+        - in: query
+          name: audit_state
+          description: Restrict to PendingAudit tasks without a reviewer or pending handover (unclaimed), with a current reviewer (claimed), or awaiting takeover (handover).
+          schema: { type: string, enum: [unclaimed, claimed, handover] }
+        - in: query
+          name: auditor_id
+          description: Current reviewer user ID. Implies PendingAudit and claimed. Incompatible with unclaimed, handover or a status filter excluding PendingAudit.
+          schema: { type: integer, format: int64, minimum: 1 }
         - { in: query, name: designer_id, schema: { type: integer, format: int64 } }
         - { in: query, name: owner_department_id, schema: { type: integer, format: int64 } }
         - { in: query, name: owner_team_id, schema: { type: integer, format: int64 } }
@@ -12373,7 +12390,7 @@ paths:
   /v1/tasks/filter-options:
     get:
       summary: Get task center filter options
-      description: Returns task-derived creator, designer, owner-department, and owner-team options within the caller's explicit task-view scope. It does not expose the global organization master.
+      description: Returns task-derived creator, designer, current auditor, owner-department, and owner-team options within the caller's explicit task-view scope. It does not expose the global organization master.
       tags: [Tasks, ReadyForFrontend]
       x-api-readiness: ready_for_frontend
       x-permissions: [task.view]

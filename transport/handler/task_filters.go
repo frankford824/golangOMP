@@ -27,9 +27,17 @@ func parseTaskFilterQuery(c *gin.Context) (service.TaskFilter, *domain.AppError)
 			OwnerDepartments: readQueryList(c, "owner_department"),
 			OwnerOrgTeams:    readQueryList(c, "owner_org_team"),
 		},
-		Keyword: c.Query("keyword"),
+		Keyword:    c.Query("keyword"),
+		AuditState: domain.TaskAuditState(strings.TrimSpace(c.Query("audit_state"))),
 	}
 
+	if raw := c.Query("auditor_id"); raw != "" {
+		id, err := parseInt64(raw)
+		if err != nil || id <= 0 {
+			return service.TaskFilter{}, domain.NewAppError(domain.ErrCodeInvalidRequest, "auditor_id must be a positive integer", nil)
+		}
+		filter.AuditorID = &id
+	}
 	if raw := c.Query("name_only"); raw != "" {
 		value, err := parseBool(raw)
 		if err != nil {

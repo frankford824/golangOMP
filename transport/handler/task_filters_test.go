@@ -117,3 +117,19 @@ func TestParseTaskFilterQueryPriorityInvalidReturns400(t *testing.T) {
 		t.Fatalf("AppError.Message = %q, want task_priority_invalid", appErr.Message)
 	}
 }
+
+func TestParseTaskFilterQueryAuditor(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodGet, "/v1/tasks?status=PendingAudit&audit_state=claimed&auditor_id=21&designer_id=17", nil)
+	filter, err := parseTaskFilterQuery(c)
+	if err != nil || filter.AuditState != domain.TaskAuditClaimed || filter.AuditorID == nil || *filter.AuditorID != 21 || filter.DesignerID == nil || *filter.DesignerID != 17 {
+		t.Fatalf("expected distinct reviewer and designer fields: %+v %v", filter, err)
+	}
+	for _, id := range []string{"-2", "0", "abc"} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodGet, "/v1/tasks?auditor_id="+id, nil)
+		if _, err := parseTaskFilterQuery(c); err == nil {
+			t.Errorf("accepted invalid reviewer %q", id)
+		}
+	}
+}

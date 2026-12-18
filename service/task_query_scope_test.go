@@ -86,7 +86,7 @@ func TestListFilterOptionsUsesSameStableScopeAsTaskList(t *testing.T) {
 	if appErr != nil {
 		t.Fatalf("ListFilterOptions() error = %+v", appErr)
 	}
-	if options == nil || options.Creators == nil || options.Designers == nil || options.OwnerDepartments == nil || options.OwnerTeams == nil {
+	if options == nil || options.Creators == nil || options.Designers == nil || options.Auditors == nil || options.OwnerDepartments == nil || options.OwnerTeams == nil {
 		t.Fatalf("ListFilterOptions() did not normalize arrays: %+v", options)
 	}
 	if repository.filter.ScopeViewAll {
@@ -100,5 +100,28 @@ func TestListFilterOptionsUsesSameStableScopeAsTaskList(t *testing.T) {
 	}
 	if !reflect.DeepEqual(repository.filter.ScopeTeamIDs, []int64{teamID}) {
 		t.Fatalf("ScopeTeamIDs = %v", repository.filter.ScopeTeamIDs)
+	}
+}
+
+func TestAuditFiltersRequireCurrentAuditAndKeepViewScope(t *testing.T) {
+	id := int64(71)
+	filter, err := normalizeTaskFilter(TaskFilter{AuditorID: &id})
+	if err != nil || filter.AuditState != domain.TaskAuditClaimed || !reflect.DeepEqual(filter.Statuses, []domain.TaskStatus{domain.TaskStatusPendingAudit}) {
+		t.Fatalf("unexpected reviewer filter: %+v, %v", filter, err)
+	}
+	query := taskFilterToRepoTaskListFilter(filter, 3, 20, &DataScope{TeamIDs: []int64{12}})
+	if query.CurrentHandlerID == nil || *query.CurrentHandlerID != id || query.DesignerID != nil ||
+		!reflect.DeepEqual(query.ScopeTeamIDs, []int64{12}) || query.Page != 3 {
+		t.Fatalf("reviewer, scope or pagination lost: %+v", query)
+	}
+	for _, bad := range []TaskFilter{
+		{AuditState: "other"},
+		{AuditState: domain.TaskAuditHandover, AuditorID: &id},
+		{AuditState: domain.TaskAuditUnclaimed, AuditorID: &id},
+		{AuditState: domain.TaskAuditClaimed, TaskQueryFilterDefinition: domain.TaskQueryFilterDefinition{Statuses: []domain.TaskStatus{domain.TaskStatusCompleted}}},
+	} {
+		if _, err := normalizeTaskFilter(bad); err == nil || err.Code != domain.ErrCodeInvalidRequest {
+			t.Errorf("invalid audit combination accepted: %+v", bad)
+		}
 	}
 }
