@@ -565,13 +565,35 @@ const taskPendingHandoverSQL = `EXISTS (
 )`
 
 func (r *taskRepo) List(ctx context.Context, filter repo.TaskListFilter) ([]*domain.TaskListItem, int64, error) {
-	spec, err := buildTaskListQuerySpecWithOptions(filter, nil, taskListQueryBuildOptions{
+	opts := taskListQueryBuildOptions{
 		UseSearchDocumentKeyword: !filter.NameOnly && taskListSearchDocumentKeywordSupported(filter.Keyword) && taskSearchDocumentsTableExists(ctx, r.db.db),
-	})
+	}
+	spec, err := buildTaskListQuerySpecWithOptions(filter, nil, opts)
 	if err != nil {
 		return nil, 0, err
 	}
+	items, total, err := r.queryTaskListPage(ctx, filter, spec)
+	if err != nil && spec.usesFullText && ctx.Err() == nil &&
+		(isMySQLFullTextCacheLimit(err) || isMySQLFullTextIndexMissing(err)) {
+		// Rebuild both queries once. The failed page and a successful full-text
+		// count may otherwise describe different result sets.
+		opts.LiteralDocumentKeyword = true
+		spec, err = buildTaskListQuerySpecWithOptions(filter, nil, opts)
+		if err != nil {
+			return nil, 0, err
+		}
+		items, total, err = r.queryTaskListPage(ctx, filter, spec)
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	if err := r.hydrateTaskListSKUItems(ctx, items); err != nil {
+		return nil, 0, err
+	}
+	return items, total, nil
+}
 
+func (r *taskRepo) queryTaskListPage(ctx context.Context, filter repo.TaskListFilter, spec taskListQuerySpec) ([]*domain.TaskListItem, int64, error) {
 	countQuery := fmt.Sprintf(`SELECT COUNT(*) %s WHERE %s`, spec.countFromSQL, spec.whereSQL)
 	var total int64
 	countCtx, cancelCount := mysqlReadQueryContext(ctx)
@@ -631,9 +653,6 @@ func (r *taskRepo) List(ctx context.Context, filter repo.TaskListFilter) ([]*dom
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, 0, err
-	}
-	if err := r.hydrateTaskListSKUItems(ctx, items); err != nil {
 		return nil, 0, err
 	}
 	return items, total, nil
@@ -1723,6 +1742,7 @@ func marshalReferenceFileRefs(refs []domain.ReferenceFileRef) string {
 }
 
 type taskListQuerySpec struct {
+	usesFullText bool
 	fromSQL      string
 	countFromSQL string
 	whereSQL     string
@@ -1730,6 +1750,7 @@ type taskListQuerySpec struct {
 }
 
 type taskListQueryBuildOptions struct {
+	LiteralDocumentKeyword   bool
 	UseSearchDocumentKeyword bool
 }
 
@@ -1813,6 +1834,7 @@ func buildTaskListQuerySpecWithOptions(filter repo.TaskListFilter, candidateFilt
 		where = append(where, "t.created_at <= ?")
 		args = append(args, *filter.CreatedTo)
 	}
+	usesFullText := false
 	if terms := strings.Fields(filter.Keyword); filter.NameOnly && len(terms) > 0 {
 		clause, values := taskListNameMatch(terms)
 		where = append(where, clause)
@@ -1841,7 +1863,8 @@ func buildTaskListQuerySpecWithOptions(filter repo.TaskListFilter, candidateFilt
 			// Keeping the union inside an IN subquery lets each branch use its own
 			// BTREE / FULLTEXT index and keeps every placeholder in WHERE order,
 			// instead of an OR predicate that scans the whole document table.
-			recallSQL, recallArgs := taskSearchDocumentKeywordRecall(kw)
+			recallSQL, recallArgs, fullText := taskSearchDocumentKeywordRecall(kw, options.LiteralDocumentKeyword)
+			usesFullText = fullText
 			if recallSQL != "" {
 				where = append(where, "t.id IN ("+recallSQL+")")
 				args = append(args, recallArgs...)
@@ -1928,6 +1951,7 @@ func buildTaskListQuerySpecWithOptions(filter repo.TaskListFilter, candidateFilt
 	baseFromSQL := taskListBaseFromSQL()
 	return taskListQuerySpec{
 		fromSQL:      baseFromSQL,
+		usesFullText: usesFullText,
 		countFromSQL: baseFromSQL,
 		whereSQL:     whereSQL,
 		args:         args,
@@ -1993,9 +2017,8 @@ func taskListSearchDocumentKeywordSupported(keyword string) bool {
 // taskSearchDocumentKeywordRecall returns a subquery selecting matching task ids
 // from task_search_documents plus its ordered args, for use as
 // `t.id IN (<recall>)`. Code / numeric keywords recall through a UNION ALL of
-// indexed exact and prefix lookups; non-code keywords use the ngram FULLTEXT
-// index. Returns an empty string when the keyword cannot be recalled.
-func taskSearchDocumentKeywordRecall(kw normalizedSearchKeyword) (string, []interface{}) {
+// indexed lookups. The final return value indicates whether MATCH was used.
+func taskSearchDocumentKeywordRecall(kw normalizedSearchKeyword, literal bool) (string, []interface{}, bool) {
 	if kw.HasInt64 || kw.IsCode {
 		branches := make([]string, 0, 14)
 		args := make([]interface{}, 0, 14)
@@ -2024,14 +2047,20 @@ func taskSearchDocumentKeywordRecall(kw normalizedSearchKeyword) (string, []inte
 			args = append(args, kw.Upper, kw.Upper+"%")
 		}
 		if len(branches) == 0 {
-			return "", nil
+			return "", nil, false
 		}
-		return "SELECT task_id FROM (" + strings.Join(branches, " UNION ALL ") + ") tsd_kw", args
+		return "SELECT task_id FROM (" + strings.Join(branches, " UNION ALL ") + ") tsd_kw", args, false
 	}
 	if len([]rune(kw.Raw)) >= 2 {
-		return "SELECT task_id FROM task_search_documents WHERE MATCH(search_text) AGAINST (? IN BOOLEAN MODE)", []interface{}{booleanPhraseSearchQuery(kw.Raw)}
+		// Pasted product paths contain many common ngrams. InnoDB can exhaust
+		// its per-query result cache even when just one title matches. Search
+		// the same document literally, including punctuation and dimensions.
+		if literal || strings.Count(kw.Raw, "/")+strings.Count(kw.Raw, "／") >= 2 {
+			return "SELECT task_id FROM task_search_documents WHERE INSTR(search_text, ?) > 0", []interface{}{kw.Raw}, false
+		}
+		return "SELECT task_id FROM task_search_documents WHERE MATCH(search_text) AGAINST (? IN BOOLEAN MODE)", []interface{}{booleanPhraseSearchQuery(kw.Raw)}, true
 	}
-	return "", nil
+	return "", nil, false
 }
 
 func appendTaskDataScopeWhere(where *[]string, args *[]interface{}, filter repo.TaskListFilter) {
