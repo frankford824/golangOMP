@@ -43,6 +43,7 @@
 
       <div v-if="error" class="message error" role="alert">{{ error }}</div>
       <div v-if="referenceStatus" class="message success" role="status">{{ referenceStatus }}</div>
+      <div v-if="restoreStatus" class="message success" role="status">{{ restoreStatus }}</div>
 
       <TaskResourceRail
         v-if="bundle && !isPlanning"
@@ -58,9 +59,11 @@
         @refresh-references="refreshReferencePreviews"
       />
 
-      <section class="command-strip" :class="{ 'is-complete': isTerminal }" aria-label="当前阶段操作">
+      <section class="command-strip" :class="{ 'is-complete': completedStage }" aria-label="当前阶段操作">
         <div class="stage-summary">
-          <span class="stage-orb" :class="{ 'is-complete': isTerminal }" aria-hidden="true"><CheckCircle2 v-if="isTerminal" :size="20" /><PanelTopOpen v-else :size="19" /></span>
+          <span class="stage-orb" :class="{ 'is-complete': completedStage, 'is-terminated': task.task_status === 'Cancelled' }" aria-hidden="true">
+            <CheckCircle2 v-if="completedStage" :size="20" /><Ban v-else-if="task.task_status === 'Cancelled'" :size="19" /><PanelTopOpen v-else :size="19" />
+          </span>
           <div class="stage-copy"><p class="stage-label">当前节点</p><h2>{{ currentStageTitle }}</h2><p>{{ currentStageDescription }}</p></div>
           <dl class="stage-context" aria-label="当前协作信息">
             <div><dt>当前指派</dt><dd>{{ currentOwner }}</dd></div>
@@ -71,6 +74,9 @@
           <button v-if="isPlanning && bundle" class="secondary-button" @click="openWorkspace('resources')">查看 SKU 资源</button>
           <button v-if="isPlanning" class="primary-button" :disabled="planningExporting" @click="downloadPlanningResult"><Download :size="16" aria-hidden="true" />{{ planningExporting ? '正在导出…' : '导出策划结果' }}</button>
           <button v-if="canEditTaskBusinessInfo" class="primary-button" @click="openTaskEditor"><PencilLine :size="16" aria-hidden="true" />编辑任务信息</button>
+          <button v-if="canRestoreTask" type="button" class="primary-button" @click="openRestoreDialog">
+            <RotateCcw :size="16" aria-hidden="true" />恢复任务
+          </button>
           <button v-if="canTerminateTask" class="secondary-button danger-button" :disabled="cancelLoading" @click="openTerminateDialog"><Ban :size="16" aria-hidden="true" />{{ cancelLoading ? '正在终止…' : '终止任务' }}</button>
           <button class="secondary-button" @click="openWorkspace('details')"><FileText :size="16" aria-hidden="true" />完整任务信息</button>
         </div>
@@ -383,6 +389,27 @@
           </section>
         </div>
       </Teleport>
+      <Teleport to="body">
+        <div v-if="restoreDialogOpen" class="terminate-backdrop" @click.self="closeRestoreDialog">
+          <section ref="restoreDialog" class="terminate-dialog restore-dialog" role="dialog" aria-modal="true"
+            aria-labelledby="restore-dialog-title" aria-describedby="restore-dialog-description" tabindex="-1">
+            <h2 id="restore-dialog-title">恢复任务 {{ task.task_no }}？</h2>
+            <p id="restore-dialog-description">沿用原任务号、SKU 和已有文件。原设计师符合接单条件时继续设计，其他情况回到待指派。</p>
+            <form @submit.prevent="confirmRestore">
+              <label class="terminate-field">
+                <span>恢复原因</span>
+                <textarea v-model.trim="restoreReason" rows="3" maxlength="500" required :disabled="restoringTask"
+                  placeholder="例如：需求已确认，继续制作" />
+              </label>
+              <p v-if="restoreError" class="terminate-error" role="alert">{{ restoreError }}</p>
+              <div class="terminate-actions">
+                <button type="button" class="secondary-button" :disabled="restoringTask" @click="closeRestoreDialog">暂不恢复</button>
+                <button type="submit" class="primary-button" :disabled="restoringTask || !restoreReason">{{ restoringTask ? '正在恢复…' : '确认恢复' }}</button>
+              </div>
+            </form>
+          </section>
+        </div>
+      </Teleport>
       <input v-if="canManageReferences" ref="referenceInput" class="sr-only" type="file" accept="image/*,.pdf,.zip" multiple aria-label="补充任务参考附件" @change="uploadReferenceFiles" />
       <input v-if="canManageReferences" ref="referenceReplaceInput" class="sr-only" type="file" accept="image/*,.pdf,.zip" aria-label="替换当前任务参考附件" @change="replaceReferenceFile" />
     </template>
@@ -407,6 +434,7 @@ import {
   PanelTopOpen,
   PencilLine,
   RefreshCw,
+  RotateCcw,
   Tag,
   Upload,
 } from 'lucide-vue-next'
@@ -415,6 +443,7 @@ import { resourceGroupsApi, type ProductCostReconciliation, type ResourceBundle,
 import { mergeDetailEnvelopeIntoTaskRaw } from '@/domain/mappers/task-detail-envelope'
 import { useDesignerOptions } from '@/composables/useDesignerOptions'
 import { usePermission } from '@/composables/usePermission'
+import { useModalA11y } from '@/composables/useModalA11y'
 import { useTaskCancel } from '@/composables/useTaskCancel'
 import { usePermissionsStore } from '@/stores/permissions'
 import WorkflowProgress from '@/components/task/WorkflowProgress.vue'
@@ -470,6 +499,13 @@ const backButtonLabel = computed(() => {
 })
 const { can } = usePermission()
 const permissionsStore = usePermissionsStore()
+const restoreDialogOpen = ref(false)
+const restoreDialog = ref<HTMLElement | null>(null)
+const restoreReason = ref('')
+const restoreError = ref('')
+const restoreStatus = ref('')
+const restoringTask = ref(false)
+useModalA11y(restoreDialogOpen, restoreDialog, { onEsc: closeRestoreDialog })
 const { loading: cancelLoading, needForceConfirm, cancel } = useTaskCancel()
 const task = ref<V8Task | null>(null)
 const isCustomization = computed(() => task.value?.business_lane === 'customization' || ['regular_customization', 'customer_customization'].includes(task.value?.task_type || ''))
@@ -602,6 +638,7 @@ const isOwnCreatedTask = computed(() => {
 })
 const canEditOwnSKUItems = computed(() => can('task.create') && isOwnCreatedTask.value)
 const canEditTaskBusinessInfo = computed(() => actionSet.value.has('task.business_info.edit') && !isTerminal.value)
+const canRestoreTask = computed(() => ['Cancelled', 'Archived'].includes(task.value?.task_status || '') && actionSet.value.has('task.restore'))
 const canTerminateTask = computed(() => actionSet.value.has('task.terminate') && !isTerminal.value)
 const canEditSKUCosts = computed(() => (can('catalog.manage') || canEditOwnSKUItems.value) && !isTerminal.value)
 const canEditSKUItems = computed(() => (canEditSKUCosts.value || canEditOwnSKUItems.value) && !isTerminal.value)
@@ -619,6 +656,7 @@ const canAssignDesigner = computed(() => {
 })
 const currentDesignerId = computed(() => task.value?.designer_id != null && task.value.designer_id !== '' ? String(task.value.designer_id) : null)
 const isTerminal = computed(() => ['Completed', 'Archived', 'Cancelled'].includes(task.value?.task_status || ''))
+const completedStage = computed(() => ['Completed', 'Archived'].includes(task.value?.task_status || ''))
 const hasOwner = computed(() => Boolean(task.value?.current_handler_name || task.value?.designer_name))
 const skuCount = computed(() => skuItems.value.length || (task.value?.primary_sku_code || task.value?.sku_code ? 1 : 0))
 const visibleSkuCodes = computed(() => {
@@ -779,8 +817,10 @@ const resourceCostSummary = computed(() => {
   const min = Math.min(...values); const max = Math.max(...values)
   return min === max ? `¥${min.toFixed(2)}` : `¥${min.toFixed(2)} ～ ¥${max.toFixed(2)}`
 })
-const currentStageTitle = computed(() => ({ Draft: '等待完善', PendingAssign: '等待指派', Assigned: '准备开始', InProgress: isRetouch.value ? '修图处理中' : '设计处理中', PendingAudit: '等待审核', Completed: '任务已结单', Archived: '任务已归档', Cancelled: '任务已取消', Blocked: '任务被阻塞' }[task.value?.task_status || ''] || '任务处理中'))
+const currentStageTitle = computed(() => ({ Draft: '等待完善', PendingAssign: '等待指派', Assigned: '准备开始', InProgress: isRetouch.value ? '修图处理中' : '设计处理中', PendingAudit: '等待审核', Completed: '任务已结单', Archived: '任务已归档', Cancelled: '任务已终止', Blocked: '任务被阻塞' }[task.value?.task_status || ''] || '任务处理中'))
 const currentStageDescription = computed(() => {
+  if (canRestoreTask.value) return '需要继续制作时，可恢复原任务并沿用现有 SKU。'
+  if (task.value?.task_status === 'Cancelled' && !isPlanning.value) return '如需继续此任务，请联系终止人或任务管理员核对。'
   if (task.value?.task_status === 'InProgress' && !isRetouch.value) return '设计人员先确定每个 SKU 是单图还是套装，并提交一份可编辑源文件。'
   if (task.value?.task_status === 'PendingAudit') return '审核人员按设计确认的单图/套装模式上传最终成品，必要时替换源文件。'
   if (isPlanning.value) return 'SKU 与策划信息已经生成，可筛选结果或导出留档。'
@@ -835,6 +875,7 @@ const friendlyEventTitles: Record<string, string> = {
   'task.audit.returned_to_design': '审核已打回设计',
   'task.completed': '任务已结单',
   'task.closed': '任务已结单',
+  'task.restored': '任务已恢复',
   'task.filing.triggered': '资料已安排同步到 ERP',
   'module.claimed': '处理人已领取任务',
 }
@@ -881,6 +922,11 @@ async function refreshReferencePreviews() {
     if (id === taskId.value) error.value = resolveApiUserMessage(cause, { fallback: '参考图地址刷新失败，请稍后重试。' })
   } finally { referenceRefreshPending = false }
 }
+
+watch(taskId, () => {
+  restoreDialogOpen.value = false
+  restoreStatus.value = ''
+})
 
 async function load() {
   if (!Number.isInteger(taskId.value) || taskId.value <= 0) { error.value = '任务 ID 无效。'; return }
@@ -1111,6 +1157,36 @@ async function loadLegacyAssets() {
     legacyAssetsLoading.value = false
   }
 }
+function openRestoreDialog() {
+  restoreReason.value = ''
+  restoreError.value = ''
+  restoreStatus.value = ''
+  restoreDialogOpen.value = true
+}
+function closeRestoreDialog() {
+  if (!restoringTask.value) restoreDialogOpen.value = false
+}
+async function confirmRestore() {
+  const current = task.value
+  if (!current || !canRestoreTask.value || !restoreReason.value || restoringTask.value) return
+  restoringTask.value = true
+  restoreError.value = ''
+  try {
+    const { data: { data: result } } = await tasksApi.restore(String(current.id), {
+      reason: restoreReason.value, expected_workflow_revision: current.workflow_revision,
+    })
+    if (taskId.value !== current.id) return
+    restoreDialogOpen.value = false
+    restoreStatus.value = result.task_status === 'PendingAssign'
+      ? '原任务已恢复，等待指派设计师。'
+      : '原任务已恢复，设计师可继续上传并提交。'
+    await load()
+  } catch (cause) {
+    restoreError.value = resolveApiUserMessage(cause, { fallback: '恢复任务失败，请刷新后重试。' })
+  } finally {
+    restoringTask.value = false
+  }
+}
 function openTerminateDialog() {
   if (!task.value || cancelLoading.value) return
   terminateReason.value = ''
@@ -1126,7 +1202,7 @@ function closeTerminateDialog() {
 }
 async function confirmTerminate() {
   if (!task.value || cancelLoading.value || !terminateReason.value) return
-  // 第一次请求命中 409 时只标记需要强制确认，把二次确认留在同一个对话框里完成。
+  // 首次收到已领取冲突时标记为需要强制确认，把二次确认留在同一个对话框里完成。
   const force = needForceConfirm.value
   terminateError.value = ''
   try {
@@ -1240,7 +1316,8 @@ onBeforeUnmount(()=>{window.removeEventListener('beforeunload',warnBeforeUnload)
 .command-strip,.brief-card,.resource-story{border:1px solid rgb(var(--yb-border));border-radius:18px;background:rgb(var(--yb-surface));box-shadow:0 12px 30px rgb(var(--yb-shadow)/.05)}
 .card-actions{display:flex;align-items:center;gap:8px}.card-actions .upload-button{border-color:rgb(var(--yb-brand)/.55);color:rgb(var(--yb-brand-deep));background:rgb(var(--yb-brand-soft));font-weight:800}.card-actions .upload-button:disabled{opacity:.6;cursor:progress}
 .command-strip{padding:13px 16px}.stage-summary{min-width:0;display:flex;align-items:center;gap:12px}.stage-copy{min-width:250px}.stage-summary h2,.brief-card h2,.resource-story h2,.workspace-head h2{margin:3px 0}.stage-summary p:last-child,.workspace-head p:last-child{margin:0;color:rgb(var(--yb-text-muted))}
-.stage-orb{flex:0 0 auto;display:grid;place-items:center;width:38px;height:38px;border-radius:13px;background:radial-gradient(circle at 35% 30%,rgb(var(--yb-text-inverse)),rgb(var(--yb-brand-bright)) 22%,rgb(var(--yb-brand-deep)) 70%);box-shadow:0 8px 20px rgb(var(--yb-brand)/.24);color:rgb(var(--yb-text-inverse));font-weight:900}.stage-orb.is-complete{background:rgb(var(--yb-success-strong));box-shadow:none}.command-strip.is-complete{border-color:rgb(var(--yb-success-strong)/.4);background:linear-gradient(180deg,rgb(var(--yb-success-soft)/.5),rgb(var(--yb-surface)) 60%)}
+.stage-orb{flex:0 0 auto;display:grid;place-items:center;width:38px;height:38px;border-radius:13px;background:radial-gradient(circle at 35% 30%,rgb(var(--yb-text-inverse)),rgb(var(--yb-brand-bright)) 22%,rgb(var(--yb-brand-deep)) 70%);box-shadow:0 8px 20px rgb(var(--yb-brand)/.24);color:rgb(var(--yb-text-inverse));font-weight:900}.stage-orb.is-terminated{background:rgb(var(--yb-danger-soft));color:rgb(var(--yb-danger-text));box-shadow:none}
+.stage-orb.is-complete{background:rgb(var(--yb-success-strong));box-shadow:none}.command-strip.is-complete{border-color:rgb(var(--yb-success-strong)/.4);background:linear-gradient(180deg,rgb(var(--yb-success-soft)/.5),rgb(var(--yb-surface)) 60%)}
 .stage-context{display:grid;grid-template-columns:repeat(2,minmax(120px,1fr));gap:1px;margin:0;overflow:hidden;border:1px solid rgb(var(--yb-border));border-radius:11px;background:rgb(var(--yb-border))}.stage-context div{padding:8px 10px;background:rgb(var(--yb-surface-soft))}.stage-context dt{font-size:10px;color:rgb(var(--yb-text-muted))}.stage-context dd{max-width:180px;margin:2px 0 0;overflow:hidden;font-size:12px;font-weight:750;text-overflow:ellipsis;white-space:nowrap}
 .primary-button,.secondary-button,.brief-card header button,.resource-story header button,.collaboration-actions button{min-height:38px;padding:0 14px;border-radius:10px;font-weight:750;text-decoration:none;cursor:pointer}
 .primary-button{border:0;background:rgb(var(--yb-brand));color:rgb(var(--yb-text-inverse));box-shadow:0 8px 18px rgb(var(--yb-brand)/.16)}
@@ -1299,6 +1376,7 @@ onBeforeUnmount(()=>{window.removeEventListener('beforeunload',warnBeforeUnload)
 .command-strip{min-height:78px;padding:12px 14px}
 .stage-summary{gap:11px}
 .stage-orb{width:40px;height:40px;border:1px solid rgb(var(--yb-brand-border));border-radius:12px;background:rgb(var(--yb-brand-soft));box-shadow:none;color:rgb(var(--yb-brand))}
+.stage-orb.is-terminated{background:rgb(var(--yb-danger-soft));color:rgb(var(--yb-danger-text));box-shadow:none}
 .stage-orb.is-complete{border-color:rgb(var(--yb-success-border));background:rgb(var(--yb-success-soft));color:rgb(var(--yb-success-strong))}
 .stage-label{margin:0;color:rgb(var(--yb-brand));font-size:10px;font-weight:850;letter-spacing:.08em}
 .stage-copy h2{margin:2px 0;font-size:17px;line-height:1.25}
@@ -1338,6 +1416,7 @@ onBeforeUnmount(()=>{window.removeEventListener('beforeunload',warnBeforeUnload)
 .terminate-error{margin:0;color:rgb(var(--yb-danger-text));font-size:11px}
 .terminate-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:3px}
 .terminate-actions button{min-height:36px;padding:0 13px}
+.restore-dialog .terminate-actions{margin-top:12px}
 .sku-visibility-strip{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:14px;padding:11px 14px;border:1px solid rgb(var(--yb-border));border-radius:13px;background:rgb(var(--yb-surface))}
 .sku-visibility-strip>div{display:grid;gap:2px;white-space:nowrap}.sku-visibility-strip>div span{color:rgb(var(--yb-text-muted));font-size:10px}.sku-visibility-strip>div strong{font-size:13px}
 .sku-visibility-strip ol{display:flex;gap:6px;margin:0;padding:0;overflow:auto;list-style:none}.sku-visibility-strip li{flex:0 0 auto;padding:5px 8px;border-radius:7px;background:rgb(var(--yb-brand-soft));color:rgb(var(--yb-brand));font:750 11px var(--yb-font-data)}

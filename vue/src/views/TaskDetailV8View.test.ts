@@ -6,7 +6,7 @@ import { DataScopeEnum, RoleEnum } from '@/types'
 import { usePermissionsStore } from '@/stores/permissions'
 
 const mocks = vi.hoisted(() => ({
-  getById: vi.fn(), getDetail: vi.fn(), listTaskEvents: vi.fn(), listAuditHandovers: vi.fn(), auditHandover: vi.fn(), auditTakeover: vi.fn(), patchBusinessInfo: vi.fn(), patchSkuItem: vi.fn(), patchSkuItemCostInfo: vi.fn(), getSkuItemCostSync: vi.fn(), cancel: vi.fn(),
+  getById: vi.fn(), getDetail: vi.fn(), listTaskEvents: vi.fn(), listAuditHandovers: vi.fn(), auditHandover: vi.fn(), auditTakeover: vi.fn(), patchBusinessInfo: vi.fn(), patchSkuItem: vi.fn(), patchSkuItemCostInfo: vi.fn(), getSkuItemCostSync: vi.fn(), cancel: vi.fn(), restore: vi.fn(),
   taskBundle: vi.fn(), uploadReference: vi.fn(), replaceReference: vi.fn(), getPlanning: vi.fn(), downloadPlanning: vi.fn(), getDesigners: vi.fn(), listAssets: vi.fn(), resolveAssetDownload: vi.fn(), runRetouchBatchDownload: vi.fn(), push: vi.fn(), back: vi.fn(), route: { params: { id: '41' } },
 }))
 vi.mock('@/services/api/tasksApi', () => ({ tasksApi: mocks }))
@@ -159,6 +159,33 @@ describe('TaskDetailV8View business context', () => {
   afterEach(() => {
     document.body.innerHTML = ''
   })
+
+  it.each(['Cancelled', 'Archived'])('restores an authorized %s task from its detail with the original task and SKU', async (status) => {
+    const cancelled = { ...baseTask, task_status: status, allowed_actions: ['task.restore'] }
+    const restored = { ...baseTask, task_status: 'InProgress', workflow_revision: 4, allowed_actions: ['task.design.submit'] }
+    mocks.getById.mockResolvedValueOnce({ data: { data: cancelled } }).mockResolvedValue({ data: { data: restored } })
+    mocks.getDetail.mockResolvedValueOnce({ data: { data: { task: cancelled } } }).mockResolvedValue({ data: { data: { task: restored } } })
+    mocks.restore.mockResolvedValueOnce({ data: { data: { task_status: 'InProgress', workflow_revision: 4 } } })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('.command-actions button.primary-button').trigger('click')
+    expect(dialog().textContent).toContain('沿用原任务号、SKU 和已有文件')
+    expect(dialog().querySelector('button[type="submit"]')).toHaveProperty('disabled', true)
+    const reason = dialog().querySelector('textarea')!
+    reason.value = '恢复制作'
+    reason.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushPromises()
+    dialog().querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await flushPromises()
+
+    expect(mocks.restore).toHaveBeenCalledTimes(1)
+    expect(mocks.restore).toHaveBeenCalledWith('41', { reason: '恢复制作', expected_workflow_revision: 3 })
+    expect(wrapper.text()).toContain('SKU-041')
+    expect(wrapper.text()).toContain('原任务已恢复，设计师可继续上传并提交。')
+    expect(wrapper.text()).not.toContain('恢复任务')
+  })
+
 
   it('keeps normal-task requirements, notes, references, timeline, and handover actions', async () => {
     mocks.getDetail.mockResolvedValue({ data: { data: { task: baseTask, task_detail: { design_requirement: baseTask.requirement_description, note: baseTask.operation_note }, reference_file_refs: baseTask.reference_file_refs, events: [] } } })
@@ -719,7 +746,7 @@ describe('TaskDetailV8View business context', () => {
     mocks.getById.mockResolvedValue({ data: { data: activeTask } })
     mocks.getDetail.mockResolvedValue({ data: { data: { task: activeTask, task_detail: {}, reference_file_refs: [] } } })
     mocks.cancel
-      .mockRejectedValueOnce({ status: 409, denyCode: 'task_already_claimed' })
+      .mockRejectedValueOnce({ status: 409, code: 'TASK_ALREADY_CLAIMED' })
       .mockResolvedValueOnce({})
     const wrapper = mountView()
     await flushPromises()
@@ -745,6 +772,31 @@ describe('TaskDetailV8View business context', () => {
     await flushPromises()
     expect(mocks.cancel).toHaveBeenNthCalledWith(2, '41', { reason: '客户取消已开工任务', force: true })
     expect(document.querySelector('.terminate-dialog')).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('keeps a stale termination conflict out of the force confirmation flow', async () => {
+    const activeTask = { ...baseTask, task_status: 'InProgress', allowed_actions: ['task.terminate'] }
+    mocks.getById.mockResolvedValue({ data: { data: activeTask } })
+    mocks.getDetail.mockResolvedValue({ data: { data: { task: activeTask } } })
+    mocks.cancel.mockRejectedValueOnce(Object.assign(new Error('任务状态已变化，请刷新后再试。'), {
+      status: 409, code: 'INVALID_STATE_TRANSITION',
+    }))
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.findAll('button').find(button => button.text() === '终止任务')!.trigger('click')
+    const terminateDialog = dialog()
+    const reason = terminateDialog.querySelector('textarea')!
+    reason.value = '停止需求'
+    reason.dispatchEvent(new Event('input'))
+    await flushPromises()
+    terminateDialog.querySelector<HTMLButtonElement>('.primary-button')!.click()
+    await flushPromises()
+
+    expect(terminateDialog.textContent).toContain('任务状态已变化，请刷新后再试。')
+    expect(terminateDialog.textContent).not.toContain('仍然强制终止')
+    expect(mocks.cancel).toHaveBeenCalledExactlyOnceWith('41', { reason: '停止需求', force: false })
     wrapper.unmount()
   })
 

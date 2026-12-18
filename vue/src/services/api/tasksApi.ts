@@ -256,6 +256,11 @@ export const tasksApi = {
   cancel: (id: string, payload: Record<string, unknown>, signal?: AbortSignal) =>
     http.post(`/v1/tasks/${encodeURIComponent(id)}/cancel`, payload, { signal }),
 
+  restore: (id: string, payload: { reason: string; expected_workflow_revision: number }) =>
+    http.post<{ data: { task_status: 'InProgress' | 'PendingAssign'; workflow_revision: number } }>(
+      `/v1/tasks/${encodeURIComponent(id)}/restore`, payload,
+    ),
+
   /**
    * v0.6 对齐：2026-03-18 批量提醒
    * POST /v1/tasks/batch/remind
