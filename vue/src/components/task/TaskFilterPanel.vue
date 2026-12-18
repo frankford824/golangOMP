@@ -245,7 +245,6 @@ button:focus-visible { outline: 2px solid rgb(var(--yb-brand)); outline-offset: 
 .filter-section h3, .wide { grid-column: 1 / -1; }
 .filter-section :deep(.n-form-item-label) { font-size: 13px; color: rgb(var(--yb-text-secondary)); padding-bottom: 6px; }
 .filter-section :deep(.n-form-item), .filter-section :deep(.n-form-item-blank) { min-width: 0; }
-.filter-panel :deep(.n-base-selection), .filter-panel :deep(.n-input) { --n-border-radius: 7px !important; }
 .options-status { margin-inline: var(--gutter); }
 .options-status.is-error { color: rgb(var(--yb-danger-text)); }
 .options-status button { color: rgb(var(--yb-brand)); }
@@ -260,7 +259,6 @@ button:focus-visible { outline: 2px solid rgb(var(--yb-brand)); outline-offset: 
   .status-options { gap: 6px; }
   .filter-section { gap: 12px 10px; }
   .filter-actions .apply-filter { flex: 1; }
-  .filter-panel :deep(.n-base-selection), .filter-panel :deep(.n-input) { --n-font-size: 13px !important; }
 }
 @media (max-width: 359px) {
   .filter-section { grid-template-columns: minmax(0, 1fr); }
