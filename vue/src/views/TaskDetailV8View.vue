@@ -57,7 +57,7 @@
         :task-status="task.task_status"
         :task-type="task.task_type"
         :task-references="displayReferenceFiles"
-        :can-operate="canOperateResources"
+        :can-operate="canOperateResources && !supportsAuditCollaboration"
         :action-label="workflowButtonLabel"
         @open-resources="openWorkspace('resources')"
         @open-attachments="openWorkspace('attachments')"
@@ -78,9 +78,14 @@
           </dl>
         </div>
         <div class="command-actions">
+          <button v-if="supportsAuditCollaboration && canOperateResources" type="button"
+            class="primary-button audit-workspace-entry"
+            :disabled="loading || handoverBusy || !bundle" @click="enterWorkflow">
+            <PanelTopOpen :size="16" aria-hidden="true" />{{ workflowButtonLabel }}
+          </button>
           <button v-if="isPlanning && bundle" class="secondary-button" @click="openWorkspace('resources')">查看 SKU 资源</button>
           <button v-if="isPlanning" class="primary-button" :disabled="planningExporting" @click="downloadPlanningResult"><Download :size="16" aria-hidden="true" />{{ planningExporting ? '正在导出…' : '导出策划结果' }}</button>
-          <button v-if="canEditTaskBusinessInfo" class="primary-button" @click="openTaskEditor"><PencilLine :size="16" aria-hidden="true" />编辑任务信息</button>
+          <button v-if="canEditTaskBusinessInfo" :class="supportsAuditCollaboration ? 'secondary-button' : 'primary-button'" @click="openTaskEditor"><PencilLine :size="16" aria-hidden="true" />编辑任务信息</button>
           <button v-if="canRestoreTask" type="button" class="primary-button" @click="openRestoreDialog">
             <RotateCcw :size="16" aria-hidden="true" />恢复任务
           </button>
@@ -893,10 +898,14 @@ const currentStageDescription = computed(() => {
   if (task.value?.task_status === 'Cancelled' && !isPlanning.value) return '如需继续此任务，请联系终止人或任务管理员核对。'
   if (task.value?.task_status === 'InProgress' && !isRetouch.value) return '设计人员先确定每个 SKU 是单图还是套装，并提交一份可编辑源文件。'
   if (supportsAuditCollaboration.value) {
-    if (ownsAudit.value) return '可继续上传成品、通过或打回。暂时无法处理时，请释放领取或交班。'
+    if (loading.value) return '正在加载审核工作台…'
+    if (!bundle.value) return '审核资料加载失败，请刷新后重试。'
+    if (ownsAudit.value) return '你已领取此任务，进入审核工作台即可继续审核。'
     if (canTakeOver.value) return '请先查看交班记录，确认接手后即可继续审核。'
     if (handoverUnavailable.value) return '请刷新任务后再试。'
-    if (canClaimAudit.value) return '查看文件不会领取任务。准备处理时，请点击「领取并进入审核」。'
+    if (canClaimAudit.value) return '查看文件不会占用任务。领取后即可上传成品、通过或打回。'
+    if (pendingHandover.value) return '等待指定审核人接手，暂时不能领取。'
+    if (!hasReviewer.value) return '当前账号没有这张任务的审核权限。'
     return '可查看任务文件和处理记录，只有当前审核人可以提交。'
   }
   if (isPlanning.value) return 'SKU 与策划信息已经生成，可筛选结果或导出留档。'
@@ -907,8 +916,8 @@ const workflowButtonLabel = computed(() => {
   if (actionSet.value.has('task.reopen')) return '修改结单文件'
   if (supportsAuditCollaboration.value) {
     if (handoverBusy.value) return '处理中…'
-    if (ownsAudit.value) return '继续审核'
-    return canTakeOver.value ? '查看交班并接手' : '领取并进入审核'
+    if (ownsAudit.value) return '进入审核工作台'
+    return canTakeOver.value ? '查看交班并接手' : '领取并进入审核工作台'
   }
   if (isRetouch.value) return '提交修图成品'
   if (task.value?.task_status === 'Completed') return '查看结单资源'
@@ -1019,6 +1028,20 @@ watch(taskId, () => {
   restoreStatus.value = ''
 })
 
+async function loadCostComparisons(groups: ResourceBundle['groups'], currentRequest: number) {
+  const reconciled = await Promise.all(groups.map(async (group) => {
+    try {
+      return [group.id, await resourceGroupsApi.costReconciliation(group.id)] as const
+    } catch {
+      return null
+    }
+  }))
+  if (currentRequest !== detailRequest) return
+  costReconciliations.value = Object.fromEntries(
+    reconciled.filter((item): item is readonly [number, ProductCostReconciliation] => Boolean(item)),
+  )
+}
+
 let detailRequest = 0
 async function load() {
   const currentRequest = ++detailRequest
@@ -1061,19 +1084,9 @@ async function load() {
     ])
     if (currentRequest !== detailRequest) return
     bundle.value = nextBundle
-    if (nextBundle) {
-      const reconciled = await Promise.all(nextBundle.groups.map(async (group) => {
-        try {
-          return [group.id, await resourceGroupsApi.costReconciliation(group.id)] as const
-        } catch {
-          return null
-        }
-      }))
-      if (currentRequest !== detailRequest) return
-      costReconciliations.value = Object.fromEntries(
-        reconciled.filter((item): item is readonly [number, ProductCostReconciliation] => Boolean(item)),
-      )
-    }
+    // Cost comparisons are independent of reviewer ownership. Large batches
+    // must not wait for every SKU comparison before the workspace is usable.
+    if (nextBundle) void loadCostComparisons(nextBundle.groups, currentRequest)
     if (nextBundle && !nextBundle.groups.some((group) => group.working_revision || group.finalized_revision)) {
       await loadLegacyAssets()
     }
