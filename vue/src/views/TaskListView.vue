@@ -1883,14 +1883,19 @@ function jumpToPage() {
 }
 
 /** 方案 B：服务端分页 + 搜索，统一走 loadTaskListForView */
-async function refreshList(_force?: boolean) {
+async function refreshList(_force?: boolean, requestedPage = 1) {
   const seq = ++listActionSeq
   refreshingList.value = true
   listActionError.value = ''
   try {
-    page.value = 1
+    page.value = requestedPage
     saveState()
-    await tasksStore.loadTaskListForView(buildListParams({ page: 1 }))
+    await tasksStore.loadTaskListForView(buildListParams({ page: requestedPage }))
+    if (seq === listActionSeq && requestedPage > totalPages.value) {
+      page.value = totalPages.value
+      saveState()
+      await tasksStore.loadTaskListForView(buildListParams({ page: page.value }))
+    }
   } catch (error) {
     if (seq === listActionSeq) {
       listActionError.value = error instanceof Error ? error.message : '刷新任务列表失败'
