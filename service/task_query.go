@@ -42,6 +42,23 @@ func mainTaskReadScope(ctx context.Context) *DataScope {
 }
 
 func normalizeTaskFilter(filter TaskFilter) (TaskFilter, *domain.AppError) {
+	if filter.AuditorID != nil {
+		if *filter.AuditorID <= 0 || (filter.AuditState != "" && filter.AuditState != domain.TaskAuditClaimed) {
+			return TaskFilter{}, domain.NewAppError(domain.ErrCodeInvalidRequest, "请选择审核中的有效审核人。", nil)
+		}
+		filter.AuditState = domain.TaskAuditClaimed
+	}
+	switch filter.AuditState {
+	case "":
+		return filter, nil
+	case domain.TaskAuditUnclaimed, domain.TaskAuditClaimed, domain.TaskAuditHandover:
+		if len(filter.Statuses) > 0 && !containsTaskStatus(filter.Statuses, domain.TaskStatusPendingAudit) {
+			return TaskFilter{}, domain.NewAppError(domain.ErrCodeInvalidRequest, "审核筛选仅适用于审核节点。", nil)
+		}
+		filter.Statuses = []domain.TaskStatus{domain.TaskStatusPendingAudit}
+	default:
+		return TaskFilter{}, domain.NewAppError(domain.ErrCodeInvalidRequest, "审核领取状态无效。", nil)
+	}
 	return filter, nil
 }
 
@@ -50,6 +67,8 @@ func taskFilterToRepoTaskListFilter(filter TaskFilter, page, pageSize int, scope
 		TaskQueryFilterDefinition: filter.TaskQueryFilterDefinition,
 		CreatorID:                 filter.CreatorID,
 		MineActorID:               filter.MineActorID,
+		AuditState:                filter.AuditState,
+		CurrentHandlerID:          filter.AuditorID,
 		DesignerID:                filter.DesignerID,
 		DesignerEmpty:             filter.DesignerEmpty,
 		Overdue:                   filter.Overdue,

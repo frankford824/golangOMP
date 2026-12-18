@@ -174,7 +174,9 @@ type UpdateTaskBusinessInfoParams struct {
 // TaskFilter for list queries.
 type TaskFilter struct {
 	domain.TaskQueryFilterDefinition
-	CreatorID *int64
+	AuditState domain.TaskAuditState
+	AuditorID  *int64
+	CreatorID  *int64
 	// MineActorID scopes GET /v1/tasks?filter=mine to post-cutover non-terminal
 	// tasks created by the actor or currently requiring the actor as handler/designer.
 	// Historical designer participation alone is not a personal to-do.
@@ -1677,6 +1679,9 @@ func (s *taskService) ListFilterOptions(ctx context.Context) (*domain.TaskFilter
 	}
 	if options.Creators == nil {
 		options.Creators = []domain.TaskFilterActorOption{}
+	}
+	if options.Auditors == nil {
+		options.Auditors = []domain.TaskFilterActorOption{}
 	}
 	if options.Designers == nil {
 		options.Designers = []domain.TaskFilterActorOption{}

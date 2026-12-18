@@ -4,6 +4,8 @@ import type { ModuleSummary } from '@/services/apiTypes'
 import type { TaskPriorityApi } from '@/domain/task-priority'
 import type { CostInput } from '@/domain/cost-model'
 
+export type TaskAuditState = 'unclaimed' | 'claimed' | 'handover'
+
 /** Cutover 后唯一可用于活动任务查询、渲染与动作判定的状态合同。 */
 export type ActiveTaskStatus =
   | 'Draft'
@@ -214,6 +216,7 @@ export interface Task {
   /** 设计师（正式） */
   designerId: string | null
   designerName: string | null
+  auditState?: TaskAuditState
   /** 当前处理人（后端投影，部分状态可为空） */
   currentHandlerId: string | null
   currentHandlerName: string | null

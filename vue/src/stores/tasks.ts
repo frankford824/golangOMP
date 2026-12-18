@@ -611,6 +611,8 @@ function normalizeBackendTask(raw: Record<string, unknown>): Task {
       if (an != null && String(an).trim() !== '') return String(an).trim()
       return null
     })(),
+    auditState: raw.audit_state === 'unclaimed' || raw.audit_state === 'claimed' || raw.audit_state === 'handover'
+      ? raw.audit_state : undefined,
     currentHandlerId: normalizeOptionalUserId(raw.current_handler_id ?? raw.currentHandlerId),
     currentHandlerName: (() => {
       const v = raw.current_handler_name ?? raw.currentHandlerName

@@ -144,6 +144,7 @@ export interface TaskFilterOrgOption {
 export interface TaskFilterOptionsResponse {
   creators?: TaskFilterActorOption[]
   designers?: TaskFilterActorOption[]
+  auditors?: TaskFilterActorOption[]
   owner_departments?: TaskFilterOrgOption[]
   owner_teams?: TaskFilterOrgOption[]
 }

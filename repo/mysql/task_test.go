@@ -205,11 +205,12 @@ func TestScanTaskListItemRowAllowsMissingTaskDetail(t *testing.T) {
 	defer db.Close()
 
 	now := time.Now()
-	columns := make([]string, 71)
+	columns := make([]string, 72)
 	for i := range columns {
 		columns[i] = fmt.Sprintf("c%d", i)
 	}
-	values := make([]driver.Value, 71)
+	values := make([]driver.Value, 72)
+	values[71] = ""
 	values[0] = int64(26)                                    // id
 	values[1] = "RW-20260313-A-000022"                       // task_no
 	values[3] = "SKU-000005"                                 // sku_code
@@ -581,11 +582,12 @@ func newTaskListItemSQLMockRow(t *testing.T) *sqlmock.Rows {
 	t.Helper()
 
 	now := time.Now()
-	columns := make([]string, 71)
+	columns := make([]string, 72)
 	for i := range columns {
 		columns[i] = fmt.Sprintf("c%d", i)
 	}
-	values := make([]driver.Value, 71)
+	values := make([]driver.Value, 72)
+	values[71] = ""
 	values[0] = int64(100)
 	values[1] = "T-BATCH-001"
 	values[3] = "CGG000025"
@@ -663,4 +665,25 @@ func taskTestArgsContain(args []interface{}, target string) bool {
 		}
 	}
 	return false
+}
+
+func TestAuditStateFiltersSeparatePendingHandoverAndCurrentReviewer(t *testing.T) {
+	for _, tc := range []struct {
+		state domain.TaskAuditState
+		want  string
+	}{
+		{domain.TaskAuditClaimed, "t.current_handler_id > 0"},
+		{domain.TaskAuditUnclaimed, "COALESCE(t.current_handler_id, 0) = 0 AND NOT EXISTS ("},
+		{domain.TaskAuditHandover, "COALESCE(t.current_handler_id, 0) = 0 AND EXISTS ("},
+	} {
+		filter := repo.TaskListFilter{AuditState: tc.state, ScopeUserIDs: []int64{12}}
+		filter.Statuses = []domain.TaskStatus{domain.TaskStatusPendingAudit}
+		spec, err := buildTaskListQuerySpec(filter, nil)
+		if err != nil || !strings.Contains(spec.whereSQL, tc.want) || !strings.Contains(spec.whereSQL, "t.creator_id IN (?)") {
+			t.Fatalf("state %s: %+v %v", tc.state, spec, err)
+		}
+		if tc.state != domain.TaskAuditClaimed && !strings.Contains(spec.whereSQL, "ah_pending.status = 'pending_takeover'") {
+			t.Errorf("state %s lost pending handover check: %s", tc.state, spec.whereSQL)
+		}
+	}
 }

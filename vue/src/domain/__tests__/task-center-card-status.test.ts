@@ -18,6 +18,14 @@ describe('task-center-card-status v8 states', () => {
     expect(getTaskCenterCardStatusDisplayLabel(task('PendingAudit', 'customization'))).toBe('待审核')
   })
 
+  it('distinguishes unclaimed, claimed and handover tasks only at the audit node', () => {
+    const pending = task('PendingAudit')
+    expect(getTaskCenterCardStatusDisplayLabel({ ...pending, auditState: 'unclaimed' })).toBe('审核待领取')
+    expect(getTaskCenterCardStatusDisplayLabel({ ...pending, auditState: 'claimed' })).toBe('审核中')
+    expect(getTaskCenterCardStatusDisplayLabel({ ...pending, auditState: 'handover' })).toBe('交班待接手')
+    expect(getTaskCenterCardStatusDisplayLabel({ ...task('Completed'), auditState: 'claimed' })).toBe('已结单')
+  })
+
   it('uses the completed label without deriving removed workflow nodes', () => {
     expect(getTaskCenterCardStatusDisplayLabel(task('Completed'))).toBe('已结单')
   })

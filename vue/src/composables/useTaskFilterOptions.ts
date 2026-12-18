@@ -4,25 +4,15 @@ import {
   tasksApi,
   type TaskFilterActorOption,
   type TaskFilterOrgOption,
+  type TaskFilterOptionsResponse,
 } from '@/services/api/tasksApi'
 
-function extractFilterOptions(payload: unknown): {
-  creators?: TaskFilterActorOption[]
-  designers?: TaskFilterActorOption[]
-  owner_departments?: TaskFilterOrgOption[]
-  owner_teams?: TaskFilterOrgOption[]
-} {
+function extractFilterOptions(payload: unknown): TaskFilterOptionsResponse {
   const body =
     payload && typeof payload === 'object' && 'data' in payload
       ? (payload as { data?: unknown }).data
       : payload
-  if (!body || typeof body !== 'object') return {}
-  return body as {
-    creators?: TaskFilterActorOption[]
-    designers?: TaskFilterActorOption[]
-    owner_departments?: TaskFilterOrgOption[]
-    owner_teams?: TaskFilterOrgOption[]
-  }
+  return body && typeof body === 'object' ? body as TaskFilterOptionsResponse : {}
 }
 
 function actorOptions(list: TaskFilterActorOption[] | undefined): BaseSelectOption[] {
@@ -61,6 +51,7 @@ export function useTaskFilterOptions(
 ) {
   const creatorOptions = ref<BaseSelectOption[]>(withEmpty([], includeEmpty, emptyLabel))
   const assigneeOptions = ref<BaseSelectOption[]>(withEmpty([], includeEmpty, emptyLabel))
+  const auditorOptions = ref<BaseSelectOption[]>([])
   const ownerDepartmentOptions = ref<BaseSelectOption[]>([])
   const ownerTeamRows = ref<TaskFilterOrgOption[]>([])
   const ownerTeamOptions = computed<BaseSelectOption[]>(() => {
@@ -74,17 +65,29 @@ export function useTaskFilterOptions(
   const loadError = ref('')
 
   async function loadFilterOptions() {
+    if (loading.value) return
     loading.value = true
     loadError.value = ''
     try {
       const res = await tasksApi.filterOptions()
       const options = extractFilterOptions(res?.data)
+      const auditors = actorOptions(options.auditors)
+      const names = new Set<string>()
+      const duplicates = new Set<string>()
+      for (const option of auditors) {
+        if (names.has(option.label)) duplicates.add(option.label)
+        names.add(option.label)
+      }
+      auditorOptions.value = auditors.map(option => duplicates.has(option.label)
+        ? { ...option, label: `${option.label}（${option.value}）` }
+        : option)
       creatorOptions.value = withEmpty(actorOptions(options.creators), includeEmpty, emptyLabel)
       assigneeOptions.value = withEmpty(actorOptions(options.designers), includeEmpty, emptyLabel)
       ownerDepartmentOptions.value = orgOptions(options.owner_departments)
       ownerTeamRows.value = options.owner_teams ?? []
     } catch {
       loadError.value = '加载任务筛选候选失败，请稍后重试'
+      auditorOptions.value = []
       creatorOptions.value = withEmpty([], includeEmpty, emptyLabel)
       assigneeOptions.value = withEmpty([], includeEmpty, emptyLabel)
       ownerDepartmentOptions.value = []
@@ -100,6 +103,7 @@ export function useTaskFilterOptions(
 
   return {
     creatorOptions,
+    auditorOptions,
     assigneeOptions,
     ownerDepartmentOptions,
     ownerTeamOptions,
