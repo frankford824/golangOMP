@@ -48,6 +48,7 @@
 
       <div v-if="error" class="message error" role="alert">{{ error }}</div>
       <div v-if="referenceStatus" class="message success" role="status">{{ referenceStatus }}</div>
+      <div v-if="auditNotice" class="message success" role="status">{{ auditNotice }}</div>
       <div v-if="restoreStatus" class="message success" role="status">{{ restoreStatus }}</div>
 
       <TaskResourceRail
@@ -60,7 +61,8 @@
         :action-label="workflowButtonLabel"
         @open-resources="openWorkspace('resources')"
         @open-attachments="openWorkspace('attachments')"
-        @open-workflow="openWorkspace('workflow')"
+        :action-busy="loading || handoverBusy"
+        @open-workflow="enterWorkflow"
         @refresh-references="refreshReferencePreviews"
       />
 
@@ -82,6 +84,8 @@
           <button v-if="canRestoreTask" type="button" class="primary-button" @click="openRestoreDialog">
             <RotateCcw :size="16" aria-hidden="true" />恢复任务
           </button>
+          <button v-if="canReleaseAudit" type="button" class="secondary-button" :disabled="handoverBusy || loading" @click="releaseOwnAudit">释放领取</button>
+          <button v-if="canManageAudit" type="button" class="secondary-button" :disabled="handoverBusy || loading" @click="openWorkspace('collaboration')">管理审核人</button>
           <button v-if="canTerminateTask" class="secondary-button danger-button" :disabled="cancelLoading" @click="openTerminateDialog"><Ban :size="16" aria-hidden="true" />{{ cancelLoading ? '正在终止…' : '终止任务' }}</button>
           <button class="secondary-button" @click="openWorkspace('details')"><FileText :size="16" aria-hidden="true" />完整任务信息</button>
         </div>
@@ -328,20 +332,42 @@
           </div>
 
           <div v-else-if="workspaceMode === 'collaboration'" class="workspace-body collaboration-body">
+            <p v-if="auditError" class="message error" role="alert">{{ auditError }}</p>
+            <p v-if="(canManageAudit || canHandover) && !auditorsLoading && !auditorCandidates.length" class="muted-copy">
+              暂无可选审核人员。<button type="button" class="secondary-button" @click="loadAuditorCandidates()">重新加载</button>
+            </p>
+            <form v-if="canManageAudit" class="handover-form" @submit.prevent="manageAudit">
+              <strong>管理审核人 · {{ currentOwner }}</strong>
+              <label>操作
+                <select v-model="adminAction">
+                  <option value="reassign">指定审核人</option>
+                  <option v-if="hasReviewer || pendingHandover" value="release">退回待领取</option>
+                </select>
+              </label>
+              <label v-if="adminAction === 'reassign'">新审核人
+                <select v-model="adminTarget" required>
+                  <option :value="null" disabled>{{ auditorsLoading ? '正在加载审核人员…' : '请选择审核人员' }}</option>
+                  <option v-for="person in auditorCandidates" :key="person.id" :disabled="Number(person.id) === Number(task.current_handler_id)" :value="Number(person.id)">{{ person.name }}</option>
+                </select>
+              </label>
+              <label>调整原因<textarea v-model.trim="adminReason" required maxlength="512" placeholder="请填写本次调整原因"></textarea></label>
+              <p class="muted-copy">{{ pendingHandover ? '本次调整会取消尚未接手的交班。' : '调整后原审核人将不能继续提交。' }}已上传的文件不会被删除。</p>
+              <button class="primary-button" :disabled="handoverBusy || !adminReason || (adminAction === 'reassign' && !adminTarget)">{{ adminAction === 'release' ? '确认退回待领取' : '确认指定审核人' }}</button>
+            </form>
             <form v-if="canHandover" class="handover-form" @submit.prevent="submitHandover">
               <label>交给哪位审核人员
                 <select v-model="handoverUserId" required>
                   <option :value="null" disabled>{{ auditorsLoading ? '正在加载审核人员…' : '请选择接手的审核人员' }}</option>
-                  <option v-for="person in auditorCandidates" :key="person.id" :value="Number(person.id)">{{ person.name }}</option>
+                  <option v-for="person in auditorCandidates" :key="person.id" :disabled="Number(person.id) === Number(task.current_handler_id)" :value="Number(person.id)">{{ person.name }}</option>
                 </select>
               </label>
               <label>交班原因<textarea v-model.trim="handoverReason" maxlength="1000" placeholder="例如：今天请假，请同事接手继续审核" required /></label>
               <button class="primary-button" :disabled="handoverBusy || !handoverUserId || !handoverReason">{{ handoverBusy ? '提交中…' : '确认交班' }}</button>
             </form>
             <div class="handover-side">
-              <div v-if="handovers.length" class="handover-list"><article v-for="item in handovers" :key="item.id"><div><strong>{{ item.handover_no || `交班 ${item.id}` }}</strong><p>{{ handoverStatusLabel(item.status) }}</p></div><button v-if="item.allowed_actions?.includes('task.audit.takeover')" class="secondary-button" :disabled="handoverBusy" @click="takeover(item.id)">接手</button></article></div>
+              <div v-if="handovers.length" class="handover-list"><article v-for="item in handovers" :key="item.id"><div><strong>{{ item.handover_no || `交班 ${item.id}` }}</strong><p>{{ handoverStatusLabel(item.status) }}</p><p v-if="item.reason">{{ item.reason }}</p></div><button v-if="item.allowed_actions?.includes('task.audit.takeover')" class="secondary-button" :disabled="handoverBusy" @click="takeover(item.id)">接手</button></article></div>
               <p v-else class="muted-copy">暂无交班记录。</p>
-              <p v-if="!canHandover" class="muted-copy">只有当前正在审核这张任务的人员可以发起交班；如需批量交班，请到任务中心列表右上角的「审核交班」入口。</p>
+              <p v-if="!canHandover && !canManageAudit && !canTakeOver" class="muted-copy">只有当前正在审核这张任务的人员可以发起交班；如需批量交班，请到任务中心列表右上角的「审核交班」入口。</p>
             </div>
           </div>
         </section>
@@ -493,12 +519,12 @@ import { downloadAssetFileWithOriginalFilename } from '@/utils/assetFileDownload
 
 interface V8Task extends Record<string, unknown> {
   id: number; task_no: string; task_type: string; task_status: string; workflow_revision: number; workflow_contract_version: 2; allowed_actions: string[]
-  sku_code?: string; primary_sku_code?: string; product_name_snapshot?: string; current_handler_name?: string; designer_id?: number | string | null; designer_name?: string; creator_id?: number | string; creator_name?: string; owner_department?: string; owner_org_team?: string; business_lane?: string
+  sku_code?: string; primary_sku_code?: string; product_name_snapshot?: string; current_handler_id?: number | string | null; current_handler_name?: string; designer_id?: number | string | null; designer_name?: string; creator_id?: number | string; creator_name?: string; owner_department?: string; owner_org_team?: string; business_lane?: string
   requirement_description?: string; description?: string; design_requirement?: string; change_request?: string; note?: string; remark?: string; operation_note?: string; reference_file_refs?: ReferenceFile[]; updated_at?: string; due_at?: string; deadline_at?: string
 }
 interface ReferenceFile extends Record<string, unknown> { id?: number; asset_id?: string; ref_id?: string; file_name?: string; filename?: string; mime_type?: string; download_url?: string; preview_url?: string; url?: string }
 interface TaskEvent extends Record<string, unknown> { id?: number; event_type?: string; title?: string; operator_name?: string; actor_name?: string; created_at?: string; reason?: string; remark?: string }
-interface AuditHandover { id: number; handover_no?: string; status?: string; allowed_actions?: string[] }
+interface AuditHandover { id: number; reason?: string; handover_no?: string; status?: string; allowed_actions?: string[] }
 type WorkspaceMode = 'workflow' | 'defaultStyle' | 'resources' | 'attachments' | 'details' | 'history' | 'collaboration'
 
 const route = useRoute()
@@ -553,6 +579,12 @@ const handovers = ref<AuditHandover[]>([])
 const handoverUserId = ref<number | null>(null)
 const handoverReason = ref('')
 const handoverBusy = ref(false)
+const auditNotice = ref('')
+const auditError = ref('')
+const handoverUnavailable = ref(false)
+const adminAction = ref<'release' | 'reassign'>('reassign')
+const adminReason = ref('')
+const adminTarget = ref<number | null>(null)
 const assignDialogOpen = ref(false)
 const assignSubmitting = ref(false)
 const terminateDialogOpen = ref(false)
@@ -586,7 +618,7 @@ const {
   designers: auditorCandidates,
   loading: auditorsLoading,
   loadDesigners: loadAuditorCandidates,
-} = useDesignerOptions({ includeEmpty: false, autoLoad: false, workflowLane: 'audit', requiredActions: ['task.audit.decision'] })
+} = useDesignerOptions({ includeEmpty: false, autoLoad: false, workflowLane: 'audit', requiredActions: ['task.audit.decision', 'task.assign', 'task.reassign'] })
 const workflowDirty = ref(false)
 const defaultStyleBusy = ref(false)
 const defaultStyleDirty = ref(false)
@@ -668,7 +700,21 @@ const skuEditAccessLabel = computed(() => {
   if (canEditOwnSKUItems.value && !isTerminal.value) return '自己创建的未结单任务，可修改业务字段与成本；人工改价需填写原因'
   return '当前账号只读'
 })
+const pendingHandover = computed(() => handovers.value.find(item => item.status === 'pending_takeover'))
+const canTakeOver = computed(() => pendingHandover.value?.allowed_actions?.includes('task.audit.takeover'))
 const canHandover = computed(() => actionSet.value.has('task.audit.handover'))
+const canManageAudit = computed(() => actionSet.value.has('task.audit.manage_owner'))
+const canReleaseAudit = computed(() => actionSet.value.has('task.audit.release'))
+const ownsAudit = computed(() => actionSet.value.has('task.audit.approve') || actionSet.value.has('task.audit.decision'))
+const hasReviewer = computed(() => Number(task.value?.current_handler_id) > 0 || ownsAudit.value)
+const canClaimAudit = computed(() => !hasReviewer.value && !pendingHandover.value && !handoverUnavailable.value && actionSet.value.has('task.audit.claim'))
+const auditLabel = computed(() => {
+  if (ownsAudit.value) return '审核中 · 由你处理'
+  if (hasReviewer.value) return (task.value?.current_handler_name || '其他审核人') + '正在审核'
+  if (handoverUnavailable.value) return '交班状态加载失败'
+  if (pendingHandover.value) return canTakeOver.value ? '交班待你接手' : '交班待接手'
+  return '待领取审核'
+})
 const supportsAuditCollaboration = computed(() => task.value?.task_status === 'PendingAudit' && !isPlanning.value && !isRetouch.value)
 const canAssignDesigner = computed(() => {
   if (!task.value || isPlanning.value) return false
@@ -743,8 +789,12 @@ function skuCostPreviewSeed(item: Record<string, unknown>) {
     requiresManualReview: Boolean(item.requires_manual_review || trace.requires_manual_review),
   }
 }
-const canOperateResources = computed(() => !isPlanning.value && (actionSet.value.has('task.design.submit') || actionSet.value.has('task.audit.approve') || actionSet.value.has('task.audit.decision') || actionSet.value.has('task.reopen')))
-const currentOwner = computed(() => task.value?.current_handler_name || task.value?.designer_name || (isTerminal.value ? '已结单' : '等待指派'))
+const canOperateResources = computed(() => supportsAuditCollaboration.value
+  ? Boolean(ownsAudit.value || canClaimAudit.value || canTakeOver.value)
+  : !isPlanning.value && (actionSet.value.has('task.design.submit') || actionSet.value.has('task.reopen')))
+const currentOwner = computed(() => supportsAuditCollaboration.value
+  ? (hasReviewer.value ? task.value?.current_handler_name || (ownsAudit.value ? '我' : '审核人 #' + task.value?.current_handler_id) : auditLabel.value)
+  : task.value?.current_handler_name || task.value?.designer_name || (isTerminal.value ? '已结单' : '等待指派'))
 const ownerOrg = computed(() => [task.value?.owner_department, task.value?.owner_org_team].filter(Boolean).join(' · ') || '未设置')
 const ownerInitial = computed(() => ['等待指派', '已结单'].includes(currentOwner.value) ? (isTerminal.value ? '✓' : '待') : currentOwner.value.trim().slice(0, 1))
 /** Hero 四宫格随任务类型变化：策划类无处理人/截止时间，改展示 SKU 数量与创建信息。 */
@@ -837,19 +887,29 @@ const resourceCostSummary = computed(() => {
   const min = Math.min(...values); const max = Math.max(...values)
   return min === max ? `¥${min.toFixed(2)}` : `¥${min.toFixed(2)} ～ ¥${max.toFixed(2)}`
 })
-const currentStageTitle = computed(() => ({ Draft: '等待完善', PendingAssign: '等待指派', Assigned: '准备开始', InProgress: isRetouch.value ? '修图处理中' : '设计处理中', PendingAudit: '等待审核', Completed: '任务已结单', Archived: '任务已归档', Cancelled: '任务已终止', Blocked: '任务被阻塞' }[task.value?.task_status || ''] || '任务处理中'))
+const currentStageTitle = computed(() => ({ Draft: '等待完善', PendingAssign: '等待指派', Assigned: '准备开始', InProgress: isRetouch.value ? '修图处理中' : '设计处理中', PendingAudit: auditLabel.value, Completed: '任务已结单', Archived: '任务已归档', Cancelled: '任务已终止', Blocked: '任务被阻塞' }[task.value?.task_status || ''] || '任务处理中'))
 const currentStageDescription = computed(() => {
   if (canRestoreTask.value) return '需要继续制作时，可恢复原任务并沿用现有 SKU。'
   if (task.value?.task_status === 'Cancelled' && !isPlanning.value) return '如需继续此任务，请联系终止人或任务管理员核对。'
   if (task.value?.task_status === 'InProgress' && !isRetouch.value) return '设计人员先确定每个 SKU 是单图还是套装，并提交一份可编辑源文件。'
-  if (task.value?.task_status === 'PendingAudit') return '审核人员按设计确认的单图/套装模式上传最终成品，必要时替换源文件。'
+  if (supportsAuditCollaboration.value) {
+    if (ownsAudit.value) return '可继续上传成品、通过或打回。暂时无法处理时，请释放领取或交班。'
+    if (canTakeOver.value) return '请先查看交班记录，确认接手后即可继续审核。'
+    if (handoverUnavailable.value) return '请刷新任务后再试。'
+    if (canClaimAudit.value) return '查看文件不会领取任务。准备处理时，请点击「领取并进入审核」。'
+    return '可查看任务文件和处理记录，只有当前审核人可以提交。'
+  }
   if (isPlanning.value) return 'SKU 与策划信息已经生成，可筛选结果或导出留档。'
   if (isRetouch.value && task.value?.task_status === 'InProgress') return '修图人员提交最终成品后，任务直接结单。'
   return '在这里查看任务全貌、资源与最新处理动态。'
 })
 const workflowButtonLabel = computed(() => {
   if (actionSet.value.has('task.reopen')) return '修改结单文件'
-  if (task.value?.task_status === 'PendingAudit') return '进入审核工作台'
+  if (supportsAuditCollaboration.value) {
+    if (handoverBusy.value) return '处理中…'
+    if (ownsAudit.value) return '继续审核'
+    return canTakeOver.value ? '查看交班并接手' : '领取并进入审核'
+  }
   if (isRetouch.value) return '提交修图成品'
   if (task.value?.task_status === 'Completed') return '查看结单资源'
   return '进入设计提交'
@@ -894,6 +954,11 @@ const friendlyEventTitles: Record<string, string> = {
   'task.reassigned': '任务负责人已调整',
   'task.reference.asset.finalized': '参考资料已关联',
   'task.design.submitted': '设计已提交审核',
+  'task.audit.claimed': '已领取审核',
+  'task.audit.released': '已释放审核，退回待领取',
+  'task.audit.reassigned': '已调整审核人',
+  'task.audit.handed_over': '审核已交班',
+  'task.audit.taken_over': '已接手审核',
   'task.audit.approved': '审核通过并已结单',
   'task.audit.returned_to_design': '审核已打回设计',
   'task.completed': '任务已结单',
@@ -947,13 +1012,18 @@ async function refreshReferencePreviews() {
 }
 
 watch(taskId, () => {
+  adminReason.value = auditError.value = auditNotice.value = handoverReason.value = ''
+  adminTarget.value = handoverUserId.value = null
+  handovers.value = []
   restoreDialogOpen.value = false
   restoreStatus.value = ''
 })
 
+let detailRequest = 0
 async function load() {
+  const currentRequest = ++detailRequest
   if (!Number.isInteger(taskId.value) || taskId.value <= 0) { error.value = '任务 ID 无效。'; return }
-  loading.value = true; error.value = ''; bundleError.value = ''
+  loading.value = true; error.value = ''; bundleError.value = ''; auditNotice.value = ''
   legacyAssets.value = []
   costReconciliations.value = {}
   planningResult.value = null
@@ -962,12 +1032,19 @@ async function load() {
       tasksApi.getDetail(String(taskId.value)),
       tasksApi.getById(String(taskId.value)),
     ])
+    if (currentRequest !== detailRequest) return
     const envelope = unwrap<Record<string, unknown>>(detailResponse) || {}
     const taskContract = unwrap<Record<string, unknown>>(taskResponse) || {}
     aggregate.value = envelope
     const merged = { ...taskContract, ...mergeDetailEnvelopeIntoTaskRaw(envelope) }
     if (!Array.isArray(merged.allowed_actions) && Array.isArray(taskContract.allowed_actions)) {
       merged.allowed_actions = taskContract.allowed_actions
+    }
+    if (merged.task_status === 'PendingAudit' && taskContract.task_status === 'PendingAudit' && Array.isArray(taskContract.allowed_actions)) {
+      merged.allowed_actions = taskContract.allowed_actions
+      merged.workflow_revision = taskContract.workflow_revision
+      merged.current_handler_id = taskContract.current_handler_id ?? null
+      if (taskContract.current_handler_name) merged.current_handler_name = taskContract.current_handler_name
     }
     task.value = merged as V8Task
     const aggregateEvents = Array.isArray(envelope.events) ? envelope.events as TaskEvent[] : []
@@ -982,6 +1059,7 @@ async function load() {
       supportsAuditCollaboration.value ? tasksApi.listAuditHandovers(String(taskId.value)).catch(() => null) : Promise.resolve(null),
       task.value.task_type === 'sku_planning' ? planningSkuApi.getTask(taskId.value) : Promise.resolve(null),
     ])
+    if (currentRequest !== detailRequest) return
     bundle.value = nextBundle
     if (nextBundle) {
       const reconciled = await Promise.all(nextBundle.groups.map(async (group) => {
@@ -991,6 +1069,7 @@ async function load() {
           return null
         }
       }))
+      if (currentRequest !== detailRequest) return
       costReconciliations.value = Object.fromEntries(
         reconciled.filter((item): item is readonly [number, ProductCostReconciliation] => Boolean(item)),
       )
@@ -998,17 +1077,28 @@ async function load() {
     if (nextBundle && !nextBundle.groups.some((group) => group.working_revision || group.finalized_revision)) {
       await loadLegacyAssets()
     }
+    if (currentRequest !== detailRequest) return
     planningResult.value = nextPlanningResult
     events.value = unwrapCollection<TaskEvent>(eventResponse, aggregateEvents)
+    handoverUnavailable.value = supportsAuditCollaboration.value && handoverResponse == null
     handovers.value = unwrapCollection<AuditHandover>(handoverResponse)
-  } catch (cause) { error.value = cause instanceof Error ? cause.message : '任务加载失败。' }
-  finally { loading.value = false }
+  } catch (cause) {
+    if (currentRequest === detailRequest) error.value = cause instanceof Error ? cause.message : '任务加载失败。'
+  } finally {
+    if (currentRequest === detailRequest) loading.value = false
+  }
 }
 function goBack() { void goBackTo(router, returnTarget.value) }
 function openWorkspace(mode: WorkspaceMode) {
   workspaceReturnFocus.value = document.activeElement instanceof HTMLElement ? document.activeElement : null
   workspaceMode.value = mode
-  if (mode === 'collaboration' && canHandover.value && !auditorCandidates.value.length) void loadAuditorCandidates()
+  if (mode === 'collaboration') {
+    auditError.value = ''
+    adminTarget.value = handoverUserId.value = null
+    adminReason.value = handoverReason.value = ''
+    adminAction.value = 'reassign'
+    if ((canHandover.value || canManageAudit.value) && !auditorCandidates.value.length) void loadAuditorCandidates()
+  }
   void nextTick(() => focusWorkspaceInitial())
 }
 function openTaskEditor() {
@@ -1283,8 +1373,66 @@ function handleWorkspaceKeydown(event: KeyboardEvent) {
   else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus() }
 }
 async function onWorkflowUpdated(next: ResourceBundle) { workflowDirty.value = false; bundle.value = next; closeWorkspace(); await load() }
-async function submitHandover() { if (!handoverUserId.value || !handoverReason.value || handoverBusy.value) return; handoverBusy.value = true; error.value = ''; try { await tasksApi.auditHandover(String(taskId.value),{ to_auditor_id:handoverUserId.value,reason:handoverReason.value }); handoverReason.value=''; await load() } catch(cause) { error.value=cause instanceof Error?cause.message:'审核交班失败。' } finally { handoverBusy.value=false } }
-async function takeover(handoverId:number) { if(handoverBusy.value)return; handoverBusy.value=true; error.value=''; try{await tasksApi.auditTakeover(String(taskId.value),{handover_id:handoverId});await load()}catch(cause){error.value=cause instanceof Error?cause.message:'接手任务失败。'}finally{handoverBusy.value=false} }
+async function runAuditAction(request: (id: string) => Promise<unknown>, success: string, enter = false) {
+  if (handoverBusy.value || loading.value || !supportsAuditCollaboration.value) return
+  const id = taskId.value
+  handoverBusy.value = true
+  auditError.value = auditNotice.value = error.value = ''
+  try {
+    await request(String(id))
+    if (taskId.value !== id) return
+    if (workspaceMode.value === 'collaboration') closeWorkspace()
+    adminReason.value = handoverReason.value = ''
+    adminTarget.value = handoverUserId.value = null
+    await load()
+    if (taskId.value !== id) return
+    auditNotice.value = success
+    if (enter && !error.value && ownsAudit.value && bundle.value && bundle.value.workflow_revision === task.value?.workflow_revision) {
+      await nextTick()
+      openWorkspace('workflow')
+    }
+  } catch (cause) {
+    if (taskId.value !== id) return
+    await load()
+    if (taskId.value !== id) return
+    const message = workspaceMode.value !== 'collaboration' && !ownsAudit.value && hasReviewer.value
+      ? auditLabel.value + '，请查看最新状态。'
+      : resolveApiUserMessage(cause, { fallback: '审核操作未完成，请确认最新状态后重试。' })
+    if (workspaceMode.value === 'collaboration') auditError.value = message
+    else error.value = message
+  } finally {
+    handoverBusy.value = false
+  }
+}
+function enterWorkflow() {
+  if (loading.value || handoverBusy.value) return
+  if (!supportsAuditCollaboration.value || ownsAudit.value) return openWorkspace('workflow')
+  if (canTakeOver.value) return openWorkspace('collaboration')
+  if (canClaimAudit.value) void runAuditAction(id => tasksApi.claimModule(id, 'audit'), '已领取审核。关闭工作台后仍由你处理。', true)
+}
+function releaseOwnAudit() {
+  const revision = task.value?.workflow_revision
+  if (!canReleaseAudit.value || revision == null || !window.confirm('释放后，其他审核人员可以领取这条任务。已上传的文件不会被删除。确认释放？')) return
+  void runAuditAction(id => tasksApi.changeAuditOwner(id, { action: 'release', expected_workflow_revision: revision }), '已释放领取，任务回到待领取列表。')
+}
+function manageAudit() {
+  const revision = task.value?.workflow_revision
+  if (!canManageAudit.value || revision == null || !adminReason.value || (adminAction.value === 'reassign' && !adminTarget.value)) return
+  void runAuditAction(id => tasksApi.changeAuditOwner(id, {
+    action: adminAction.value,
+    expected_workflow_revision: revision,
+    ...(adminAction.value === 'reassign' && adminTarget.value ? { to_auditor_id: adminTarget.value } : {}),
+    reason: adminReason.value,
+  }), adminAction.value === 'release' ? '已退回待领取列表。' : '已更新审核人。')
+}
+function submitHandover() {
+  const target = handoverUserId.value
+  if (!target || !handoverReason.value || !canHandover.value) return
+  void runAuditAction(id => tasksApi.auditHandover(id, { to_auditor_id: target, reason: handoverReason.value }), '已交班，等待指定审核人接手。')
+}
+function takeover(handoverId: number) {
+  void runAuditAction(id => tasksApi.auditTakeover(id, { handover_id: handoverId }), '已接手审核。', true)
+}
 function confirmWorkflowLeave() {
   if (defaultStyleBusy.value) return false
   return (!workflowDirty.value && !defaultStyleDirty.value) || window.confirm('当前资源区还有未提交修改，确定离开吗？')

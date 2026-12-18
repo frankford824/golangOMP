@@ -6,6 +6,8 @@ export const OPERATION_EVENT_TYPE_LABELS: Record<string, string> = {
   'task.created': '任务已创建',
   'task.status.changed': '任务状态已变更',
   'task.audit.claimed': '已领取审核',
+  'task.audit.released': '已释放审核',
+  'task.audit.reassigned': '已调整审核人',
   'task.audit.approved': '审核已通过',
   'task.audit.rejected': '审核已驳回',
   'task.audit.transferred': '审核已转交',

@@ -6,7 +6,7 @@ import { DataScopeEnum, RoleEnum } from '@/types'
 import { usePermissionsStore } from '@/stores/permissions'
 
 const mocks = vi.hoisted(() => ({
-  getById: vi.fn(), getDetail: vi.fn(), listTaskEvents: vi.fn(), listAuditHandovers: vi.fn(), auditHandover: vi.fn(), auditTakeover: vi.fn(), patchBusinessInfo: vi.fn(), patchSkuItem: vi.fn(), patchSkuItemCostInfo: vi.fn(), getSkuItemCostSync: vi.fn(), cancel: vi.fn(), restore: vi.fn(),
+  claimModule: vi.fn(), changeAuditOwner: vi.fn(), getById: vi.fn(), getDetail: vi.fn(), listTaskEvents: vi.fn(), listAuditHandovers: vi.fn(), auditHandover: vi.fn(), auditTakeover: vi.fn(), patchBusinessInfo: vi.fn(), patchSkuItem: vi.fn(), patchSkuItemCostInfo: vi.fn(), getSkuItemCostSync: vi.fn(), cancel: vi.fn(), restore: vi.fn(),
   taskBundle: vi.fn(), uploadReference: vi.fn(), replaceReference: vi.fn(), getPlanning: vi.fn(), downloadPlanning: vi.fn(), getDesigners: vi.fn(), listAssets: vi.fn(), resolveAssetDownload: vi.fn(), runRetouchBatchDownload: vi.fn(), push: vi.fn(), back: vi.fn(), route: { params: { id: '41' } },
 }))
 vi.mock('@/services/api/tasksApi', () => ({ tasksApi: mocks }))
@@ -147,6 +147,8 @@ describe('TaskDetailV8View business context', () => {
     mocks.taskBundle.mockResolvedValue(bundle)
     mocks.listTaskEvents.mockResolvedValue({ data: { data: { items: [{ id: 1, event_type: 'task.updated', title: '审核已领取', created_at: '2026-07-16' }] } } })
     mocks.listAuditHandovers.mockResolvedValue({ data: { data: { items: [{ id: 9, handover_no: 'HO-9', status: 'pending_takeover', allowed_actions: ['task.audit.takeover'] }] } } })
+    mocks.claimModule.mockResolvedValue({})
+    mocks.changeAuditOwner.mockResolvedValue({})
     mocks.auditHandover.mockResolvedValue({})
     mocks.auditTakeover.mockResolvedValue({})
     mocks.patchBusinessInfo.mockResolvedValue({})
@@ -248,10 +250,11 @@ describe('TaskDetailV8View business context', () => {
     await flushPromises()
 
     expect(mocks.getById).toHaveBeenCalledWith('41')
-    expect(wrapper.findAll('button').some((item) => item.text() === '进入审核工作台')).toBe(true)
+    expect(wrapper.findAll('button').some((item) => item.text() === '继续审核')).toBe(true)
   })
 
   it('uses item-level takeover actions instead of broad task audit permission', async () => {
+    mocks.getById.mockResolvedValue({ data: { data: { ...baseTask, allowed_actions: [] } } })
     mocks.getDetail.mockResolvedValue({ data: { data: { task: { ...baseTask, allowed_actions: ['task.audit.approve'] }, task_detail: {}, reference_file_refs: baseTask.reference_file_refs } } })
     mocks.listAuditHandovers.mockResolvedValue({ data: { data: [{ id: 9, handover_no: 'HO-9', status: 'pending_takeover', allowed_actions: [] }] } })
     const wrapper = mountView()
@@ -273,7 +276,7 @@ describe('TaskDetailV8View business context', () => {
     expect(wrapper.text()).toContain('定制需求')
     expect(wrapper.text()).toContain('按客户包装尺寸定制')
     expect(wrapper.text()).toContain('四步流程')
-    await wrapper.findAll('button').find((item) => item.text() === '进入审核工作台')?.trigger('click')
+    await wrapper.findAll('button').find((item) => item.text() === '继续审核')?.trigger('click')
     expect(bodyText()).toContain('审核动作')
   })
 
@@ -925,13 +928,115 @@ describe('TaskDetailV8View business context', () => {
     expect(wrapper.text()).toContain('设计阶段不上传成品')
   })
 
+  function setAuditTask(actions: string[], owner: number | null = null, revision = 3) {
+    const task = { ...baseTask, allowed_actions: actions, current_handler_id: owner, current_handler_name: owner ? '审核甲' : '', workflow_revision: revision }
+    mocks.getById.mockResolvedValue({ data: { data: task } })
+    mocks.getDetail.mockResolvedValue({ data: { data: { task } } })
+    mocks.listAuditHandovers.mockResolvedValue({ data: { data: [] } })
+    mocks.taskBundle.mockResolvedValue({ ...bundle, workflow_revision: revision })
+  }
+
+  it('does not claim on view and waits for fresh ownership before opening the editor', async () => {
+    setAuditTask(['task.audit.claim'])
+    const wrapper = mountView()
+    await flushPromises()
+    expect(mocks.claimModule).not.toHaveBeenCalled()
+    const button = wrapper.get('.resource-rail footer button')
+    expect(button.text()).toBe('领取并进入审核')
+    let finish!: () => void
+    mocks.claimModule.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve }))
+    await button.trigger('click')
+    await button.trigger('click')
+    expect(mocks.claimModule).toHaveBeenCalledExactlyOnceWith('41', 'audit')
+    expect(bodyText()).not.toContain('审核动作')
+    setAuditTask(['task.audit.approve', 'task.audit.release'], 5, 4)
+    finish()
+    await flushPromises()
+    expect(bodyText()).toContain('审核动作')
+    expect(wrapper.text()).toContain('继续审核')
+    wrapper.unmount()
+  })
+
+  it('refreshes a lost claim and leaves the other reviewer’s files read only', async () => {
+    setAuditTask(['task.audit.claim'])
+    const wrapper = mountView()
+    await flushPromises()
+    setAuditTask([], 8, 4)
+    mocks.claimModule.mockRejectedValueOnce(new Error('conflict'))
+    await wrapper.get('.resource-rail footer button').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('审核甲正在审核')
+    expect(wrapper.text()).toContain('SKU 资源总览')
+    expect(wrapper.find('.resource-rail footer button').exists()).toBe(false)
+    expect(bodyText()).not.toContain('审核动作')
+    wrapper.unmount()
+  })
+
+  it('releases only on confirmation and sends the displayed version', async () => {
+    setAuditTask(['task.audit.approve', 'task.audit.release'], 5)
+    const wrapper = mountView()
+    await flushPromises()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+    const button = wrapper.findAll('button').find(b => b.text() === '释放领取')!
+    await button.trigger('click')
+    expect(mocks.changeAuditOwner).not.toHaveBeenCalled()
+    setAuditTask(['task.audit.claim'], null, 4)
+    await button.trigger('click')
+    await flushPromises()
+    expect(mocks.changeAuditOwner).toHaveBeenCalledExactlyOnceWith('41', { action: 'release', expected_workflow_revision: 3 })
+    expect(wrapper.text()).toContain('领取并进入审核')
+    confirm.mockRestore()
+    wrapper.unmount()
+  })
+
+  it('allows an assignment administrator to select an auditor and records a reason even on version zero', async () => {
+    const permissions = usePermissionsStore()
+    permissions.setCurrentUser({ id: '9', name: '管理员', role: RoleEnum.OPS, departmentId: '', groupId: '', dataScope: DataScopeEnum.GLOBAL, permissions: [] })
+    permissions.actions = ['task.assign']
+    setAuditTask(['task.audit.manage_owner'], 8, 0)
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.findAll('button').find(b => b.text() === '管理审核人')!.trigger('click')
+    await flushPromises()
+    expect(mocks.getDesigners).toHaveBeenCalledWith({ workflowLane: 'audit' })
+    const form = dialog().querySelector<HTMLFormElement>('.handover-form')!
+    const target = form.querySelectorAll('select')[1]!
+    target.value = '99'
+    target.dispatchEvent(new Event('change'))
+    const reason = form.querySelector('textarea')!
+    reason.value = '临时换班'
+    reason.dispatchEvent(new Event('input'))
+    await flushPromises()
+    form.dispatchEvent(new Event('submit'))
+    await flushPromises()
+    expect(mocks.changeAuditOwner).toHaveBeenCalledWith('41', { action: 'reassign', expected_workflow_revision: 0, to_auditor_id: 99, reason: '临时换班' })
+    wrapper.unmount()
+  })
+
+  it('reserves pending handovers for their named recipient', async () => {
+    setAuditTask(['task.audit.claim'])
+    mocks.listAuditHandovers.mockResolvedValue({ data: { data: [{ id: 7, status: 'pending_takeover', reason: '接班核对', allowed_actions: ['task.audit.takeover'] }] } })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('领取并进入审核')
+    await wrapper.get('.resource-rail footer button').trigger('click')
+    expect(bodyText()).toContain('接班核对')
+    expect(mocks.claimModule).not.toHaveBeenCalled()
+    setAuditTask(['task.audit.approve', 'task.audit.release'], 5, 4)
+    dialog().querySelector<HTMLButtonElement>('.handover-list button')!.click()
+    await flushPromises()
+    expect(mocks.auditTakeover).toHaveBeenCalledExactlyOnceWith('41', { handover_id: 7 })
+    expect(bodyText()).toContain('审核动作')
+    wrapper.unmount()
+  })
+
   it('keeps one primary entry for each task-detail operation', async () => {
     mocks.getDetail.mockResolvedValue({ data: { data: { task: baseTask, task_detail: {}, reference_file_refs: baseTask.reference_file_refs } } })
     const wrapper = mountView()
     await flushPromises()
 
     const labels = wrapper.findAll('button').map((button) => button.text().trim())
-    expect(labels.filter((label) => label === '进入审核工作台')).toHaveLength(1)
+    expect(labels.filter((label) => label === '继续审核')).toHaveLength(1)
     expect(labels.filter((label) => label === '审核协作')).toHaveLength(1)
     expect(labels.filter((label) => label === '完整任务信息')).toHaveLength(1)
     expect(labels.filter((label) => label.includes('SKU 资源总览'))).toHaveLength(1)

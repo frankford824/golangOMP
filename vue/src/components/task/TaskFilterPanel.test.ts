@@ -15,6 +15,7 @@ vi.mock('@/composables/useTaskFilterOptions', async () => {
   return {
     useTaskFilterOptions: () => ({
       creatorOptions: ref([]),
+      auditorOptions: ref([]),
       assigneeOptions: ref([]),
       ownerDepartmentOptions: computed(() => optionsState.departments),
       ownerTeamOptions: ref([]),
@@ -84,14 +85,54 @@ describe('TaskFilterPanel', () => {
 
   it('groups business filters in a drawer-friendly layout and exposes an explicit close action', async () => {
     const wrapper = mount(TaskFilterPanel, { props: { filters: filters(), keyword: '' } })
-    expect(wrapper.findAll('.filter-section h3').map((item) => item.text())).toEqual(['任务属性', '组织归属', '相关人员', '创建时间', '精确查找'])
+    expect(wrapper.findAll('.filter-section h3').map((item) => item.text())).toEqual(['任务属性', '组织与人员', '创建时间'])
     await wrapper.get('.filter-heading button').trigger('click')
     expect(wrapper.emitted('close')).toHaveLength(1)
   })
 
-  it('uses named status chips for accessible multi-status filtering', async () => {
+  it('offers ten single nodes and applies audit progress and reviewer as one draft', async () => {
+    const wrapper = mount(TaskFilterPanel, { props: { filters: filters() } })
+    expect(wrapper.findAll('.status-option')).toHaveLength(10)
+    expect(wrapper.find('.audit-filters').exists()).toBe(false)
+    await buttonByText(wrapper, '审核').trigger('click')
+    const select = wrapper.findAllComponents(NSelect).find(item => item.attributes('aria-label') === '当前审核人')!
+    select.vm.$emit('update:value', '12')
+    await wrapper.vm.$nextTick()
+    expect(buttonByText(wrapper, '审核中').attributes('aria-pressed')).toBe('true')
+    expect(wrapper.emitted('apply')).toBeUndefined()
+    await buttonByText(wrapper, '应用筛选').trigger('click')
+    expect(wrapper.emitted('apply')?.[0]?.[2]).toMatchObject({ progress: 'claimed', reviewer: '12' })
+  })
+
+  it('restores the committed reviewer and removes impossible combinations on node changes', async () => {
+    const original = filters()
+    original.status = ['PendingAudit']
+    const wrapper = mount(TaskFilterPanel, { props: { filters: original, node: { stage: '', progress: 'claimed', reviewer: '9' } } })
+    expect(buttonByText(wrapper, '审核中').attributes('aria-pressed')).toBe('true')
+    for (const name of ['待领取', '交班待接手']) {
+      await buttonByText(wrapper, name).trigger('click')
+      expect(wrapper.find('.auditor-picker').exists()).toBe(false)
+    }
+    await buttonByText(wrapper, '修图中').trigger('click')
+    expect(wrapper.find('.audit-filters').exists()).toBe(false)
+    await buttonByText(wrapper, '应用筛选').trigger('click')
+    expect(wrapper.emitted('apply')?.[0]?.[0]).toMatchObject({ status: ['InProgress'] })
+    expect(wrapper.emitted('apply')?.[0]?.[2]).toMatchObject({ stage: 'retouch', progress: '', reviewer: '' })
+    expect(original.status).toEqual(['PendingAudit'])
+  })
+
+  it('keeps multiple lifecycle states without leaking a single audit filter', async () => {
+    const wrapper = mount(TaskFilterPanel, { props: { filters: filters() } })
+    for (const label of ['审核', '交班待接手', '多选', '已指派', '应用筛选']) {
+      await buttonByText(wrapper, label).trigger('click')
+    }
+    expect(wrapper.emitted('apply')?.[0]?.[0]).toMatchObject({ status: ['PendingAudit', 'Assigned'] })
+    expect(wrapper.emitted('apply')?.[0]?.[2]).toMatchObject({ progress: '', reviewer: '' })
+  })
+
+  it('uses named node buttons for accessible status filtering', async () => {
     const wrapper = mount(TaskFilterPanel, { props: { filters: filters(), keyword: '' } })
-    const pendingAudit = wrapper.findAll('.status-option').find((item) => item.text() === '待审核')
+    const pendingAudit = wrapper.findAll('.status-option').find((item) => item.text() === '审核')
     expect(pendingAudit?.attributes('aria-pressed')).toBe('false')
 
     await pendingAudit!.trigger('click')

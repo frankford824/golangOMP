@@ -337,6 +337,13 @@ export const tasksApi = {
 
   // ─── 审核流程 ──────────────────────────────────────────────────────────────
 
+  changeAuditOwner: (id: string, payload: {
+    action: 'release' | 'reassign'
+    expected_workflow_revision: number
+    to_auditor_id?: number
+    reason?: string
+  }) => http.post('/v1/tasks/' + encodeURIComponent(id) + '/audit/ownership', payload),
+
   /**
    * 审核交班
    * POST /v1/tasks/{id}/audit/handover

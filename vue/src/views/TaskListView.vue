@@ -45,13 +45,6 @@
       <TaskCenterTabs :active="visibleTab" @select="openTaskCenterTab" />
       </DesktopSlot>
       <template v-if="!draftsSelected">
-      <div v-if="activeTab === 'all' || activeTab === 'mine'" class="node-filter" role="group" aria-label="当前节点">
-        <span>当前节点</span>
-        <button v-for="node in visibleNodes" :key="node.value" type="button"
-          :aria-pressed="currentNode === node.value" @click="selectNode(node.value)">{{ node.label }}</button>
-      </div>
-      <TaskAuditFilters v-if="currentNode === 'PendingAudit'" ref="auditFilters"
-        :state="auditState" :auditor-id="auditorId" @change="filterAudit" />
       <div class="toolbar">
         <BaseButton v-if="oaEnabled && showAuditHandoverEntry" size="sm" variant="secondary"
           :disabled="batchAuditHandoverSubmitting" @click="openAuditHandoverCenter()">审核交班</BaseButton>
@@ -128,10 +121,12 @@
     <Teleport to="body">
       <div v-if="advancedFilterOpen" class="task-filter-drawer-layer">
         <button class="task-filter-backdrop" aria-label="关闭高级筛选" @click="advancedFilterOpen = false" />
-        <aside class="task-filter-drawer" role="dialog" aria-modal="true" aria-label="高级筛选">
+        <aside ref="filterDialog" class="task-filter-drawer" role="dialog" aria-modal="true" aria-label="高级筛选">
           <TaskFilterPanel
-            :filters="filters"
-            :keyword="searchKeyword"
+            :filters="drawerFilters"
+            :node="{ stage: processingStage, progress: auditState, reviewer: auditorId, reviewerLabel: reviewerName }"
+            :mine="activeTab === 'mine'"
+            :keyword="quickKeyword"
             @apply="onFilterApply"
             @reset="onFilterReset"
             @close="advancedFilterOpen = false"
@@ -697,7 +692,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onBeforeUnmount, onMounted, onDeactivated, nextTick, reactive, watch, defineAsyncComponent } from 'vue'
+import { ref, computed, onBeforeUnmount, onMounted, onActivated, onDeactivated, nextTick, reactive, watch, defineAsyncComponent } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useTasksStore } from '@/stores/tasks'
 import { usePermissionsStore } from '@/stores/permissions'
@@ -705,7 +700,7 @@ import TaskCostSpecificationPanel from '@/components/cost/TaskCostSpecificationP
 import type { ActiveTaskStatus, Task, TaskAuditState, TaskSkuItem } from '@/domain/types/task'
 import { isDoneStatus, shouldShowDesignerMetaOnTaskCenterCard } from '@/domain/task-actions'
 import { usePermission } from '@/composables/usePermission'
-import type { TaskListFilters } from '@/components/task/TaskFilterPanel.vue'
+import type { NodeFilters, TaskListFilters } from '@/components/task/TaskFilterPanel.vue'
 import TaskFilterPanel from '@/components/task/TaskFilterPanel.vue'
 import { oaEnabled, useOAAccess } from '@/oa/access'
 import DesktopSlot from '@/oa/components/DesktopSlot.vue'
@@ -717,7 +712,7 @@ import TaskTypeBadge from '@/components/task/TaskTypeBadge.vue'
 import TaskMainStatusBadge from '@/components/business/TaskMainStatusBadge.vue'
 import TaskStatusTag from '@/components/task/TaskStatusTag.vue'
 import TaskCard from '@/components/task/TaskCard.vue'
-import TaskAuditFilters from '@/components/task/TaskAuditFilters.vue'
+import { useModalA11y } from '@/composables/useModalA11y'
 import AsyncStateWrapper from '@/components/base/AsyncStateWrapper.vue'
 import BaseButton from '@/components/base/BaseButton.vue'
 import BaseInput from '@/components/base/BaseInput.vue'
@@ -746,7 +741,7 @@ import { getTaskOwnershipDisplay } from '@/domain/task-ownership'
 import { formatTaskActionDenyMessage } from '@/domain/task-action-deny'
 import { taskCreatorDisplayName, taskDesignerDisplayName } from '@/domain/task-actors'
 import { getTaskCenterCardStatusLabel } from '@/domain/task-center-card-status'
-import { expandTaskListStatusFilter } from '@/domain/task-list-status-filter'
+import { auditProgressOptions, expandTaskListStatusFilter, taskNodeLabels, taskTypeOptions, type ProcessingStage } from '@/domain/task-list-status-filter'
 import { TASK_PRIORITY_OPTIONS } from '@/domain/task-priority'
 import {
   canClaimTaskFromCenter,
@@ -876,6 +871,8 @@ const auditHandoverSelectedCandidateIds = reactive(new Set<number>())
 const batchAuditHandoverResultItems = ref<BatchAuditHandoverResultItem[]>([])
 const refreshingList = ref(false)
 const advancedFilterOpen = ref(false)
+const filterDialog = ref<HTMLElement | null>(null)
+useModalA11y(advancedFilterOpen, filterDialog, { onEsc: () => { advancedFilterOpen.value = false } })
 const claimingTaskId = ref<string | null>(null)
 const batchItemsModalTask = ref<Task | null>(null)
 const batchItemsModalOpen = computed({
@@ -1055,21 +1052,7 @@ const filters = ref<TaskListFilters>({
 })
 const quickKeyword = ref(searchKeyword.value)
 const quickPriority = ref('')
-const taskNodes = [
-  { label: '全部', value: '' },
-  { label: '待指派', value: 'PendingAssign' },
-  { label: '已指派', value: 'Assigned' },
-  { label: '设计中', value: 'design' },
-  { label: '修图中', value: 'retouch' },
-  { label: '审核', value: 'PendingAudit' },
-  { label: '已结单', value: 'Completed' },
-  { label: '阻塞', value: 'Blocked' },
-] as const
-type TaskNode = typeof taskNodes[number]['value']
-const visibleNodes = computed(() => activeTab.value === 'mine'
-  ? taskNodes.filter(node => node.value !== 'Completed')
-  : taskNodes)
-function processingNode(value: unknown) {
+function processingNode(value: unknown): ProcessingStage {
   return value === 'design' || value === 'retouch' ? value : ''
 }
 const processingStage = ref(processingNode(route.query.node))
@@ -1089,54 +1072,50 @@ function auditFiltersFromQuery(query: Record<string, unknown>) {
   else if (state === 'unclaimed' || state === 'claimed' || state === 'handover') progress = state
   return { progress, id }
 }
-const auditFilters = ref<InstanceType<typeof TaskAuditFilters> | null>(null)
+const reviewerName = ref('')
+const drawerFilters = computed<TaskListFilters>(() => ({
+  ...filters.value,
+  priority: quickPriority.value,
+  status: currentNode.value === 'PendingAudit' ? ['PendingAudit'] : filters.value.status,
+}))
 function refreshTaskCenter() {
-  void auditFilters.value?.refresh()
   void refreshList(true)
 }
 const initialAudit = auditFiltersFromQuery(route.query)
 const auditState = ref(initialAudit.progress)
 const auditorId = ref(initialAudit.id)
 function resetAuditFilters() {
+  reviewerName.value = ''
   auditState.value = ''
   auditorId.value = ''
-}
-function filterAudit(state: TaskAuditState | '', id: string) {
-  auditState.value = state
-  auditorId.value = id
-  applyQuickFilters()
-}
-
-function selectNode(node: TaskNode) {
-  resetAuditFilters()
-  const processing = node === 'design' || node === 'retouch'
-  processingStage.value = processing ? node : ''
-  const status: ActiveTaskStatus | '' = processing ? 'InProgress' : node
-  const type = filters.value.taskType
-  const resetType = (node === 'retouch' && type !== 'RETOUCH_TASK') ||
-    (node === 'design' && !['ORIGINAL_PRODUCT_DEV', 'NEW_PRODUCT_DEV'].includes(type)) ||
-    (node === 'PendingAudit' && ['RETOUCH_TASK', 'SKU_PLANNING'].includes(type))
-  filters.value = { ...filters.value, status: status ? [status] : [], taskType: resetType ? '' : type }
-  operationalBucket.value = ''
-  applyQuickFilters()
 }
 const quickPriorityOptions: BaseSelectOption[] = [
   { label: '全部优先级', value: '' },
   ...TASK_PRIORITY_OPTIONS,
 ]
-type ActiveFilterKey = 'keyword' | 'operationalBucket' | keyof TaskListFilters
-const statusDisplay: Partial<Record<ActiveTaskStatus, string>> = { Draft: '草稿', PendingAssign: '待指派', Assigned: '已指派', InProgress: '进行中', PendingAudit: '待审核', Completed: '已结单', Archived: '已归档', Cancelled: '已取消', Blocked: '阻塞' }
+type ActiveFilterKey = 'keyword' | 'operationalBucket' | 'auditState' | 'auditorId' | keyof TaskListFilters
 const activeFilterChips = computed(() => {
   const chips: Array<{ key: ActiveFilterKey; label: string }> = []
   const f = filters.value
   if (operationalBucket.value) chips.push({ key: 'operationalBucket', label: `首页口径：${operationalBucketLabels[operationalBucket.value]}` })
   if (searchKeyword.value) chips.push({ key: 'keyword', label: `${nameOnly.value ? '名称' : '关键词'}：${searchKeyword.value}` })
-  const selectedNode = taskNodes.find(node => node.value === currentNode.value)
-  if (f.status.length) chips.push({ key: 'status', label: selectedNode
-    ? `当前节点：${selectedNode.label}`
-    : `状态：${f.status.map(item => statusDisplay[item] || item).join('、')}` })
+  if (f.status.length) {
+    const label = currentNode.value === 'design' || currentNode.value === 'retouch'
+      ? taskNodeLabels[currentNode.value] : f.status.map(item => taskNodeLabels[item] || item).join('、')
+    const auditLabel = currentNode.value === 'PendingAudit' && auditState.value
+      ? auditProgressOptions.find(item => item.value === auditState.value)?.label : ''
+    chips.push({ key: 'status', label: auditLabel ? (auditLabel === '待领取' ? '审核待领取' : auditLabel) : '当前节点：' + label })
+  }
+  if (currentNode.value === 'PendingAudit') {
+    const state = auditProgressOptions.find(item => item.value === auditState.value)
+    if (!f.status.length && state?.value) chips.push({ key: 'auditState', label: state.label })
+    if (auditorId.value) {
+      const reviewer = tasksStore.list.find(t => String(t.currentHandlerId) === auditorId.value)?.currentHandlerName
+      chips.push({ key: 'auditorId', label: '审核人：' + (reviewerName.value || reviewer || '#' + auditorId.value) })
+    }
+  }
   if (f.taskCategory) chips.push({ key: 'taskCategory', label: `分组：${f.taskCategory === 'customization' ? '定制' : '常规'}` })
-  if (f.taskType) chips.push({ key: 'taskType', label: `类型：${f.taskType}` })
+  if (f.taskType) chips.push({ key: 'taskType', label: `类型：${taskTypeOptions.find(item => item.value === f.taskType)?.label || f.taskType}` })
   if (f.priority) {
     const label = ({ normal: '普通', high: '加急', drawing: '出单画图' } as Record<string, string>)[f.priority] || f.priority
     chips.push({ key: 'priority', label: `优先级：${label}` })
@@ -1170,6 +1149,8 @@ function removeActiveFilter(key: ActiveFilterKey) {
     operationalBucket.value = ''
     if (currentNode.value !== 'PendingAudit') resetAuditFilters()
   }
+  else if (key === 'auditorId') { auditorId.value = ''; reviewerName.value = '' }
+  else if (key === 'auditState') resetAuditFilters()
   else if (key === 'keyword') { searchKeyword.value = ''; quickKeyword.value = '' }
   else if (key === 'status') {
     filters.value = { ...filters.value, status: [] }
@@ -1203,6 +1184,8 @@ const activeAdvancedFilterCount = computed(() => {
   if (operationalBucket.value) count += 1
   if (f.taskCategory) count += 1
   if (f.status.length > 0) count += 1
+  if (!f.status.length && currentNode.value === 'PendingAudit' && auditState.value) count += 1
+  if (currentNode.value === 'PendingAudit' && auditorId.value) count += 1
   if (f.taskType) count += 1
   if (f.priority) count += 1
   if (f.ownerDepartment) count += 1
@@ -1287,10 +1270,10 @@ function openTaskCenterTab(tab: TaskCenterTab) {
 const tabStatusScopeHint = computed(() => {
   if (!filters.value.status.length) return ''
   if (activeTab.value === 'pool') {
-    return '当前处于未指派任务页签，手动选择任务状态可能会替换页签默认范围。'
+    return '当前处于未指派任务页签，手动选择当前节点可能会替换页签默认范围。'
   }
   if (activeTab.value === 'archived' || activeTab.value === 'terminated') {
-    return '当前页签默认限定特定状态范围，手动选择任务状态后将按所选状态筛选。'
+    return '当前页签默认限定特定状态范围，手动选择当前节点后将按所选状态筛选。'
   }
   return ''
 })
@@ -1386,11 +1369,17 @@ function ownershipPrimary(task: Task): string {
 /** 服务端分页 + 搜索；筛选条件全部由后端生效，前端不再二次过滤。 */
 const filteredList = computed(() => tasksStore.list)
 
-function onFilterApply(nextFilters: TaskListFilters, nextKeyword: string) {
-  if (nextFilters.status.length !== 1 || nextFilters.status[0] !== 'PendingAudit') resetAuditFilters()
-  if (nextFilters.status.length !== 1 || nextFilters.status[0] !== 'InProgress' || nextFilters.taskType !== filters.value.taskType) {
-    processingStage.value = ''
+function onFilterApply(nextFilters: TaskListFilters, nextKeyword: string, node: NodeFilters) {
+  const audit = nextFilters.status.length === 1 && nextFilters.status[0] === 'PendingAudit'
+  const fromAuditBucket = operationalBucket.value === 'pending_audit'
+  if (fromAuditBucket && audit) nextFilters.status = []
+  else if (fromAuditBucket || nextFilters.status.join() !== filters.value.status.join() || node.stage !== processingStage.value) {
+    operationalBucket.value = ''
   }
+  processingStage.value = node.stage
+  auditState.value = audit ? node.progress : ''
+  auditorId.value = audit ? node.reviewer : ''
+  reviewerName.value = auditorId.value ? node.reviewerLabel || '' : ''
   filters.value = nextFilters
   searchKeyword.value = nextKeyword
   quickKeyword.value = nextKeyword
@@ -1400,17 +1389,9 @@ function onFilterApply(nextFilters: TaskListFilters, nextKeyword: string) {
   void refreshList(true)
 }
 
-function onFilterReset(nextFilters: TaskListFilters, nextKeyword: string) {
-  resetAuditFilters()
-  processingStage.value = ''
-  nameOnly.value = false
-  filters.value = nextFilters
-  searchKeyword.value = nextKeyword
-  quickKeyword.value = nextKeyword
-  quickPriority.value = ''
+function onFilterReset() {
   advancedFilterOpen.value = false
-  page.value = 1
-  void refreshList(true)
+  clearAllTaskFilters()
 }
 
 /** 翻页模式：每页固定展示，不追加；total 来自 listTotal */
@@ -1481,7 +1462,21 @@ watch(taskView, () => {
 watch(peekPanel, (panel) => {
   if (panel instanceof HTMLDialogElement && !panel.open) panel.showModal()
 }, { flush: 'post' })
+// KeepAlive preserves filters and pagination. Refresh the results when
+// returning from a task, including a claim, release or audit decision.
+let returningToList = false
+onActivated(() => {
+  if (!returningToList) return
+  returningToList = false
+  void nextTick(() => {
+    if (route.name !== 'TaskList' || draftsSelected.value) return
+    if (!refreshingList.value) void refreshList(true, page.value)
+    void loadAuditHandoverEntryCount()
+  })
+})
 onDeactivated(() => {
+  advancedFilterOpen.value = false
+  returningToList = true
   if (peekPanel.value instanceof HTMLDialogElement && peekPanel.value.open) {
     peekPanel.value.close()
     peekId.value = ''
@@ -2389,7 +2384,7 @@ watch(
 watch(
   () => route.query,
   (query, previousQuery) => {
-    if (oaEnabled && route.name !== 'TaskList') return
+    if (route.name !== 'TaskList') return
     if (oaEnabled) {
       restoringListQuery = true
       void nextTick(() => { restoringListQuery = false })
@@ -2417,6 +2412,7 @@ watch(
     let filterChanged = false
     const nextAudit = auditFiltersFromQuery(query)
     if (auditState.value !== nextAudit.progress || auditorId.value !== nextAudit.id) {
+      reviewerName.value = ''
       auditState.value = nextAudit.progress
       auditorId.value = nextAudit.id
       changed = true
@@ -3671,33 +3667,6 @@ watch(totalPages, (value) => {
   gap: 0.55rem;
 }
 
-.node-filter {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  padding-block: 4px;
-  color: rgb(var(--yb-text-muted));
-  font-size: 13px;
-}
-.node-filter > span { margin-right: 8px; font-weight: 600; }
-.node-filter button {
-  padding: 5px 12px;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-  font: inherit;
-}
-.node-filter button:hover { background: rgb(var(--yb-surface-muted)); }
-.node-filter button[aria-pressed="true"] {
-  color: rgb(var(--yb-brand-strong));
-  background: rgb(var(--yb-brand-soft));
-  border-color: rgb(var(--yb-brand-border));
-  font-weight: 600;
-}
-.node-filter button:focus-visible { outline: 2px solid rgb(var(--yb-brand)); }
 .name-search-toggle {
   display: inline-flex;
   align-items: center;
@@ -3775,7 +3744,6 @@ watch(totalPages, (value) => {
     grid-column: 1 / -1;
     min-width: 0;
   }
-  .node-filter button { padding-inline: 9px; }
   .name-search-toggle { min-height: 40px; }
   .toolbar > * { width: 100%; }
 }
