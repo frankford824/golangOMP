@@ -1796,6 +1796,12 @@ func (r *TaskResourceGroupRepo) CASTaskStatus(ctx context.Context, tx repo.Tx, t
 	return expectedRevision + 1, nil
 }
 
+func (r *TaskResourceGroupRepo) CancelPendingAuditHandoversForRestore(ctx context.Context, tx repo.Tx, taskID int64) error {
+	_, err := Unwrap(tx).ExecContext(ctx, `UPDATE audit_handovers SET status = ? WHERE task_id = ? AND status = ?`,
+		domain.HandoverStatusCancelled, taskID, domain.HandoverStatusPendingTakeover)
+	return err
+}
+
 func (r *TaskResourceGroupRepo) RestoreDesignerHandler(ctx context.Context, tx repo.Tx, taskID int64) error {
 	_, err := Unwrap(tx).ExecContext(ctx, `UPDATE tasks SET current_handler_id = designer_id WHERE id = ?`, taskID)
 	return err

@@ -14,7 +14,7 @@
 - 创建任务时前端应优先提交 `i_id`；`category_code` 是后端兼容字段，不作为新前端必填项。
 - `sync_erp_on_create=true` 时，后端会在创建后用产品名称、SKU 与 i_id 触发前置 ERP upsert。
 - 模块动作按后端工作流状态机判定，前端不要本地推断可执行性作为最终权限。
-- 本文件覆盖 `213` 个 `/v1` path；同一路径多 method 合并在同一节。
+- 本文件覆盖 `214` 个 `/v1` path；同一路径多 method 合并在同一节。
 
 ## POST /v1/integration/asset-media/workers/claim
 
@@ -7649,12 +7649,78 @@ curl -X POST https://api.example.com/v1/tasks/<id>/modules/<module_key>/actions/
 - 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
 - 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
 
+## POST /v1/tasks/{id}/restore
+
+### 简介
+支持方法: POST。
+
+- `POST`: Requires task.terminate in task scope. For ordinary termination, only the recorded operator may restore. For forced termination, the scoped terminate grant must come from a super administrator or department administrator role. A valid cancellation record and complete task resource groups are required. Archived tasks are eligible only when every current module proves the same termination and has not been since restored. Tasks archived after completion are ineligible. The task detail advertises task.restore when its state, termination record and viewer allow the action. Restores design for an eligible assigned designer or returns the task to PendingAssign. Reason is audited.
+
+### 鉴权与 RBAC
+- 需要 Bearer token(`Authorization: Bearer <token>`)，除非本节标为公开。
+- `POST` 允许角色: 已登录 / scope-aware。
+- 字段级授权: 以后端返回的 `error.code` / `deny_code` 为准。
+
+### 请求体 schema
+参数:
+
+| 参数 | 位置 | 类型 | 必填 | 说明 |
+|---|---|---|---|---|
+| `id` | path | integer | 是 | - |
+
+Content-Type: `application/json`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `reason` | string | 是 | - |
+| `expected_workflow_revision` | integer | 是 | - |
+
+### 响应体 schema
+成功响应: `200 application/json`
+
+```json
+{
+  "data": {
+    "task_status": "PendingAssign",
+    "workflow_revision": 123
+  }
+}
+```
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `data` | object | 是 | - |
+
+### 错误码
+| HTTP | code | deny_code | 说明 |
+|---|---|---|---|
+| 400 | 见 `error.code` | 见 `deny_code` | 错误响应。 |
+| 403 | 见 `error.code` | 见 `deny_code` | 错误响应。 |
+| 409 | 见 `error.code` | 见 `deny_code` | 错误响应。 |
+
+### curl 示例
+```bash
+curl -X POST https://api.example.com/v1/tasks/<id>/restore \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"example":"value"}'
+```
+
+### 前端最佳实践
+- `GET /v1/tasks/{id}/detail` 是 V1.1-A1 优化后的首屏聚合接口，生产 warm P99 约 32.933ms。
+- 任务主流程读接口已统一为 task-facing 登录角色全量可见；接单、编辑、审核、上传、归档等动作仍以后端返回的权限/状态判定为准。
+- 创建任务时前端应优先提交 `i_id`；`category_code` 是后端兼容字段，不作为新前端必填项。
+- `sync_erp_on_create=true` 时，后端会在创建后用产品名称、SKU 与 i_id 触发前置 ERP upsert。
+- 模块动作按后端工作流状态机判定，前端不要本地推断可执行性作为最终权限。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
+- 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
+
 ## POST /v1/tasks/{id}/cancel
 
 ### 简介
 支持方法: POST。
 
-- `POST`: Cancel a task
+- `POST`: Normal cancellation requires a scoped task.terminate grant. Force requires that grant from a super administrator or department administrator role. A claimed task returns task_already_claimed only if that actor is eligible to confirm forced termination.
 
 ### 鉴权与 RBAC
 - 需要 Bearer token(`Authorization: Bearer <token>`)，除非本节标为公开。

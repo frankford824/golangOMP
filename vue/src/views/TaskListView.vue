@@ -195,7 +195,7 @@
       panel-max-width="480px"
       @update:model-value="closeBatchArchive"
     >
-      <p>确认将选中的 {{ selectedIds.size }} 条已结单或已取消任务移入已归档？归档后无法通过任务中心重新打开。</p>
+      <p>确认将选中的 {{ selectedIds.size }} 条已结单或已取消任务移入已归档？已终止的任务归档后仍可在详情页核对恢复资格。</p>
       <p v-if="batchArchiveError" class="list-action-error" role="alert">{{ batchArchiveError }}</p>
       <template #footer>
         <footer class="flex flex-wrap justify-end gap-2 px-5 py-4">

@@ -14,7 +14,7 @@ import (
 
 type userRepo struct{ db *DB }
 
-func NewUserRepo(db *DB) repo.UserRepo { return &userRepo{db: db} }
+func NewUserRepo(db *DB) *userRepo { return &userRepo{db: db} }
 
 const userSelectColumns = `
 		id, username, employee_no, display_name, department, department_id, team, team_id, managed_departments_json, managed_teams_json,
@@ -92,6 +92,10 @@ func (r *userRepo) Create(ctx context.Context, tx repo.Tx, user *domain.User) (i
 func (r *userRepo) GetByID(ctx context.Context, id int64) (*domain.User, error) {
 	row := r.db.db.QueryRowContext(ctx, `SELECT `+userSelectColumns+` FROM users WHERE id = ?`, id)
 	return scanUser(row)
+}
+
+func (r *userRepo) GetByIDInTx(ctx context.Context, tx repo.Tx, id int64) (*domain.User, error) {
+	return scanUser(Unwrap(tx).QueryRowContext(ctx, `SELECT `+userSelectColumns+` FROM users WHERE id = ?`, id))
 }
 
 func (r *userRepo) GetByUsername(ctx context.Context, username string) (*domain.User, error) {

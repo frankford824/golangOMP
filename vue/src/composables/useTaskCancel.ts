@@ -15,8 +15,9 @@ export function useTaskCancel() {
       const status =
         (error as { status?: number; response?: { status?: number } }).status ??
         (error as { response?: { status?: number } }).response?.status
-      const denyCode = (error as { denyCode?: string }).denyCode
-      if (status === 409 && !payload.force && (!denyCode || denyCode === 'task_already_claimed')) {
+      const { denyCode, code } = error as { denyCode?: string; code?: string }
+      const conflict = (denyCode || code)?.toLowerCase()
+      if (status === 409 && !payload.force && conflict === 'task_already_claimed') {
         needForceConfirm.value = true
         return
       }

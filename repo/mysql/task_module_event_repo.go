@@ -55,6 +55,33 @@ func (r *taskModuleEventRepo) ListRecentByTask(ctx context.Context, taskID int64
 	return scanTaskModuleEvents(rows)
 }
 
+// TaskTerminationEvents returns the latest cancellation or restoration evidence
+// for each module, independent of the recent-activity feed's page size.
+func (r *taskModuleEventRepo) TaskTerminationEvents(ctx context.Context, taskID int64) ([]*domain.TaskModuleEvent, error) {
+	return taskTerminationEvents(ctx, r.db.db, taskID)
+}
+
+func (r *taskModuleEventRepo) TaskTerminationEventsInTx(ctx context.Context, tx repo.Tx, taskID int64) ([]*domain.TaskModuleEvent, error) {
+	return taskTerminationEvents(ctx, Unwrap(tx), taskID)
+}
+
+func taskTerminationEvents(ctx context.Context, q taskSearchDocumentSQL, taskID int64) ([]*domain.TaskModuleEvent, error) {
+	rows, err := q.QueryContext(ctx, taskModuleEventSelectSQL()+`
+		JOIN (
+			SELECT MAX(e.id) AS event_id
+			FROM task_modules m
+			JOIN task_module_events e ON e.task_module_id = m.id
+			WHERE m.task_id = ? AND e.event_type IN (?, ?, ?)
+			GROUP BY m.id
+		) evidence ON evidence.event_id = task_module_events.id`,
+		taskID, domain.ModuleEventTaskCancelled, domain.ModuleEventForciblyClosed, domain.ModuleEventReopened)
+	if err != nil {
+		return nil, fmt.Errorf("read task termination evidence: %w", err)
+	}
+	defer rows.Close()
+	return scanTaskModuleEvents(rows)
+}
+
 func taskModuleEventSelectSQL() string {
 	return `SELECT task_module_events.id, task_module_events.task_module_id, task_module_events.event_type,
 		       task_module_events.from_state, task_module_events.to_state, task_module_events.actor_id,
