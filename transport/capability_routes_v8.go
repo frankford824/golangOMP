@@ -203,7 +203,7 @@ func v8TaskRoutePermissions(method, path string) ([]domain.PermissionCode, bool)
 			return []domain.PermissionCode{domain.PermissionTaskUploadSource}, true
 		}
 	}
-	if strings.Contains(path, "/cancel") {
+	if strings.Contains(path, "/cancel") || strings.HasSuffix(path, "/restore") {
 		return []domain.PermissionCode{domain.PermissionTaskTerminate}, true
 	}
 	if strings.Contains(path, "/batch/assign") || strings.HasSuffix(path, "/assign") {

@@ -242,3 +242,9 @@ type TaskDetail struct {
 	CreatedAt                    time.Time                    `db:"created_at"                  json:"created_at"`
 	UpdatedAt                    time.Time                    `db:"updated_at"                  json:"updated_at"`
 }
+
+// RestoreTaskResult confirms the original task's new workflow state.
+type RestoreTaskResult struct {
+	TaskStatus       TaskStatus `json:"task_status"`
+	WorkflowRevision int64      `json:"workflow_revision"`
+}

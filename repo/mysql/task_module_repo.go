@@ -46,12 +46,23 @@ func (r *taskModuleRepo) GetByTaskAndKeyForUpdate(ctx context.Context, tx repo.T
 }
 
 func (r *taskModuleRepo) ListByTask(ctx context.Context, taskID int64) ([]*domain.TaskModule, error) {
-	rows, err := r.db.db.QueryContext(ctx, taskModuleSelectSQL()+`
-		WHERE task_id = ?
-		  AND COALESCE(JSON_EXTRACT(data, '$.backfill_placeholder'), CAST('false' AS JSON)) != CAST('true' AS JSON)
-		ORDER BY FIELD(module_key, 'basic_info', 'customization', 'design', 'retouch', 'audit'), id`, taskID)
+	rows, err := r.db.db.QueryContext(ctx, taskModuleSelectSQL()+taskModuleByTaskSuffix, taskID)
 	if err != nil {
 		return nil, fmt.Errorf("list task_modules: %w", err)
+	}
+	defer rows.Close()
+	return scanTaskModules(rows)
+}
+
+const taskModuleByTaskSuffix = `
+		WHERE task_id = ?
+		  AND COALESCE(JSON_EXTRACT(data, '$.backfill_placeholder'), CAST('false' AS JSON)) != CAST('true' AS JSON)
+		ORDER BY FIELD(module_key, 'basic_info', 'customization', 'design', 'retouch', 'audit'), id`
+
+func (r *taskModuleRepo) ListByTaskForUpdate(ctx context.Context, tx repo.Tx, taskID int64) ([]*domain.TaskModule, error) {
+	rows, err := Unwrap(tx).QueryContext(ctx, taskModuleSelectSQL()+taskModuleByTaskSuffix+` FOR UPDATE`, taskID)
+	if err != nil {
+		return nil, fmt.Errorf("lock task modules: %w", err)
 	}
 	defer rows.Close()
 	return scanTaskModules(rows)
@@ -173,7 +184,7 @@ func (r *taskModuleRepo) PoolReassign(ctx context.Context, tx repo.Tx, taskID in
 }
 
 func (r *taskModuleRepo) CloseOpenModules(ctx context.Context, tx repo.Tx, taskID int64, state domain.ModuleState) ([]*domain.TaskModule, error) {
-	before, err := r.ListByTask(ctx, taskID)
+	before, err := r.ListByTaskForUpdate(ctx, tx, taskID)
 	if err != nil {
 		return nil, err
 	}

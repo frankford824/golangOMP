@@ -88,10 +88,33 @@ func (h *TaskHandler) CancelR3(c *gin.Context) {
 	c.JSON(http.StatusAccepted, gin.H{"data": gin.H{"task_id": taskID, "cancelled": true, "force": req.Force}})
 }
 
+func (h *TaskHandler) RestoreCancelledTask(c *gin.Context) {
+	taskID, err := parseID(c)
+	if err != nil {
+		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "invalid task id", nil))
+		return
+	}
+	var request task_cancel.RestoreRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "请填写恢复原因。", nil))
+		return
+	}
+	if h.cancelSvc == nil {
+		respondError(c, domain.NewAppError(domain.ErrCodeInternalError, "任务恢复暂不可用。", nil))
+		return
+	}
+	result, appErr := h.cancelSvc.Restore(c.Request.Context(), taskID, requestActor(c), request)
+	if appErr != nil {
+		respondError(c, appErr)
+		return
+	}
+	respondOK(c, domain.RestoreTaskResult{TaskStatus: result.TaskStatus, WorkflowRevision: result.WorkflowRevision})
+}
+
 func respondModuleDecision(c *gin.Context, code, message string) {
 	status := http.StatusForbidden
 	switch code {
-	case domain.DenyModuleClaimConflict, "task_already_claimed":
+	case domain.DenyModuleClaimConflict, domain.ErrCodeInvalidStateTransition, "task_already_claimed":
 		status = http.StatusConflict
 	case "task_not_found":
 		status = http.StatusNotFound

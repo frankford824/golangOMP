@@ -1492,7 +1492,7 @@ components:
         workflow_contract_version: { type: integer, enum: [2] }
         allowed_actions:
           type: array
-          description: Effective capabilities intersected with stable data scope and state rules; an empty array under contract version 2 explicitly denies all actions. `task.claim` authorizes the current actor to claim an unassigned design-side module, `task.business_info.edit` authorizes non-governed task-field editing, and `task.terminate` authorizes the explicit task cancellation flow.
+          description: Effective capabilities intersected with stable data scope and state rules; an empty array under contract version 2 explicitly denies all actions. `task.claim` authorizes the current actor to claim an unassigned design-side module, `task.business_info.edit` authorizes non-governed task-field editing, `task.terminate` authorizes the explicit task cancellation flow, and task details include `task.restore` for eligible terminated tasks, including those archived after termination.
           items: { type: string }
         priority: { type: string, enum: [normal, high, drawing] }
         deadline_at: { type: string, format: date-time, nullable: true }
@@ -13627,9 +13627,54 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /v1/tasks/{id}/restore:
+    post:
+      summary: Restore a terminated design or retouch task using its existing task and SKU identities
+      description: |
+        Requires task.terminate in task scope. For ordinary termination, only the recorded operator may restore.
+        For forced termination, the scoped terminate grant must come from a super administrator or department
+        administrator role. A valid cancellation record and complete task resource groups are required.
+        Archived tasks are eligible only when every current module proves the same termination and has not
+        been since restored. Tasks archived after completion are ineligible.
+        The task detail advertises task.restore when its state, termination record and viewer allow the action.
+        Restores design for an eligible assigned designer or returns the task to PendingAssign. Reason is audited.
+      tags: [Tasks, ReadyForFrontend]
+      x-api-readiness: ready_for_frontend
+      x-permissions: [task.terminate]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason, expected_workflow_revision]
+              properties:
+                reason: { type: string, minLength: 1, maxLength: 500 }
+                expected_workflow_revision: { type: integer, format: int64, minimum: 0 }
+      responses:
+        '200':
+          description: Restored task status and new workflow revision.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [task_status, workflow_revision]
+                    properties:
+                      task_status: { type: string, enum: [PendingAssign, InProgress] }
+                      workflow_revision: { type: integer, format: int64 }
+        '400': { $ref: '#/components/responses/V8BadRequest' }
+        '403': { $ref: '#/components/responses/V8Forbidden' }
+        '409': { $ref: '#/components/responses/V8Conflict' }
   /v1/tasks/{id}/cancel:
     post:
       summary: Cancel a task
+      description: Normal cancellation requires a scoped task.terminate grant. Force requires that grant from a super administrator or department administrator role. A claimed task returns task_already_claimed only if that actor is eligible to confirm forced termination.
       tags: [Tasks, ReadyForFrontend]
       x-api-readiness: ready_for_frontend
       x-owner-round: R3

@@ -33,6 +33,7 @@ const (
 	TaskEventERPImageAutoSyncFailed      = "task.erp_image.auto_sync_failed"
 	TaskEventERPImageAwaitingUpload      = "task.erp_image.awaiting_upload"
 	TaskEventClosed                      = "task.closed"
+	TaskEventRestored                    = "task.restored"
 	TaskEventReminded                    = "task.reminded"
 	TaskEventBatchAssigned               = "task.batch_assigned"
 	TaskEventPlanningSKUCorrected        = "task.planning_sku.corrected"

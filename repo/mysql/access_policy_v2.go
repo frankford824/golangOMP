@@ -176,8 +176,12 @@ func normalizeTaskTypeStrings(items []string) []string {
 }
 
 func (r *AccessPolicyRepo) GetPolicyRevision(ctx context.Context) (int64, error) {
+	return readAccessPolicyRevision(ctx, r.db.db)
+}
+
+func readAccessPolicyRevision(ctx context.Context, q resourceGroupCountQuerier) (int64, error) {
 	var revision int64
-	if err := r.db.db.QueryRowContext(ctx, `SELECT policy_revision FROM auth_policy_state WHERE singleton_id = 1`).Scan(&revision); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT policy_revision FROM auth_policy_state WHERE singleton_id = 1`).Scan(&revision); err != nil {
 		return 0, fmt.Errorf("read access policy revision: %w", err)
 	}
 	return revision, nil
@@ -418,12 +422,21 @@ func (r *AccessPolicyRepo) EffectiveAccess(ctx context.Context, userID int64) (*
 }
 
 func (r *AccessPolicyRepo) EffectiveAccessMany(ctx context.Context, userIDs []int64) (map[int64]*domain.EffectiveAccess, error) {
+	return effectiveAccessMany(ctx, r.db.db, userIDs)
+}
+
+func (r *AccessPolicyRepo) EffectiveAccessInTx(ctx context.Context, tx repo.Tx, userID int64) (*domain.EffectiveAccess, error) {
+	results, err := effectiveAccessMany(ctx, Unwrap(tx), []int64{userID})
+	return results[userID], err
+}
+
+func effectiveAccessMany(ctx context.Context, q taskSearchDocumentSQL, userIDs []int64) (map[int64]*domain.EffectiveAccess, error) {
 	userIDs = uniquePositiveInt64s(userIDs)
 	out := make(map[int64]*domain.EffectiveAccess, len(userIDs))
 	if len(userIDs) == 0 {
 		return out, nil
 	}
-	revision, err := r.GetPolicyRevision(ctx)
+	revision, err := readAccessPolicyRevision(ctx, q)
 	if err != nil {
 		return nil, err
 	}
@@ -434,7 +447,7 @@ func (r *AccessPolicyRepo) EffectiveAccessMany(ctx context.Context, userIDs []in
 			args = append(args, userID)
 		}
 	}
-	rows, err := r.db.db.QueryContext(ctx, `
+	rows, err := q.QueryContext(ctx, `
 		WITH effective_assignments AS (
 		  SELECT a.id AS assignment_id, a.user_id, r.id AS role_id, r.code AS role_code, r.name AS role_name,
 		         a.scope_mode, a.source_type, a.source_ref_id, a.version,

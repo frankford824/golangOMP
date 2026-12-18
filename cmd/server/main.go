@@ -505,6 +505,7 @@ func main() {
 	r3ClaimSvc := task_pool.NewClaimService(taskRepo, taskModuleRepo, taskModuleEventRepo, mdb, task_pool.WithNotificationGenerator(notificationGen), task_pool.WithWebSocketHub(wsHub))
 	r3ModuleSvc := r3module.NewActionService(taskRepo, taskModuleRepo, taskModuleEventRepo, referenceFileRefFlatRepo, mdb, blueprintRules, r3module.WithNotificationGenerator(notificationGen), r3module.WithCustomizationJobRepo(customizationJobRepo))
 	r3CancelSvc := task_cancel.NewService(taskRepo, taskModuleRepo, taskModuleEventRepo, mdb)
+	r3CancelSvc.EnableRestore(taskResourceGroupRepo, taskEventRepo, userRepo, accessPolicyRepo)
 	r3DetailSvc := task_aggregator.NewDetailService(taskRepo, taskModuleRepo, taskModuleEventRepo, referenceFileRefFlatRepo,
 		task_aggregator.WithTaskAssetRepo(taskAssetRepo),
 		task_aggregator.WithTaskRetouchRequirementRepo(taskRetouchRequirementRepo),
@@ -639,6 +640,7 @@ func main() {
 	taskResourceWorkflowH := handler.NewTaskResourceWorkflowHandler(taskResourceWorkflowSvc)
 	planningSKUH := handler.NewPlanningSKUHandler(planningSKUSvc)
 	taskDetailH := handler.NewTaskDetailHandler(r3DetailSvc)
+	taskDetailH.SetTaskRestoreService(r3CancelSvc)
 	taskCostOverrideH := handler.NewTaskCostOverrideHandler(taskCostOverrideSvc)
 	taskBoardH := handler.NewTaskBoardHandler(taskBoardSvc)
 	taskBatchExcelH := handler.NewTaskBatchExcelHandler(taskBatchTemplateSvc, taskBatchParseSvc)

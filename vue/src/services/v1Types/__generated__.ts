@@ -9766,6 +9766,71 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/tasks/{id}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restore a terminated design or retouch task using its existing task and SKU identities
+         * @description Requires task.terminate in task scope. For ordinary termination, only the recorded operator may restore.
+         *     For forced termination, the scoped terminate grant must come from a super administrator or department
+         *     administrator role. A valid cancellation record and complete task resource groups are required.
+         *     Archived tasks are eligible only when every current module proves the same termination and has not
+         *     been since restored. Tasks archived after completion are ineligible.
+         *     The task detail advertises task.restore when its state, termination record and viewer allow the action.
+         *     Restores design for an eligible assigned designer or returns the task to PendingAssign. Reason is audited.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: number;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        reason: string;
+                        /** Format: int64 */
+                        expected_workflow_revision: number;
+                    };
+                };
+            };
+            responses: {
+                /** @description Restored task status and new workflow revision. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            data: {
+                                /** @enum {string} */
+                                task_status: "PendingAssign" | "InProgress";
+                                /** Format: int64 */
+                                workflow_revision: number;
+                            };
+                        };
+                    };
+                };
+                400: components["responses"]["V8BadRequest"];
+                403: components["responses"]["V8Forbidden"];
+                409: components["responses"]["V8Conflict"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/tasks/{id}/cancel": {
         parameters: {
             query?: never;
@@ -9775,7 +9840,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Cancel a task */
+        /**
+         * Cancel a task
+         * @description Normal cancellation requires a scoped task.terminate grant. Force requires that grant from a super administrator or department administrator role. A claimed task returns task_already_claimed only if that actor is eligible to confirm forced termination.
+         */
         post: {
             parameters: {
                 query?: never;
@@ -23325,7 +23393,7 @@ export interface components {
             workflow_revision: number;
             /** @enum {integer} */
             workflow_contract_version?: 2;
-            /** @description Effective capabilities intersected with stable data scope and state rules; an empty array under contract version 2 explicitly denies all actions. `task.claim` authorizes the current actor to claim an unassigned design-side module, `task.business_info.edit` authorizes non-governed task-field editing, and `task.terminate` authorizes the explicit task cancellation flow. */
+            /** @description Effective capabilities intersected with stable data scope and state rules; an empty array under contract version 2 explicitly denies all actions. `task.claim` authorizes the current actor to claim an unassigned design-side module, `task.business_info.edit` authorizes non-governed task-field editing, `task.terminate` authorizes the explicit task cancellation flow, and task details include `task.restore` for eligible terminated tasks, including those archived after termination. */
             allowed_actions: string[];
             /** @enum {string} */
             priority?: "normal" | "high" | "drawing";
