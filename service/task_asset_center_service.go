@@ -2519,6 +2519,9 @@ func authorizeV8TaskAssetMutation(ctx context.Context, task *domain.Task, assetT
 		case domain.TaskStatusPendingAssign, domain.TaskStatusAssigned, domain.TaskStatusInProgress:
 			permissions = append([]domain.PermissionCode{domain.PermissionTaskDesignSubmit}, permissions...)
 		case domain.TaskStatusPendingAudit:
+			if err := requireAuditOwner(actor.ID, task.CurrentHandlerID); err != nil {
+				return err
+			}
 			permissions = append([]domain.PermissionCode{domain.PermissionTaskAuditDecision}, permissions...)
 		default:
 			return domain.NewAppError(domain.ErrCodeInvalidStateTransition, "task assets cannot be changed in the current task state", map[string]interface{}{

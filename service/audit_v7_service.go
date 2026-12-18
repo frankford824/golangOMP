@@ -91,7 +91,7 @@ func (s *auditV7Service) Handover(ctx context.Context, p HandoverAuditParams) (*
 			"actor_id":  p.FromAuditorID,
 		})
 	}
-	if appErr := s.authorizeV8AuditTarget(ctx, task, p.ToAuditorID); appErr != nil {
+	if appErr := s.authorizeV8AuditTarget(ctx, task, p.ToAuditorID, true); appErr != nil {
 		return nil, appErr
 	}
 	if appErr := s.ensureNoPendingHandover(ctx, p.TaskID); appErr != nil {
@@ -124,7 +124,7 @@ func (s *auditV7Service) Handover(ctx context.Context, p HandoverAuditParams) (*
 
 	var newID int64
 	txErr := s.txRunner.RunInTx(ctx, func(tx repo.Tx) error {
-		lockingRepo, ok := s.taskRepo.(auditV8TaskLockingRepo)
+		lockingRepo, ok := s.taskRepo.(auditOwnershipRepo)
 		if !ok {
 			return fmt.Errorf("v8 audit handover task locking is unavailable")
 		}
@@ -135,6 +135,11 @@ func (s *auditV7Service) Handover(ctx context.Context, p HandoverAuditParams) (*
 		if lockedTask == nil || lockedTask.TaskStatus != domain.TaskStatusPendingAudit ||
 			lockedTask.WorkflowRevision != expectedWorkflowRevision || lockedTask.CurrentHandlerID == nil ||
 			*lockedTask.CurrentHandlerID != p.FromAuditorID {
+			return repo.ErrConflict
+		}
+		if pending, err := lockingRepo.PendingAuditHandoverForUpdate(ctx, tx, p.TaskID); err != nil {
+			return err
+		} else if pending != 0 {
 			return repo.ErrConflict
 		}
 		id, err := s.auditV7Repo.CreateHandover(ctx, tx, handover)
@@ -153,7 +158,7 @@ func (s *auditV7Service) Handover(ctx context.Context, p HandoverAuditParams) (*
 		}); err != nil {
 			return fmt.Errorf("handover audit record: %w", err)
 		}
-		if err := s.taskRepo.UpdateHandler(ctx, tx, p.TaskID, nil); err != nil {
+		if err := lockingRepo.SetAuditOwner(ctx, tx, lockedTask, nil, p.FromAuditorID, "handed_over"); err != nil {
 			return err
 		}
 		_, err = s.taskEventRepo.Append(ctx, tx, p.TaskID, domain.TaskEventAuditHandedOver, &p.FromAuditorID,
@@ -505,6 +510,9 @@ func (s *auditV7Service) Takeover(ctx context.Context, taskID, handoverID, audit
 	}
 	subject := task.AccessSubject()
 	subject.CurrentHandlerID = &auditorID
+	if appErr := authorizeV8AuditSubject(ctx, subject, domain.PermissionTaskAuditHandover, auditorID); appErr != nil {
+		return appErr
+	}
 	if appErr := authorizeV8AuditSubject(ctx, subject, domain.PermissionTaskAuditDecision, auditorID); appErr != nil {
 		return appErr
 	}
@@ -512,7 +520,7 @@ func (s *auditV7Service) Takeover(ctx context.Context, taskID, handoverID, audit
 	expectedWorkflowRevision := task.WorkflowRevision
 
 	txErr := s.txRunner.RunInTx(ctx, func(tx repo.Tx) error {
-		taskLockingRepo, ok := s.taskRepo.(auditV8TaskLockingRepo)
+		taskLockingRepo, ok := s.taskRepo.(auditOwnershipRepo)
 		if !ok {
 			return fmt.Errorf("v8 audit takeover task locking is unavailable")
 		}
@@ -541,7 +549,7 @@ func (s *auditV7Service) Takeover(ctx context.Context, taskID, handoverID, audit
 		if !updated {
 			return repo.ErrConflict
 		}
-		if err := s.taskRepo.UpdateHandler(ctx, tx, handover.TaskID, &auditorID); err != nil {
+		if err := taskLockingRepo.SetAuditOwner(ctx, tx, lockedTask, &auditorID, auditorID, "taken_over"); err != nil {
 			return err
 		}
 		if _, err := s.auditV7Repo.CreateRecord(ctx, tx, &domain.AuditRecord{
@@ -597,7 +605,7 @@ func (s *auditV7Service) ListHandovers(ctx context.Context, taskID int64) ([]*do
 		}
 		prospectiveSubject := task.AccessSubject()
 		prospectiveSubject.CurrentHandlerID = &actor.ID
-		if domain.EffectiveAccessAllowsTask(actor, domain.PermissionTaskAuditDecision, prospectiveSubject) {
+		if domain.EffectiveAccessAllowsTask(actor, domain.PermissionTaskAuditDecision, prospectiveSubject) && domain.EffectiveAccessAllowsTask(actor, domain.PermissionTaskAuditHandover, prospectiveSubject) {
 			handover.AllowedActions = append(handover.AllowedActions, "task.audit.takeover")
 		}
 	}
@@ -692,7 +700,7 @@ func v8ScopeUserIDs(access domain.ResourceGroupAccessFilter) []int64 {
 	return nil
 }
 
-func (s *auditV7Service) authorizeV8AuditTarget(ctx context.Context, task *domain.Task, targetID int64) *domain.AppError {
+func (s *auditV7Service) authorizeV8AuditTarget(ctx context.Context, task *domain.Task, targetID int64, handover bool) *domain.AppError {
 	if targetID <= 0 {
 		return domain.NewAppError(domain.ErrCodeInvalidRequest, "to_auditor_id is required", nil)
 	}
@@ -721,6 +729,9 @@ func (s *auditV7Service) authorizeV8AuditTarget(ctx context.Context, task *domai
 	}
 	prospectiveSubject := task.AccessSubject()
 	prospectiveSubject.CurrentHandlerID = &targetID
+	if handover && !domain.EffectiveAccessAllowsTask(target, domain.PermissionTaskAuditHandover, prospectiveSubject) {
+		return domain.NewAppError(domain.ErrCodePermissionDenied, "所选审核人员没有接手权限，请选择其他人员。", nil)
+	}
 	if !domain.EffectiveAccessAllowsTask(target, domain.PermissionTaskAuditDecision, prospectiveSubject) {
 		return domain.NewAppError(domain.ErrCodePermissionDenied, "target auditor is outside the effective task audit scope", map[string]interface{}{
 			"deny_code":     "target_auditor_out_of_scope",

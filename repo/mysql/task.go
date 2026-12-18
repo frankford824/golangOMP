@@ -254,8 +254,8 @@ func (r *taskRepo) GetByID(ctx context.Context, id int64) (*domain.Task, error) 
 		       task_status, workflow_revision, priority, deadline_at, need_outsource, is_outsource, COALESCE(business_lane, ''), customization_required, customization_source_type,
 		       last_customization_operator_id, warehouse_reject_reason, warehouse_reject_category,
 		       is_batch_task, batch_item_count, batch_mode, primary_sku_code, sku_generation_status,
-		       created_at, updated_at
-		FROM tasks WHERE id = ?`, id)
+		       created_at, updated_at, (t.task_status='PendingAudit' AND `+taskPendingHandoverSQL+`)
+		FROM tasks t WHERE id = ?`, id)
 	return scanTask(row)
 }
 
@@ -269,8 +269,8 @@ func (r *taskRepo) GetByIDForUpdate(ctx context.Context, tx repo.Tx, id int64) (
 		       task_status, workflow_revision, priority, deadline_at, need_outsource, is_outsource, COALESCE(business_lane, ''), customization_required, customization_source_type,
 		       last_customization_operator_id, warehouse_reject_reason, warehouse_reject_category,
 		       is_batch_task, batch_item_count, batch_mode, primary_sku_code, sku_generation_status,
-		       created_at, updated_at
-		FROM tasks WHERE id = ? FOR UPDATE`, id)
+		       created_at, updated_at, (t.task_status='PendingAudit' AND `+taskPendingHandoverSQL+`)
+		FROM tasks t WHERE id = ? FOR UPDATE`, id)
 	return scanTask(row)
 }
 
@@ -1234,7 +1234,7 @@ func scanTask(row *sql.Row) (*domain.Task, error) {
 		&t.TaskStatus, &t.WorkflowRevision, &t.Priority, &deadlineAt, &t.NeedOutsource, &t.IsOutsource, &businessLane, &t.CustomizationRequired, &customizationSourceType,
 		&lastCustomizationOperatorID, &warehouseRejectReason, &warehouseRejectCategory,
 		&t.IsBatchTask, &t.BatchItemCount, &t.BatchMode, &primarySKUCode, &t.SKUGenerationStatus,
-		&t.CreatedAt, &t.UpdatedAt,
+		&t.CreatedAt, &t.UpdatedAt, &t.PendingAuditHandover,
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -1306,7 +1306,7 @@ func scanTaskRow(rows *sql.Rows) (*domain.Task, error) {
 		&t.TaskStatus, &t.WorkflowRevision, &t.Priority, &deadlineAt, &t.NeedOutsource, &t.IsOutsource, &businessLane, &t.CustomizationRequired, &customizationSourceType,
 		&lastCustomizationOperatorID, &warehouseRejectReason, &warehouseRejectCategory,
 		&t.IsBatchTask, &t.BatchItemCount, &t.BatchMode, &primarySKUCode, &t.SKUGenerationStatus,
-		&t.CreatedAt, &t.UpdatedAt,
+		&t.CreatedAt, &t.UpdatedAt, &t.PendingAuditHandover,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("scan task row: %w", err)

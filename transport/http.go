@@ -320,6 +320,7 @@ func NewRouter(
 		if auditV7H != nil {
 			// V8 audit collaboration is capability governed. Handover is only a
 			// current-handler action; management reassignment is a separate flow.
+			taskGroup.POST("/:id/audit/ownership", capabilityAccess(taskGroup, http.MethodPost, "/:id/audit/ownership", domain.APIReadinessReadyForFrontend, domain.PermissionTaskAudit, domain.PermissionTaskAssign, domain.PermissionTaskReassign), auditV7H.ChangeOwner)
 			taskGroup.POST("/:id/audit/handover", capabilityAccess(taskGroup, http.MethodPost, "/:id/audit/handover", domain.APIReadinessReadyForFrontend, domain.PermissionTaskAuditHandover), auditV7H.Handover)
 			taskGroup.GET("/:id/audit/handovers", capabilityAccess(taskGroup, http.MethodGet, "/:id/audit/handovers", domain.APIReadinessReadyForFrontend, domain.PermissionTaskView, domain.PermissionTaskAuditHandover), auditV7H.ListHandovers)
 			taskGroup.POST("/:id/audit/takeover", capabilityAccess(taskGroup, http.MethodPost, "/:id/audit/takeover", domain.APIReadinessReadyForFrontend, domain.PermissionTaskAuditHandover), auditV7H.Takeover)

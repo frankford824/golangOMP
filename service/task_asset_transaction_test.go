@@ -145,7 +145,7 @@ func (r *assetLockOrderDesignRepo) check(tx repo.Tx) error {
 func TestUploadDeadlockRetryRechecksTaskAndSession(t *testing.T) {
 	for _, changed := range []string{"task_completed", "session_cancelled", "session_type_missing"} {
 		t.Run(changed, func(t *testing.T) {
-			task := &domain.Task{ID: 4908, TaskNo: "T-4908", TaskStatus: domain.TaskStatusPendingAudit}
+			task := &domain.Task{ID: 4908, TaskNo: "T-4908", TaskStatus: domain.TaskStatusPendingAudit, CurrentHandlerID: uploadRequestInt64Ptr(99001)}
 			tasks := &assetLockOrderTaskRepo{newStep04TaskRepo(task)}
 			assets := &assetLockOrderDesignRepo{step67DesignAssetRepo: newStep67DesignAssetRepo()}
 			versions := newStep04TaskAssetRepo()

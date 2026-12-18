@@ -8213,6 +8213,7 @@ paths:
       tags: [TaskResourceWorkflow]
       summary: Approve and finalize, or return the task to design
       description: |
+        Only the current audit handler may upload audit files, approve or return the task. Claim before editing.
         Approval uploads a complete final set for every resource group. The auditor may retain or revise
         each designer-selected single/set mode and may replace the source file; otherwise the designer source
         remains effective without copying its file bytes. Approval finalizes resources and returns only after
@@ -8287,12 +8288,49 @@ paths:
         '400': { $ref: '#/components/responses/V8BadRequest' }
         '403': { $ref: '#/components/responses/V8Forbidden' }
         '409': { $ref: '#/components/responses/V8Conflict' }
+  /v1/tasks/{id}/audit/ownership:
+    post:
+      operationId: changeTaskAuditOwnership
+      tags: [TaskResourceWorkflow]
+      summary: Release a claimed audit or assign an eligible reviewer
+      description: The current reviewer may release their task. Scoped administrators with assignment rights can release or reassign with a reason, cancelling any pending handover. Revision conflicts require a refresh.
+      x-api-readiness: ready_for_frontend
+      x-permissions: [task.audit, task.assign, task.reassign]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action, expected_workflow_revision]
+              properties:
+                action: { type: string, enum: [release, reassign] }
+                expected_workflow_revision: { type: integer, format: int64, minimum: 0 }
+                to_auditor_id: { type: integer, format: int64, minimum: 1, description: Required only for reassign. }
+                reason: { type: string, maxLength: 512, description: Required for administrator intervention. }
+      responses:
+        '200':
+          description: Audit ownership changed. Reload task and resource bundle before editing.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      task_id: { type: integer, format: int64 }
+        '400': { $ref: '#/components/responses/V8BadRequest' }
+        '403': { $ref: '#/components/responses/V8Forbidden' }
+        '409': { $ref: '#/components/responses/V8Conflict' }
   /v1/tasks/{id}/audit/handover:
     post:
       operationId: handoverTaskAuditV8
       tags: [TaskResourceWorkflow]
       summary: Hand over a PendingAudit task currently handled by the caller
-      description: The task row is locked and its current handler and workflow revision are revalidated before any handover record or event is written.
+      description: The task row is locked and its current handler and workflow revision are revalidated before any handover record or event is written. The intended recipient must have scoped audit and handover grants.
       x-api-readiness: ready_for_frontend
       parameters:
         - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
@@ -13576,7 +13614,7 @@ paths:
   /v1/tasks/{id}/modules/{module_key}/claim:
     post:
       summary: Claim a task module
-      description: Requires `task.upload_source` for design-side modules or `task.audit` for the audit module; the service validates stable task scope and current state.
+      description: Requires `task.upload_source` for design-side modules or `task.audit` for the audit module; the service validates stable task scope and current state. Audit claims lock PendingAudit tasks, accept legacy pending or pending_claim modules and reject competing claims or pending handovers with 409. Repeating a claim by its owner is idempotent. Reload the workflow revision after claiming.
       tags: [Tasks, ReadyForFrontend]
       x-api-readiness: ready_for_frontend
       x-permissions: [task.upload_source, task.audit]

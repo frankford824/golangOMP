@@ -181,14 +181,15 @@ type EffectiveAccessNote struct {
 }
 
 type TaskAccessSubject struct {
-	TaskID            int64
-	CreatorID         int64
-	RequesterID       *int64
-	DesignerID        *int64
-	CurrentHandlerID  *int64
-	OwnerDepartmentID *int64
-	OwnerTeamID       *int64
-	TaskType          TaskType
+	PendingAuditHandover bool
+	TaskID               int64
+	CreatorID            int64
+	RequesterID          *int64
+	DesignerID           *int64
+	CurrentHandlerID     *int64
+	OwnerDepartmentID    *int64
+	OwnerTeamID          *int64
+	TaskType             TaskType
 }
 
 func EffectiveAccessAllowsTask(actor RequestActor, permission PermissionCode, subject TaskAccessSubject) bool {
