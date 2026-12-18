@@ -75,6 +75,8 @@
         :label-override="statusLabelOverride"
       />
       <TaskStatusTag v-else :status="task.status" />
+      <span v-if="task.status === 'PendingAudit' && task.auditState === 'claimed'" class="tc-auditor"
+        :title="task.currentHandlerName || undefined">审核人 · {{ task.currentHandlerName || task.currentHandlerId }}</span>
       <FilingStatusBadge
         v-if="task.filing_status || isRetouch"
         :status="task.filing_status"
@@ -394,6 +396,15 @@ const emit = defineEmits<{
   border-radius: 50%;
   flex: none;
   background: currentColor;
+}
+.tc-auditor {
+  min-width: 0;
+  max-width: 12em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: rgb(var(--yb-text-muted-strong));
+  font-size: 12px;
 }
 .tc-batch-count {
   font-size: 11.5px;

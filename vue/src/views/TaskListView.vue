@@ -10,7 +10,7 @@
             variant="secondary"
             class="task-list-action-button"
             :loading="refreshingList"
-            @click="refreshList(true)"
+            @click="refreshTaskCenter"
           >
             {{ refreshingList ? '刷新中...' : '刷新列表' }}
           </BaseButton>
@@ -53,6 +53,8 @@
         <button v-for="node in visibleNodes" :key="node.value" type="button"
           :aria-pressed="currentNode === node.value" @click="selectNode(node.value)">{{ node.label }}</button>
       </div>
+      <TaskAuditFilters v-if="currentNode === 'PendingAudit'" ref="auditFilters"
+        :state="auditState" :auditor-id="auditorId" @change="filterAudit" />
       <div class="toolbar">
         <BaseInput
           v-model="quickKeyword"
@@ -585,12 +587,13 @@ import { useRouter, useRoute } from 'vue-router'
 import { useTasksStore } from '@/stores/tasks'
 import { usePermissionsStore } from '@/stores/permissions'
 import TaskCostSpecificationPanel from '@/components/cost/TaskCostSpecificationPanel.vue'
-import type { ActiveTaskStatus, Task, TaskSkuItem } from '@/domain/types/task'
+import type { ActiveTaskStatus, Task, TaskAuditState, TaskSkuItem } from '@/domain/types/task'
 import { isDoneStatus, shouldShowDesignerMetaOnTaskCenterCard } from '@/domain/task-actions'
 import { usePermission } from '@/composables/usePermission'
 import type { TaskListFilters } from '@/components/task/TaskFilterPanel.vue'
 import TaskFilterPanel from '@/components/task/TaskFilterPanel.vue'
 import TaskCard from '@/components/task/TaskCard.vue'
+import TaskAuditFilters from '@/components/task/TaskAuditFilters.vue'
 import AsyncStateWrapper from '@/components/base/AsyncStateWrapper.vue'
 import BaseButton from '@/components/base/BaseButton.vue'
 import BaseInput from '@/components/base/BaseInput.vue'
@@ -955,12 +958,40 @@ function processingNode(value: unknown) {
 const processingStage = ref(processingNode(route.query.node))
 const currentNode = computed(() => {
   const statuses = filters.value.status
-  if (statuses.length === 0) return ''
+  if (statuses.length === 0) return operationalBucket.value === 'pending_audit' ? 'PendingAudit' : ''
   if (statuses.length !== 1) return null
   if (statuses[0] === 'InProgress') return processingStage.value || null
   return statuses[0]
 })
+function auditFiltersFromQuery(query: Record<string, unknown>) {
+  const rawID = queryString(query.auditor_id)
+  const id = /^[1-9]\d*$/.test(rawID) && Number.isSafeInteger(Number(rawID)) ? rawID : ''
+  const state = queryString(query.audit_state)
+  let progress: TaskAuditState | '' = ''
+  if (id) progress = 'claimed'
+  else if (state === 'unclaimed' || state === 'claimed' || state === 'handover') progress = state
+  return { progress, id }
+}
+const auditFilters = ref<InstanceType<typeof TaskAuditFilters> | null>(null)
+function refreshTaskCenter() {
+  void auditFilters.value?.refresh()
+  void refreshList(true)
+}
+const initialAudit = auditFiltersFromQuery(route.query)
+const auditState = ref(initialAudit.progress)
+const auditorId = ref(initialAudit.id)
+function resetAuditFilters() {
+  auditState.value = ''
+  auditorId.value = ''
+}
+function filterAudit(state: TaskAuditState | '', id: string) {
+  auditState.value = state
+  auditorId.value = id
+  applyQuickFilters()
+}
+
 function selectNode(node: TaskNode) {
+  resetAuditFilters()
   const processing = node === 'design' || node === 'retouch'
   processingStage.value = processing ? node : ''
   const status: ActiveTaskStatus | '' = processing ? 'InProgress' : node
@@ -1018,9 +1049,16 @@ function applyQuickFilters() {
 }
 
 function removeActiveFilter(key: ActiveFilterKey) {
-  if (key === 'operationalBucket') operationalBucket.value = ''
+  if (key === 'operationalBucket') {
+    operationalBucket.value = ''
+    if (currentNode.value !== 'PendingAudit') resetAuditFilters()
+  }
   else if (key === 'keyword') { searchKeyword.value = ''; quickKeyword.value = '' }
-  else if (key === 'status') { filters.value = { ...filters.value, status: [] }; processingStage.value = '' }
+  else if (key === 'status') {
+    filters.value = { ...filters.value, status: [] }
+    processingStage.value = ''
+    resetAuditFilters()
+  }
   else if (key === 'priority') { filters.value = { ...filters.value, priority: '' }; quickPriority.value = '' }
   else if (key === 'dateFrom' || key === 'dateTo') filters.value = { ...filters.value, dateFrom: '', dateTo: '' }
   else if (key === 'overdueOnly') filters.value = { ...filters.value, overdueOnly: false }
@@ -1030,6 +1068,7 @@ function removeActiveFilter(key: ActiveFilterKey) {
 }
 
 function clearAllTaskFilters() {
+  resetAuditFilters()
   processingStage.value = ''
   nameOnly.value = false
   searchKeyword.value = ''
@@ -1105,6 +1144,7 @@ quickPriority.value = filters.value.priority
 
 function setTaskTab(tab: TaskListTab) {
   if (activeTab.value === tab) return
+  resetAuditFilters()
   processingStage.value = ''
   operationalBucket.value = ''
   if (filters.value.status.length > 0) {
@@ -1179,6 +1219,10 @@ function buildListParams(opt?: { page?: number; append?: boolean }): TaskListPar
     }
     params.task_type = map[f.taskType] ?? f.taskType
   }
+  if (currentNode.value === 'PendingAudit') {
+    if (auditState.value) params.audit_state = auditState.value
+    if (auditorId.value) params.auditor_id = auditorId.value
+  }
   if (currentNode.value === 'retouch') params.task_type = 'retouch_task'
   if (currentNode.value === 'design' && !params.task_type) {
     params.task_type = 'original_product_development,new_product_development'
@@ -1212,6 +1256,7 @@ function ownershipPrimary(task: Task): string {
 const filteredList = computed(() => tasksStore.list)
 
 function onFilterApply(nextFilters: TaskListFilters, nextKeyword: string) {
+  if (nextFilters.status.length !== 1 || nextFilters.status[0] !== 'PendingAudit') resetAuditFilters()
   if (nextFilters.status.length !== 1 || nextFilters.status[0] !== 'InProgress' || nextFilters.taskType !== filters.value.taskType) {
     processingStage.value = ''
   }
@@ -1225,6 +1270,7 @@ function onFilterApply(nextFilters: TaskListFilters, nextKeyword: string) {
 }
 
 function onFilterReset(nextFilters: TaskListFilters, nextKeyword: string) {
+  resetAuditFilters()
   processingStage.value = ''
   nameOnly.value = false
   filters.value = nextFilters
@@ -1910,7 +1956,7 @@ watch(activeTab, () => {
 })
 
 watch(
-  () => [filters.value, searchKeyword.value, nameOnly.value, processingStage.value, activeTab.value, sortKey.value, sortOrder.value, operationalBucket.value] as const,
+  () => [filters.value, searchKeyword.value, nameOnly.value, processingStage.value, auditState.value, auditorId.value, activeTab.value, sortKey.value, sortOrder.value, operationalBucket.value] as const,
   () => {
     const q = { ...route.query } as Record<string, string | string[] | undefined>
     const kw = searchKeyword.value.trim()
@@ -1924,6 +1970,10 @@ watch(
     else delete q.operational_bucket
     if (currentNode.value === 'design' || currentNode.value === 'retouch') q.node = currentNode.value
     else delete q.node
+    if (currentNode.value === 'PendingAudit' && auditState.value) q.audit_state = auditState.value
+    else delete q.audit_state
+    if (currentNode.value === 'PendingAudit' && auditorId.value) q.auditor_id = auditorId.value
+    else delete q.auditor_id
     if (filters.value.status.length) q.status = filters.value.status.join(',')
     else delete q.status
     if (filters.value.ownerDepartment) q.owner_department = filters.value.ownerDepartment
@@ -1982,6 +2032,13 @@ watch(
     const nextKeyword = queryString(query.q)
     let changed = false
     let filterChanged = false
+    const nextAudit = auditFiltersFromQuery(query)
+    if (auditState.value !== nextAudit.progress || auditorId.value !== nextAudit.id) {
+      auditState.value = nextAudit.progress
+      auditorId.value = nextAudit.id
+      changed = true
+      filterChanged = true
+    }
     const nextStage = processingNode(query.node)
     if (processingStage.value !== nextStage) {
       processingStage.value = nextStage

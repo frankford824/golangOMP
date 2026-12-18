@@ -22,6 +22,7 @@ describe('useTaskFilterOptions', () => {
         data: {
           creators: [{ id: 7, name: '创建人甲' }],
           designers: [{ id: 8, name: '设计师乙' }],
+          auditors: [{ id: 15, name: '同名' }, { id: 18, name: '同名' }, { id: 19, name: '审核丙' }],
           owner_departments: [{ id: 31, name: '设计研发部' }],
           owner_teams: [
             { id: 41, name: '设计一组', department_id: 31, department_name: '设计研发部' },
@@ -47,6 +48,11 @@ describe('useTaskFilterOptions', () => {
     expect(result.assigneeOptions.value).toEqual([
       { value: '', label: '全部' },
       { value: '8', label: '设计师乙' },
+    ])
+    expect(result.auditorOptions.value).toEqual([
+      { value: '15', label: '同名（15）' },
+      { value: '18', label: '同名（18）' },
+      { value: '19', label: '审核丙' },
     ])
     expect(result.ownerDepartmentOptions.value).toEqual([
       { value: '设计研发部', label: '设计研发部' },
