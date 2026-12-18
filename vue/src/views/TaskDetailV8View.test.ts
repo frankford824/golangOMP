@@ -7,7 +7,7 @@ import { usePermissionsStore } from '@/stores/permissions'
 
 const mocks = vi.hoisted(() => ({
   claimModule: vi.fn(), changeAuditOwner: vi.fn(), getById: vi.fn(), getDetail: vi.fn(), listTaskEvents: vi.fn(), listAuditHandovers: vi.fn(), auditHandover: vi.fn(), auditTakeover: vi.fn(), patchBusinessInfo: vi.fn(), patchSkuItem: vi.fn(), patchSkuItemCostInfo: vi.fn(), getSkuItemCostSync: vi.fn(), cancel: vi.fn(), restore: vi.fn(),
-  taskBundle: vi.fn(), uploadReference: vi.fn(), replaceReference: vi.fn(), getPlanning: vi.fn(), downloadPlanning: vi.fn(), getDesigners: vi.fn(), listAssets: vi.fn(), resolveAssetDownload: vi.fn(), runRetouchBatchDownload: vi.fn(), push: vi.fn(), back: vi.fn(), route: { params: { id: '41' } },
+  taskBundle: vi.fn(), costReconciliation: vi.fn(), uploadReference: vi.fn(), replaceReference: vi.fn(), getPlanning: vi.fn(), downloadPlanning: vi.fn(), getDesigners: vi.fn(), listAssets: vi.fn(), resolveAssetDownload: vi.fn(), runRetouchBatchDownload: vi.fn(), push: vi.fn(), back: vi.fn(), route: { params: { id: '41' } },
 }))
 vi.mock('@/services/api/tasksApi', () => ({ tasksApi: mocks }))
 vi.mock('@/services/api/assetsApi', async (loadOriginal) => ({
@@ -16,7 +16,7 @@ vi.mock('@/services/api/assetsApi', async (loadOriginal) => ({
 }))
 vi.mock('@/services/api/resourceGroupsApi', async (loadOriginal) => ({
   ...(await loadOriginal<typeof import('@/services/api/resourceGroupsApi')>()),
-  resourceGroupsApi: { taskBundle: mocks.taskBundle },
+  resourceGroupsApi: { taskBundle: mocks.taskBundle, costReconciliation: mocks.costReconciliation },
 }))
 vi.mock('@/domain/asset-access', async (loadOriginal) => ({
   ...(await loadOriginal<typeof import('@/domain/asset-access')>()),
@@ -234,7 +234,7 @@ describe('TaskDetailV8View business context', () => {
     await flushPromises()
 
     expect(mocks.getById).toHaveBeenCalledWith('41')
-    expect(wrapper.findAll('button').some((item) => item.text() === '继续审核')).toBe(true)
+    expect(wrapper.findAll('button').some((item) => item.text() === '进入审核工作台')).toBe(true)
   })
 
   it('uses item-level takeover actions instead of broad task audit permission', async () => {
@@ -260,7 +260,7 @@ describe('TaskDetailV8View business context', () => {
     expect(wrapper.text()).toContain('定制需求')
     expect(wrapper.text()).toContain('按客户包装尺寸定制')
     expect(wrapper.text()).toContain('四步流程')
-    await wrapper.findAll('button').find((item) => item.text() === '继续审核')?.trigger('click')
+    await wrapper.findAll('button').find((item) => item.text() === '进入审核工作台')?.trigger('click')
     expect(bodyText()).toContain('审核动作')
   })
 
@@ -920,13 +920,39 @@ describe('TaskDetailV8View business context', () => {
     mocks.taskBundle.mockResolvedValue({ ...bundle, workflow_revision: revision })
   }
 
+  it('keeps the audit entry in current actions usable during slow batch cost queries', async () => {
+    setAuditTask(['task.audit.claim'])
+    const groups = Array.from({ length: 16 }, (_, i) => ({
+      id: i + 1, task_id: 41, scope_kind: 'sku', sku_code: 'SKU-' + i, lock_version: 1,
+      working_revision: { id: 200 + i, group_id: i + 1, status: 'submitted', mode: 'single', items: [] },
+    }))
+    mocks.taskBundle.mockResolvedValue({ ...bundle, groups })
+    let resolve!: () => void
+    const pending = new Promise<void>(done => { resolve = done })
+    mocks.costReconciliation.mockReturnValue(pending)
+    const wrapper = mountView()
+    await flushPromises()
+    try {
+      expect(mocks.costReconciliation).toHaveBeenCalledTimes(16)
+      expect(wrapper.find('.resource-rail footer button').exists()).toBe(false)
+      const entry = wrapper.get('.command-strip .audit-workspace-entry')
+      expect(entry.text()).toBe('领取并进入审核工作台')
+      expect(entry.attributes('disabled')).toBeUndefined()
+      expect(mocks.claimModule).not.toHaveBeenCalled()
+    } finally {
+      resolve()
+      mocks.costReconciliation.mockReset()
+      wrapper.unmount()
+    }
+  })
+
   it('does not claim on view and waits for fresh ownership before opening the editor', async () => {
     setAuditTask(['task.audit.claim'])
     const wrapper = mountView()
     await flushPromises()
     expect(mocks.claimModule).not.toHaveBeenCalled()
-    const button = wrapper.get('.resource-rail footer button')
-    expect(button.text()).toBe('领取并进入审核')
+    const button = wrapper.get('.command-strip .audit-workspace-entry')
+    expect(button.text()).toBe('领取并进入审核工作台')
     let finish!: () => void
     mocks.claimModule.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve }))
     await button.trigger('click')
@@ -937,7 +963,7 @@ describe('TaskDetailV8View business context', () => {
     finish()
     await flushPromises()
     expect(bodyText()).toContain('审核动作')
-    expect(wrapper.text()).toContain('继续审核')
+    expect(wrapper.text()).toContain('进入审核工作台')
     wrapper.unmount()
   })
 
@@ -947,11 +973,11 @@ describe('TaskDetailV8View business context', () => {
     await flushPromises()
     setAuditTask([], 8, 4)
     mocks.claimModule.mockRejectedValueOnce(new Error('conflict'))
-    await wrapper.get('.resource-rail footer button').trigger('click')
+    await wrapper.get('.command-strip .audit-workspace-entry').trigger('click')
     await flushPromises()
     expect(wrapper.text()).toContain('审核甲正在审核')
     expect(wrapper.text()).toContain('SKU 资源总览')
-    expect(wrapper.find('.resource-rail footer button').exists()).toBe(false)
+    expect(wrapper.find('.command-strip .audit-workspace-entry').exists()).toBe(false)
     expect(bodyText()).not.toContain('审核动作')
     wrapper.unmount()
   })
@@ -968,7 +994,7 @@ describe('TaskDetailV8View business context', () => {
     await button.trigger('click')
     await flushPromises()
     expect(mocks.changeAuditOwner).toHaveBeenCalledExactlyOnceWith('41', { action: 'release', expected_workflow_revision: 3 })
-    expect(wrapper.text()).toContain('领取并进入审核')
+    expect(wrapper.text()).toContain('领取并进入审核工作台')
     confirm.mockRestore()
     wrapper.unmount()
   })
@@ -1002,8 +1028,8 @@ describe('TaskDetailV8View business context', () => {
     mocks.listAuditHandovers.mockResolvedValue({ data: { data: [{ id: 7, status: 'pending_takeover', reason: '接班核对', allowed_actions: ['task.audit.takeover'] }] } })
     const wrapper = mountView()
     await flushPromises()
-    expect(wrapper.text()).not.toContain('领取并进入审核')
-    await wrapper.get('.resource-rail footer button').trigger('click')
+    expect(wrapper.text()).not.toContain('领取并进入审核工作台')
+    await wrapper.get('.command-strip .audit-workspace-entry').trigger('click')
     expect(bodyText()).toContain('接班核对')
     expect(mocks.claimModule).not.toHaveBeenCalled()
     setAuditTask(['task.audit.approve', 'task.audit.release'], 5, 4)
@@ -1020,7 +1046,7 @@ describe('TaskDetailV8View business context', () => {
     await flushPromises()
 
     const labels = wrapper.findAll('button').map((button) => button.text().trim())
-    expect(labels.filter((label) => label === '继续审核')).toHaveLength(1)
+    expect(labels.filter((label) => label === '进入审核工作台')).toHaveLength(1)
     expect(labels.filter((label) => label === '审核协作')).toHaveLength(1)
     expect(labels.filter((label) => label === '完整任务信息')).toHaveLength(1)
     expect(labels.filter((label) => label.includes('SKU 资源总览'))).toHaveLength(1)
