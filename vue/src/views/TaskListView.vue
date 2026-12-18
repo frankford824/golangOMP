@@ -47,7 +47,7 @@
       <template v-if="!draftsSelected">
       <div v-if="activeTab === 'all' || activeTab === 'mine'" class="node-filter" role="group" aria-label="当前节点">
         <span>当前节点</span>
-        <button v-for="node in taskNodes" :key="node.value" type="button"
+        <button v-for="node in visibleNodes" :key="node.value" type="button"
           :aria-pressed="currentNode === node.value" @click="selectNode(node.value)">{{ node.label }}</button>
       </div>
       <div class="toolbar">
@@ -1063,6 +1063,9 @@ const taskNodes = [
   { label: '阻塞', value: 'Blocked' },
 ] as const
 type TaskNode = typeof taskNodes[number]['value']
+const visibleNodes = computed(() => activeTab.value === 'mine'
+  ? taskNodes.filter(node => node.value !== 'Completed')
+  : taskNodes)
 function processingNode(value: unknown) {
   return value === 'design' || value === 'retouch' ? value : ''
 }
@@ -3651,7 +3654,6 @@ watch(totalPages, (value) => {
   min-width: min(18rem, 100%);
 }
 
-
 .quick-priority {
   flex: 0 0 10rem;
 }
@@ -3707,23 +3709,18 @@ watch(totalPages, (value) => {
 }
 
 @media (max-width: 720px) {
-  .quick-search {
-    flex-basis: 100%;
+  .toolbar {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: center;
   }
-
-  .quick-priority {
-    flex: 1 1 9rem;
+  .quick-search, .clear-all-filter-button {
+    grid-column: 1 / -1;
+    min-width: 0;
   }
-
-  .task-sort-field,
-  .task-sort-order {
-    flex: 1 1 9rem;
-  }
-
-  .quick-apply,
-  .advanced-filter-toggle {
-    flex: 1 1 auto;
-  }
+  .node-filter button { padding-inline: 9px; }
+  .name-search-toggle { min-height: 40px; }
+  .toolbar > * { width: 100%; }
 }
 @media (min-width: 769px) {
   .quick-apply { min-block-size: 2.75rem; }
