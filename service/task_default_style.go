@@ -45,6 +45,11 @@ func authorizeDefaultStyleUpload(ctx context.Context, task *domain.Task, uploade
 		!domain.EffectiveAccessAllowsTask(actor, domain.PermissionTaskAuditDecision, task.AccessSubject()) {
 		return domain.NewAppError(domain.ErrCodePermissionDenied, "default style upload requires the scoped auditor who opened the session", nil)
 	}
+	if task.TaskStatus == domain.TaskStatusPendingAudit {
+		if err := requireAuditOwner(actor.ID, task.CurrentHandlerID); err != nil {
+			return err
+		}
+	}
 	return validateTaskStageUploadAssetType(task, domain.TaskAssetTypeDefaultStyle, "", nil)
 }
 
@@ -58,6 +63,9 @@ func rejectCompletedTaskAssetUpload(task *domain.Task, kind domain.TaskAssetType
 func authorizeUploadSessionMutation(ctx context.Context, task *domain.Task, request *domain.UploadRequest) *domain.AppError {
 	if request.TaskAssetType != nil && *request.TaskAssetType == domain.TaskAssetTypeDefaultStyle {
 		return authorizeDefaultStyleUpload(ctx, task, request.CreatedBy)
+	}
+	if task.TaskStatus == domain.TaskStatusPendingAudit && request.TaskAssetType != nil && !request.TaskAssetType.IsReference() {
+		return authorizeV8TaskAssetMutation(ctx, task, *request.TaskAssetType)
 	}
 	return rejectCompletedTaskAssetMutation(task)
 }
@@ -104,6 +112,11 @@ func (s *taskResourceWorkflowService) UpdateDefaultStyle(ctx context.Context, ac
 		}
 		if !domain.EffectiveAccessAllowsTask(actor, domain.PermissionTaskAuditDecision, task.AccessSubject()) {
 			return domain.NewAppError(domain.ErrCodePermissionDenied, "resource group is outside the effective audit scope", nil)
+		}
+		if task.Status == domain.TaskStatusPendingAudit {
+			if err := requireAuditOwner(actor.ID, task.CurrentHandlerID); err != nil {
+				return err
+			}
 		}
 		if !created {
 			return json.Unmarshal(raw, &response)

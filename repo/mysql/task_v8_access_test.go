@@ -21,17 +21,20 @@ func TestScanTaskHydratesStableOrganizationIDs(t *testing.T) {
 		"task_type", "operator_group_id", "owner_team", "owner_department", "owner_org_team", "owner_department_id", "owner_team_id", "creator_id", "requester_id", "designer_id", "current_handler_id",
 		"task_status", "workflow_revision", "priority", "deadline_at", "need_outsource", "is_outsource", "business_lane", "customization_required", "customization_source_type",
 		"last_customization_operator_id", "warehouse_reject_reason", "warehouse_reject_category",
-		"is_batch_task", "batch_item_count", "batch_mode", "primary_sku_code", "sku_generation_status", "created_at", "updated_at",
+		"is_batch_task", "batch_item_count", "batch_mode", "primary_sku_code", "sku_generation_status", "created_at", "updated_at", "pending_audit_handover",
 	}).AddRow(
 		int64(1), "RW-1", "existing_product", nil, "SKU-1", "Product",
 		"original_product_development", nil, "display team", "display department", "display org team", int64(101), int64(202), int64(7), nil, nil, nil,
 		"PendingAudit", int64(3), "normal", nil, false, false, "normal", false, "",
-		nil, "", "", false, int64(1), "single", "SKU-1", "not_applicable", now, now,
+		nil, "", "", false, int64(1), "single", "SKU-1", "not_applicable", now, now, true,
 	)
 	mock.ExpectQuery("SELECT").WillReturnRows(rows)
 	task, err := scanTask(db.QueryRow("SELECT"))
 	if err != nil {
 		t.Fatalf("scanTask() error = %v", err)
+	}
+	if !task.AccessSubject().PendingAuditHandover {
+		t.Fatal("pending handover lost in access subject")
 	}
 	if task.OwnerDepartmentID == nil || *task.OwnerDepartmentID != 101 || task.OwnerTeamID == nil || *task.OwnerTeamID != 202 {
 		t.Fatalf("stable organization ids = department:%v team:%v", task.OwnerDepartmentID, task.OwnerTeamID)

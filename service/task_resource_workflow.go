@@ -178,7 +178,7 @@ func (s *taskResourceWorkflowService) ResourceBundle(ctx context.Context, taskID
 		domain.EffectiveAccessAllowsTask(actor, domain.PermissionAssetView, subject),
 		domain.EffectiveAccessAllowsTask(actor, domain.PermissionAssetDownload, subject),
 	)
-	return &domain.ResourceBundle{TaskID: taskID, WorkflowRevision: task.WorkflowRevision, Groups: groups, CanManageDefaultStyle: canAudit && defaultStyleEditable(task.Status) && task.TaskType != domain.TaskTypePurchaseTask}, nil
+	return &domain.ResourceBundle{TaskID: taskID, WorkflowRevision: task.WorkflowRevision, Groups: groups, CanManageDefaultStyle: canAudit && (task.Status != domain.TaskStatusPendingAudit || domain.OwnsAudit(actor.ID, task.CurrentHandlerID)) && defaultStyleEditable(task.Status) && task.TaskType != domain.TaskTypePurchaseTask}, nil
 }
 
 func (s *taskResourceWorkflowService) ListResourceGroups(ctx context.Context, actor domain.RequestActor, params domain.ResourceGroupListParams) (*domain.ResourceGroupListResult, *domain.AppError) {
@@ -1016,6 +1016,9 @@ func (s *taskResourceWorkflowService) AuditDecision(ctx context.Context, taskID 
 		}
 		if task.Status != domain.TaskStatusPendingAudit || task.WorkflowRevision != request.ExpectedWorkflowRevision {
 			return repo.ErrConflict
+		}
+		if err := requireAuditOwner(actor.ID, task.CurrentHandlerID); err != nil {
+			return err
 		}
 		groups, err := s.repo.ListGroupsForUpdate(ctx, tx, taskID)
 		if err != nil {

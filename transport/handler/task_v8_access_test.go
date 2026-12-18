@@ -190,3 +190,23 @@ func TestV8AllowedTaskActionsExposesCurrentAssigneeDelegation(t *testing.T) {
 func handlerInt64Ptr(value int64) *int64 {
 	return &value
 }
+
+func TestAuditActionsRespectCurrentOwnerAndPendingHandover(t *testing.T) {
+	actor := domain.RequestActor{ID: 5, EffectiveAccess: &domain.EffectiveAccess{
+		Permissions: []domain.PermissionCode{domain.PermissionTaskAudit},
+		Sources:     []domain.EffectiveAccessNote{{RoleID: 1, Permission: domain.PermissionTaskAudit}},
+		Assignments: []domain.AccessAssignment{{RoleID: 1, ScopeMode: domain.AccessScopeGlobal}},
+	}}
+	other := int64(6)
+	for _, tc := range []struct {
+		owner                *int64
+		pending, claim, edit bool
+	}{
+		{nil, false, true, false}, {nil, true, false, false}, {&actor.ID, false, false, true}, {&other, false, false, false},
+	} {
+		actions := v8AllowedTaskActions(actor, domain.TaskTypeNewProductDevelopment, domain.TaskStatusPendingAudit, domain.TaskAccessSubject{CurrentHandlerID: tc.owner, PendingAuditHandover: tc.pending})
+		if slices.Contains(actions, "task.audit.claim") != tc.claim || slices.Contains(actions, "task.audit.release") != tc.edit || slices.Contains(actions, "task.audit.approve") != tc.edit || slices.Contains(actions, "task.audit.return_to_design") != tc.edit {
+			t.Fatalf("unexpected audit actions %v for %+v", actions, tc)
+		}
+	}
+}

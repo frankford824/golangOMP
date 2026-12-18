@@ -1817,7 +1817,8 @@ export interface paths {
         put?: never;
         /**
          * Approve and finalize, or return the task to design
-         * @description Approval uploads a complete final set for every resource group. The auditor may retain or revise
+         * @description Only the current audit handler may upload audit files, approve or return the task. Claim before editing.
+         *     Approval uploads a complete final set for every resource group. The auditor may retain or revise
          *     each designer-selected single/set mode and may replace the source file; otherwise the designer source
          *     remains effective without copying its file bytes. Approval finalizes resources and returns only after
          *     the task is `Completed`. Return requires a reason and restores the design stage without accepting a
@@ -1864,6 +1865,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/tasks/{id}/audit/ownership": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Release a claimed audit or assign an eligible reviewer
+         * @description The current reviewer may release their task. Scoped administrators with assignment rights can release or reassign with a reason, cancelling any pending handover. Revision conflicts require a refresh.
+         */
+        post: operations["changeTaskAuditOwnership"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/tasks/{id}/audit/handover": {
         parameters: {
             query?: never;
@@ -1875,7 +1896,7 @@ export interface paths {
         put?: never;
         /**
          * Hand over a PendingAudit task currently handled by the caller
-         * @description The task row is locked and its current handler and workflow revision are revalidated before any handover record or event is written.
+         * @description The task row is locked and its current handler and workflow revision are revalidated before any handover record or event is written. The intended recipient must have scoped audit and handover grants.
          */
         post: operations["handoverTaskAuditV8"];
         delete?: never;
@@ -9656,7 +9677,7 @@ export interface paths {
         put?: never;
         /**
          * Claim a task module
-         * @description Requires `task.upload_source` for design-side modules or `task.audit` for the audit module; the service validates stable task scope and current state.
+         * @description Requires `task.upload_source` for design-side modules or `task.audit` for the audit module; the service validates stable task scope and current state. Audit claims lock PendingAudit tasks, accept legacy pending or pending_claim modules and reject competing claims or pending handovers with 409. Repeating a claim by its owner is idempotent. Reload the workflow revision after claiming.
          */
         post: {
             parameters: {
@@ -28478,6 +28499,52 @@ export interface operations {
                 content: {
                     "application/json": {
                         data: components["schemas"]["BatchAuditHandoverResponse"];
+                    };
+                };
+            };
+            400: components["responses"]["V8BadRequest"];
+            403: components["responses"]["V8Forbidden"];
+            409: components["responses"]["V8Conflict"];
+        };
+    };
+    changeTaskAuditOwnership: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {string} */
+                    action: "release" | "reassign";
+                    /** Format: int64 */
+                    expected_workflow_revision: number;
+                    /**
+                     * Format: int64
+                     * @description Required only for reassign.
+                     */
+                    to_auditor_id?: number;
+                    /** @description Required for administrator intervention. */
+                    reason?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Audit ownership changed. Reload task and resource bundle before editing. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data?: {
+                            /** Format: int64 */
+                            task_id?: number;
+                        };
                     };
                 };
             };

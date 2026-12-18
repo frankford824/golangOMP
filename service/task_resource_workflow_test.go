@@ -1023,7 +1023,7 @@ func TestAuditDecisionAllowsModeChangeButRejectsBoundDesignFinals(t *testing.T) 
 	base := func() (*bindingRollbackRepo, *recordingResourceWorkflowTxRunner) {
 		groupID := int64(20)
 		return &bindingRollbackRepo{
-			task:     &domain.TaskWorkflowLock{TaskID: 10, TaskType: domain.TaskTypeNewProductDevelopment, Status: domain.TaskStatusPendingAudit, WorkflowRevision: 4, CreatorID: actorID},
+			task:     &domain.TaskWorkflowLock{TaskID: 10, TaskType: domain.TaskTypeNewProductDevelopment, Status: domain.TaskStatusPendingAudit, WorkflowRevision: 4, CreatorID: actorID, CurrentHandlerID: &actorID},
 			group:    domain.TaskAssetGroup{ID: groupID, TaskID: 10, ScopeKind: domain.TaskAssetGroupScopeTask, LockVersion: 2, WorkingRevisionID: &revisionID},
 			revision: &domain.TaskAssetGroupRevision{ID: revisionID, GroupID: groupID, Status: domain.TaskAssetGroupRevisionSubmitted, Mode: domain.TaskAssetGroupModeSingle, SourceTaskAssetID: &sourceID},
 			staged: map[int64]domain.StagedTaskAssetBinding{
@@ -1033,6 +1033,17 @@ func TestAuditDecisionAllowsModeChangeButRejectsBoundDesignFinals(t *testing.T) 
 		}, &recordingResourceWorkflowTxRunner{}
 	}
 
+	for _, owner := range []*int64{nil, int64Ptr(8)} {
+		for _, decision := range []domain.AuditDecisionType{domain.TaskAuditDecisionApprove, domain.TaskAuditDecisionReturnToDesign} {
+			repository, runner := base()
+			repository.task.CurrentHandlerID = owner
+			svc := NewTaskResourceWorkflowService(repository, runner, nil)
+			_, err := svc.AuditDecision(context.Background(), 10, globalCapabilityActor(actorID, domain.PermissionTaskAuditDecision), domain.AuditDecisionRequest{Decision: decision, Reason: "test", ExpectedWorkflowRevision: 4, IdempotencyKey: "deny-wrong-owner"})
+			if err == nil || err.Code != domain.ErrCodePermissionDenied {
+				t.Fatalf("unexpected decision without ownership: %v", err)
+			}
+		}
+	}
 	t.Run("auditor mode change reaches the new audit revision", func(t *testing.T) {
 		repository, runner := base()
 		secondFinalID := finalID + 1

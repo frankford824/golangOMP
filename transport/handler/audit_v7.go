@@ -92,6 +92,20 @@ type handoverAuditReq struct {
 	RiskRemark       string `json:"risk_remark"`
 }
 
+func (h *AuditV7Handler) ChangeOwner(c *gin.Context) {
+	id, err := parseID(c)
+	var req service.AuditOwnerChange
+	if err != nil || c.ShouldBindJSON(&req) != nil {
+		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "请检查审核操作、任务版本和原因。", nil))
+		return
+	}
+	if appErr := h.auditSvc.ChangeAuditOwner(c.Request.Context(), id, req); appErr != nil {
+		respondError(c, appErr)
+		return
+	}
+	respondOK(c, domain.AuditOwnerResult{TaskID: id})
+}
+
 func (h *AuditV7Handler) Handover(c *gin.Context) {
 	taskID, err := parseID(c)
 	if err != nil {

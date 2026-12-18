@@ -678,7 +678,7 @@ func TestTaskAssetCenterServiceCreateUploadSessionRechecksCompletedStateInsideTr
 }
 
 func TestTaskAssetCenterServiceCompleteMultipartSkipsSecondRemoteCompleteAfterBrowserRemoteComplete(t *testing.T) {
-	taskRepo := newStep04TaskRepo(&domain.Task{ID: 2011, TaskStatus: domain.TaskStatusPendingAudit})
+	taskRepo := newStep04TaskRepo(&domain.Task{ID: 2011, TaskStatus: domain.TaskStatusPendingAudit, CurrentHandlerID: uploadRequestInt64Ptr(99001)})
 	designAssetRepo := newStep67DesignAssetRepo()
 	taskAssetRepo := newStep04TaskAssetRepo()
 	uploadRequestRepo := newStep37UploadRequestRepo()
@@ -746,7 +746,7 @@ func TestTaskAssetCenterServiceCompleteMultipartSkipsSecondRemoteCompleteAfterBr
 }
 
 func TestTaskAssetCenterServiceCompleteMultipartFallsBackToBackendRemoteComplete(t *testing.T) {
-	taskRepo := newStep04TaskRepo(&domain.Task{ID: 2013, TaskStatus: domain.TaskStatusPendingAudit})
+	taskRepo := newStep04TaskRepo(&domain.Task{ID: 2013, TaskStatus: domain.TaskStatusPendingAudit, CurrentHandlerID: uploadRequestInt64Ptr(99001)})
 	designAssetRepo := newStep67DesignAssetRepo()
 	taskAssetRepo := newStep04TaskAssetRepo()
 	uploadRequestRepo := newStep37UploadRequestRepo()
@@ -791,7 +791,7 @@ func TestTaskAssetCenterServiceCompleteMultipartFallsBackToBackendRemoteComplete
 }
 
 func TestTaskAssetCenterServiceCompleteUploadSessionIsIdempotentAfterFinalize(t *testing.T) {
-	taskRepo := newStep04TaskRepo(&domain.Task{ID: 2012, TaskStatus: domain.TaskStatusPendingAudit})
+	taskRepo := newStep04TaskRepo(&domain.Task{ID: 2012, TaskStatus: domain.TaskStatusPendingAudit, CurrentHandlerID: uploadRequestInt64Ptr(99001)})
 	uploadClient := newStubUploadServiceClient().(*stubUploadServiceClient)
 	uploadClient.remoteSessionStatus = domain.DesignAssetSessionStatusCompleted
 
@@ -835,7 +835,7 @@ func TestTaskAssetCenterServiceCompleteOSSDirectMultipartWithoutRemoteSync(t *te
 	ossServer := newFakeOSSDirectServer(t)
 	defer ossServer.Close()
 
-	taskRepo := newStep04TaskRepo(&domain.Task{ID: 2040, TaskNo: "T-2040", TaskStatus: domain.TaskStatusPendingAudit})
+	taskRepo := newStep04TaskRepo(&domain.Task{ID: 2040, TaskNo: "T-2040", TaskStatus: domain.TaskStatusPendingAudit, CurrentHandlerID: uploadRequestInt64Ptr(99001)})
 	designAssetRepo := newStep67DesignAssetRepo()
 	taskAssetRepo := newStep04TaskAssetRepo()
 	uploadRequestRepo := newStep37UploadRequestRepo()
@@ -977,7 +977,7 @@ func TestTaskAssetCenterServiceCompleteOSSDirectSinglePartWithoutRemoteSync(t *t
 	})
 	ossDirect.httpClient = ossServer.Client()
 	svc := NewTaskAssetCenterService(
-		newStep04TaskRepo(&domain.Task{ID: 2041, TaskNo: "T-2041", TaskStatus: domain.TaskStatusPendingAudit}),
+		newStep04TaskRepo(&domain.Task{ID: 2041, TaskNo: "T-2041", TaskStatus: domain.TaskStatusPendingAudit, CurrentHandlerID: uploadRequestInt64Ptr(99001)}),
 		newStep67DesignAssetRepo(),
 		newStep04TaskAssetRepo(),
 		newStep37UploadRequestRepo(),
@@ -1039,7 +1039,7 @@ func TestTaskAssetCenterServiceCreateOSSDirectMultipartUsesASCIIObjectKeyAndPres
 	ossServer := newFakeOSSDirectServer(t)
 	defer ossServer.Close()
 
-	taskRepo := newStep04TaskRepo(&domain.Task{ID: 2042, TaskNo: "T-2042", TaskStatus: domain.TaskStatusPendingAudit})
+	taskRepo := newStep04TaskRepo(&domain.Task{ID: 2042, TaskNo: "T-2042", TaskStatus: domain.TaskStatusPendingAudit, CurrentHandlerID: uploadRequestInt64Ptr(99001)})
 	designAssetRepo := newStep67DesignAssetRepo()
 	taskAssetRepo := newStep04TaskAssetRepo()
 	uploadRequestRepo := newStep37UploadRequestRepo()
@@ -1156,7 +1156,7 @@ func TestTaskAssetCenterServiceCreateOSSDirectMultipartUsesASCIIObjectKeyAndPres
 }
 
 func TestTaskAssetCenterServiceCompleteUploadSessionRejectsPartialOSSDirectPayload(t *testing.T) {
-	taskRepo := newStep04TaskRepo(&domain.Task{ID: 2041, TaskStatus: domain.TaskStatusPendingAudit})
+	taskRepo := newStep04TaskRepo(&domain.Task{ID: 2041, TaskStatus: domain.TaskStatusPendingAudit, CurrentHandlerID: uploadRequestInt64Ptr(99001)})
 	uploadClient := newStubUploadServiceClient().(*stubUploadServiceClient)
 	svc := NewTaskAssetCenterService(
 		taskRepo,
@@ -1202,7 +1202,7 @@ func TestTaskAssetCenterServiceCompleteUploadSessionRejectsPartialOSSDirectPaylo
 }
 
 func TestTaskAssetCenterServiceCreateMultipartAndCancel(t *testing.T) {
-	taskRepo := newStep04TaskRepo(&domain.Task{ID: 2002, TaskStatus: domain.TaskStatusPendingAudit})
+	taskRepo := newStep04TaskRepo(&domain.Task{ID: 2002, TaskStatus: domain.TaskStatusPendingAudit, CurrentHandlerID: uploadRequestInt64Ptr(99001)})
 	svc := NewTaskAssetCenterService(taskRepo, newStep67DesignAssetRepo(), newStep04TaskAssetRepo(), newStep37UploadRequestRepo(), newStep37AssetStorageRefRepo(), &step04TaskEventRepo{}, step04TxRunner{}, newStubUploadServiceClient()).(*taskAssetCenterService)
 
 	createResult, appErr := svc.CreateMultipartUploadSession(taskAssetMutationTestContext(), CreateTaskAssetUploadSessionParams{
@@ -1241,7 +1241,7 @@ func TestTaskAssetCenterServiceCreateMultipartAndCancel(t *testing.T) {
 }
 
 func TestTaskAssetCenterServiceAllowsSmallUploadForDeliverySourcePreview(t *testing.T) {
-	taskRepo := newStep04TaskRepo(&domain.Task{ID: 2004, TaskStatus: domain.TaskStatusPendingAudit})
+	taskRepo := newStep04TaskRepo(&domain.Task{ID: 2004, TaskStatus: domain.TaskStatusPendingAudit, CurrentHandlerID: uploadRequestInt64Ptr(99001)})
 	svc := NewTaskAssetCenterService(taskRepo, newStep67DesignAssetRepo(), newStep04TaskAssetRepo(), newStep37UploadRequestRepo(), newStep37AssetStorageRefRepo(), &step04TaskEventRepo{}, step04TxRunner{}, newStubUploadServiceClient()).(*taskAssetCenterService)
 
 	result, appErr := svc.CreateSmallUploadSession(taskAssetMutationTestContext(), CreateTaskAssetUploadSessionParams{
@@ -1367,7 +1367,7 @@ func TestTaskAssetCenterServiceListAssetsEnforcesEffectiveTaskScope(t *testing.T
 }
 
 func TestTaskAssetCenterServiceCreateAndCompleteMultipartUploadSessionWithTargetSKUCode(t *testing.T) {
-	taskRepo := newStep04TaskRepo(&domain.Task{ID: 2005, TaskStatus: domain.TaskStatusPendingAudit, IsBatchTask: true, BatchItemCount: 2, BatchMode: domain.TaskBatchModeMultiSKU})
+	taskRepo := newStep04TaskRepo(&domain.Task{ID: 2005, TaskStatus: domain.TaskStatusPendingAudit, CurrentHandlerID: uploadRequestInt64Ptr(99001), IsBatchTask: true, BatchItemCount: 2, BatchMode: domain.TaskBatchModeMultiSKU})
 	taskRepo.skuItems = map[int64][]*domain.TaskSKUItem{
 		2005: {
 			{ID: 1, TaskID: 2005, SequenceNo: 1, SKUCode: "BATCH-2005-A"},
@@ -1429,8 +1429,8 @@ func TestTaskAssetCenterServiceCreateAndCompleteMultipartUploadSessionWithTarget
 func TestTaskAssetCenterServiceAuditBatchUploadsNeverAdvanceWorkflow(t *testing.T) {
 	designerID := int64(530)
 	taskRepo := newStep04TaskRepo(&domain.Task{
-		ID:             2006,
-		TaskStatus:     domain.TaskStatusPendingAudit,
+		ID:         2006,
+		TaskStatus: domain.TaskStatusPendingAudit, CurrentHandlerID: uploadRequestInt64Ptr(99001),
 		IsBatchTask:    true,
 		BatchItemCount: 2,
 		BatchMode:      domain.TaskBatchModeMultiSKU,
@@ -1507,8 +1507,8 @@ func TestTaskAssetCenterServiceAuditBatchUploadsNeverAdvanceWorkflow(t *testing.
 func TestTaskAssetCenterServiceBatchCompleteAllowsLateStagedSession(t *testing.T) {
 	designerID := int64(932)
 	taskRepo := newStep04TaskRepo(&domain.Task{
-		ID:             2090,
-		TaskStatus:     domain.TaskStatusPendingAudit,
+		ID:         2090,
+		TaskStatus: domain.TaskStatusPendingAudit, CurrentHandlerID: uploadRequestInt64Ptr(99001),
 		IsBatchTask:    true,
 		BatchItemCount: 2,
 		BatchMode:      domain.TaskBatchModeMultiSKU,
@@ -1621,6 +1621,7 @@ func TestTaskAssetCenterServiceCompletePrecreatedSessionAllowedInPendingAudit(t 
 		t.Fatalf("CreateMultipartUploadSession() unexpected error: %+v", appErr)
 	}
 	taskRepo.tasks[2091].TaskStatus = domain.TaskStatusPendingAudit
+	taskRepo.tasks[2091].CurrentHandlerID = uploadRequestInt64Ptr(99001)
 
 	if _, appErr := svc.CompleteUploadSession(taskAssetMutationTestContext(), CompleteTaskAssetUploadSessionParams{
 		TaskID:      2091,
@@ -1640,7 +1641,7 @@ func TestTaskAssetCenterServiceCompletePrecreatedSessionAllowedInPendingAudit(t 
 }
 
 func TestTaskAssetCenterServiceAuditStageAllowsSourceDeliveryAndBasicInfoReference(t *testing.T) {
-	taskRepo := newStep04TaskRepo(&domain.Task{ID: 2092, TaskStatus: domain.TaskStatusPendingAudit})
+	taskRepo := newStep04TaskRepo(&domain.Task{ID: 2092, TaskStatus: domain.TaskStatusPendingAudit, CurrentHandlerID: uploadRequestInt64Ptr(99001)})
 	designAssetRepo := newStep67DesignAssetRepo()
 	taskAssetRepo := newStep04TaskAssetRepo()
 	uploadRequestRepo := newStep37UploadRequestRepo()
@@ -1746,7 +1747,7 @@ func TestTaskAssetCenterServiceBatchDeliveryRequiresTargetSKUCode(t *testing.T) 
 }
 
 func TestTaskAssetCenterServiceCreateUploadSessionInfersModeByFileSize(t *testing.T) {
-	taskRepo := newStep04TaskRepo(&domain.Task{ID: 2008, TaskStatus: domain.TaskStatusPendingAudit})
+	taskRepo := newStep04TaskRepo(&domain.Task{ID: 2008, TaskStatus: domain.TaskStatusPendingAudit, CurrentHandlerID: uploadRequestInt64Ptr(99001)})
 	svc := NewTaskAssetCenterService(taskRepo, newStep67DesignAssetRepo(), newStep04TaskAssetRepo(), newStep37UploadRequestRepo(), newStep37AssetStorageRefRepo(), &step04TaskEventRepo{}, step04TxRunner{}, newStubUploadServiceClient()).(*taskAssetCenterService)
 
 	referenceResult, appErr := svc.CreateUploadSession(taskAssetMutationTestContext(), CreateTaskAssetUploadSessionParams{
@@ -1818,7 +1819,7 @@ func TestTaskAssetCenterServiceResolveTaskAssetSourceModuleIDBackfillsCompletedL
 }
 
 func TestTaskAssetCenterServiceCreateUploadSessionRejectsExpectedSizeAboveLimit(t *testing.T) {
-	taskRepo := newStep04TaskRepo(&domain.Task{ID: 2031, TaskStatus: domain.TaskStatusPendingAudit})
+	taskRepo := newStep04TaskRepo(&domain.Task{ID: 2031, TaskStatus: domain.TaskStatusPendingAudit, CurrentHandlerID: uploadRequestInt64Ptr(99001)})
 	uploadClient := newStubUploadServiceClient().(*stubUploadServiceClient)
 	svc := NewTaskAssetCenterService(taskRepo, newStep67DesignAssetRepo(), newStep04TaskAssetRepo(), newStep37UploadRequestRepo(), newStep37AssetStorageRefRepo(), &step04TaskEventRepo{}, step04TxRunner{}, uploadClient).(*taskAssetCenterService)
 
@@ -1843,7 +1844,7 @@ func TestTaskAssetCenterServiceCreateUploadSessionRejectsExpectedSizeAboveLimit(
 }
 
 func TestTaskAssetCenterServiceCreateUploadSessionAcceptsExpectedSizeAboveLegacyOneGiBLimit(t *testing.T) {
-	taskRepo := newStep04TaskRepo(&domain.Task{ID: 2033, TaskStatus: domain.TaskStatusPendingAudit})
+	taskRepo := newStep04TaskRepo(&domain.Task{ID: 2033, TaskStatus: domain.TaskStatusPendingAudit, CurrentHandlerID: uploadRequestInt64Ptr(99001)})
 	uploadClient := newStubUploadServiceClient().(*stubUploadServiceClient)
 	svc := NewTaskAssetCenterService(taskRepo, newStep67DesignAssetRepo(), newStep04TaskAssetRepo(), newStep37UploadRequestRepo(), newStep37AssetStorageRefRepo(), &step04TaskEventRepo{}, step04TxRunner{}, uploadClient).(*taskAssetCenterService)
 
@@ -1868,7 +1869,7 @@ func TestTaskAssetCenterServiceCreateUploadSessionAcceptsExpectedSizeAboveLegacy
 }
 
 func TestTaskAssetCenterServiceUploadContentTypeContractDefaultsAndRejectsMismatch(t *testing.T) {
-	taskRepo := newStep04TaskRepo(&domain.Task{ID: 2032, TaskStatus: domain.TaskStatusPendingAudit})
+	taskRepo := newStep04TaskRepo(&domain.Task{ID: 2032, TaskStatus: domain.TaskStatusPendingAudit, CurrentHandlerID: uploadRequestInt64Ptr(99001)})
 	designAssetRepo := newStep67DesignAssetRepo()
 	taskAssetRepo := newStep04TaskAssetRepo()
 	uploadRequestRepo := newStep37UploadRequestRepo()
@@ -1919,7 +1920,7 @@ func TestTaskAssetCenterServiceUploadContentTypeContractDefaultsAndRejectsMismat
 }
 
 func TestTaskAssetCenterServiceCreateUploadSessionFreezesAssetIdentityBeforeUpload(t *testing.T) {
-	taskRepo := newStep04TaskRepo(&domain.Task{ID: 2030, TaskNo: "T-2030", TaskStatus: domain.TaskStatusPendingAudit})
+	taskRepo := newStep04TaskRepo(&domain.Task{ID: 2030, TaskNo: "T-2030", TaskStatus: domain.TaskStatusPendingAudit, CurrentHandlerID: uploadRequestInt64Ptr(99001)})
 	designAssetRepo := newStep67DesignAssetRepo()
 	taskAssetRepo := newStep04TaskAssetRepo()
 	uploadRequestRepo := newStep37UploadRequestRepo()
@@ -2753,7 +2754,7 @@ func TestTaskAssetCenterServiceCompleteSourceThenDeliverySeriallyWithout500(t *t
 	ossServer := newFakeOSSDirectServer(t)
 	defer ossServer.Close()
 
-	taskRepo := newStep04TaskRepo(&domain.Task{ID: 2053, TaskNo: "T-2053", TaskStatus: domain.TaskStatusPendingAudit})
+	taskRepo := newStep04TaskRepo(&domain.Task{ID: 2053, TaskNo: "T-2053", TaskStatus: domain.TaskStatusPendingAudit, CurrentHandlerID: uploadRequestInt64Ptr(99001)})
 	designAssetRepo := newStep67DesignAssetRepo()
 	taskAssetRepo := newStep04TaskAssetRepo()
 	uploadRequestRepo := newStep37UploadRequestRepo()
@@ -3258,7 +3259,7 @@ func TestTaskAssetCenterServiceConcurrentCompletePreventsCancelOverwrite(t *test
 }
 
 func TestTaskAssetCenterServiceCompleteUploadSessionMapsTaskAssetVersionDuplicateToConflict(t *testing.T) {
-	taskRepo := newStep04TaskRepo(&domain.Task{ID: 2054, TaskStatus: domain.TaskStatusPendingAudit})
+	taskRepo := newStep04TaskRepo(&domain.Task{ID: 2054, TaskStatus: domain.TaskStatusPendingAudit, CurrentHandlerID: uploadRequestInt64Ptr(99001)})
 	designAssetRepo := newStep67DesignAssetRepo()
 	taskAssetRepo := &duplicateVersionTaskAssetRepo{
 		step04TaskAssetRepo: newStep04TaskAssetRepo(),

@@ -12,6 +12,7 @@ import (
 )
 
 type ClaimService struct {
+	auditClaim      func(context.Context, int64) *domain.AppError
 	tasks           taskGetter
 	modules         repo.TaskModuleRepo
 	events          repo.TaskModuleEventRepo
@@ -40,6 +41,10 @@ type claimWebSocketHub interface {
 
 type Option func(*ClaimService)
 
+func WithAuditClaim(claim func(context.Context, int64) *domain.AppError) Option {
+	return func(s *ClaimService) { s.auditClaim = claim }
+}
+
 func WithNotificationGenerator(gen claimNotificationGenerator) Option {
 	return func(s *ClaimService) { s.notificationGen = gen }
 }
@@ -57,6 +62,19 @@ func NewClaimService(tasks taskGetter, modules repo.TaskModuleRepo, events repo.
 }
 
 func (s *ClaimService) Claim(ctx context.Context, actor domain.RequestActor, taskID int64, moduleKey, confirmPoolTeamCode string) permission.Decision {
+	moduleKey = strings.TrimSpace(moduleKey)
+	if moduleKey == domain.ModuleKeyAudit {
+		if s.auditClaim == nil {
+			return permission.Deny(domain.ErrCodeInternalError, "审核领取服务暂不可用。")
+		}
+		if err := s.auditClaim(ctx, taskID); err != nil {
+			if err.Code == domain.ErrCodeConflict {
+				return permission.Deny(domain.DenyModuleClaimConflict, err.Message)
+			}
+			return permission.Deny(err.Code, err.Message)
+		}
+		return permission.Allow()
+	}
 	task, err := s.tasks.GetByID(ctx, taskID)
 	if err != nil {
 		return permission.Deny(domain.ErrCodeInternalError, err.Error())
@@ -64,7 +82,6 @@ func (s *ClaimService) Claim(ctx context.Context, actor domain.RequestActor, tas
 	if task == nil {
 		return permission.Deny("task_not_found", "task not found")
 	}
-	moduleKey = strings.TrimSpace(moduleKey)
 	if taskClaimedByOther(task, actor.ID, moduleKey) {
 		return permission.Deny(domain.DenyTaskAlreadyClaimed, "task is already assigned to another actor")
 	}
@@ -182,9 +199,6 @@ func taskClaimedByOther(task *domain.Task, actorID int64, moduleKey string) bool
 	if task.CurrentHandlerID != nil && *task.CurrentHandlerID > 0 && *task.CurrentHandlerID != actorID {
 		return true
 	}
-	if moduleKey == domain.ModuleKeyAudit {
-		return false
-	}
 	if task.DesignerID != nil && *task.DesignerID > 0 && *task.DesignerID != actorID {
 		return true
 	}
@@ -217,11 +231,6 @@ func authorizeModuleClaim(actor domain.RequestActor, task *domain.Task, tm *doma
 			return permission.Deny(domain.DenyModuleStateMismatch, "retouch module is not claimable in the current task state")
 		}
 		prospective.DesignerID = &actor.ID
-	case domain.ModuleKeyAudit:
-		if task.TaskStatus != domain.TaskStatusPendingAudit {
-			return permission.Deny(domain.DenyModuleStateMismatch, "audit module is not claimable in the current task state")
-		}
-		permissionCode = domain.PermissionTaskAuditDecision
 	default:
 		return permission.Deny(domain.DenyModuleActionRoleDenied, "module is not claimable")
 	}

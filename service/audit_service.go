@@ -122,6 +122,8 @@ type BatchAuditHandoverResponse struct {
 
 // AuditV7Service now exposes only the v8 PendingAudit handover surface.
 type AuditV7Service interface {
+	ClaimAudit(context.Context, int64) *domain.AppError
+	ChangeAuditOwner(context.Context, int64, AuditOwnerChange) *domain.AppError
 	Handover(ctx context.Context, p HandoverAuditParams) (*domain.AuditHandover, *domain.AppError)
 	ListHandoverCandidates(ctx context.Context, filter AuditHandoverCandidateFilter) (*AuditHandoverCandidateListResponse, *domain.AppError)
 	BatchHandover(ctx context.Context, p BatchAuditHandoverParams) (*BatchAuditHandoverResponse, *domain.AppError)

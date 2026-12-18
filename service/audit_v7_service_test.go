@@ -312,10 +312,11 @@ func auditHandoverTestActorContext(actorID int64, role domain.Role) context.Cont
 func auditV8EffectiveAccess(userID, roleID int64, scope domain.AccessScopeMode) *domain.EffectiveAccess {
 	return &domain.EffectiveAccess{
 		UserID:      userID,
-		Permissions: []domain.PermissionCode{domain.PermissionTaskAuditDecision, domain.PermissionTaskView},
+		Permissions: []domain.PermissionCode{domain.PermissionTaskAuditDecision, domain.PermissionTaskView, domain.PermissionTaskAuditHandover},
 		Assignments: []domain.AccessAssignment{{UserID: userID, RoleID: roleID, ScopeMode: scope, Subjects: []domain.AccessScopeSubject{}}},
 		Sources: []domain.EffectiveAccessNote{
 			{Permission: domain.PermissionTaskAuditDecision, RoleID: roleID, ScopeMode: scope, SourceType: "direct"},
+			{Permission: domain.PermissionTaskAuditHandover, RoleID: roleID, ScopeMode: scope, SourceType: "direct"},
 			{Permission: domain.PermissionTaskView, RoleID: roleID, ScopeMode: scope, SourceType: "direct"},
 		},
 	}

@@ -126,6 +126,9 @@ func v8TaskRoutePermissions(method, path string) ([]domain.PermissionCode, bool)
 		}
 		return []domain.PermissionCode{domain.PermissionTaskAuditHandover}, true
 	}
+	if strings.HasSuffix(path, "/audit/ownership") {
+		return []domain.PermissionCode{domain.PermissionTaskAudit, domain.PermissionTaskAssign, domain.PermissionTaskReassign}, true
+	}
 	if strings.Contains(path, "/audit/decision") {
 		return []domain.PermissionCode{domain.PermissionTaskAudit}, true
 	}

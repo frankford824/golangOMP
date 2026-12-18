@@ -1,10 +1,10 @@
-# V1 API 速查表(301 path · 一行一条)
+# V1 API 速查表(302 path · 一行一条)
 
 > Revision: V8 current contract (2026-07-20)
 > Source: docs/api/openapi.yaml
 
 > 本表一行对应一个 `/v1` path；同一路径多 method 合并到 `Methods` 列。
-> WebSocket 当前 OpenAPI 真实 path 为 `/ws/v1`，详见 `V1_API_WS.md`，不计入 301 个 `/v1` path。
+> WebSocket 当前 OpenAPI 真实 path 为 `/ws/v1`，详见 `V1_API_WS.md`，不计入 302 个 `/v1` path。
 > 新前端只接本表列出的当前 V8 路径。
 
 | Methods | Path | Summary | RBAC | family doc |
@@ -56,6 +56,7 @@
 | POST | `/v1/tasks/{id}/audit/decision` | Approve and finalize, or return the task to design | POST:已登录 / scope-aware | [V1_API_TASKS.md](V1_API_TASKS.md) |
 | GET | `/v1/tasks/audit/handover-candidates` | List PendingAudit tasks currently handled by the caller and eligible for handover | GET:已登录 / scope-aware | [V1_API_TASKS.md](V1_API_TASKS.md) |
 | POST | `/v1/tasks/audit/handover-batch` | Hand over caller-owned PendingAudit tasks to an eligible auditor | POST:已登录 / scope-aware | [V1_API_TASKS.md](V1_API_TASKS.md) |
+| POST | `/v1/tasks/{id}/audit/ownership` | Release a claimed audit or assign an eligible reviewer | POST:已登录 / scope-aware | [V1_API_TASKS.md](V1_API_TASKS.md) |
 | POST | `/v1/tasks/{id}/audit/handover` | Hand over a PendingAudit task currently handled by the caller | POST:已登录 / scope-aware | [V1_API_TASKS.md](V1_API_TASKS.md) |
 | GET | `/v1/tasks/{id}/audit/handovers` | List audit handovers visible in the caller's task scope | GET:已登录 / scope-aware | [V1_API_TASKS.md](V1_API_TASKS.md) |
 | POST | `/v1/tasks/{id}/audit/takeover` | Accept a PendingAudit handover assigned to the caller | POST:已登录 / scope-aware | [V1_API_TASKS.md](V1_API_TASKS.md) |

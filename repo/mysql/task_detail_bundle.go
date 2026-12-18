@@ -27,8 +27,8 @@ func (r *taskRepo) GetTaskDetailReadBundle(ctx context.Context, taskID int64, ev
 		       task_status, workflow_revision, priority, deadline_at, need_outsource, is_outsource, COALESCE(business_lane, ''), customization_required, customization_source_type,
 		       last_customization_operator_id, warehouse_reject_reason, warehouse_reject_category,
 		       is_batch_task, batch_item_count, batch_mode, primary_sku_code, sku_generation_status,
-		       created_at, updated_at
-		FROM tasks WHERE id = %[1]d;
+		       created_at, updated_at, (t.task_status='PendingAudit' AND `+taskPendingHandoverSQL+`)
+		FROM tasks t WHERE id = %[1]d;
 
 		SELECT id, task_id, demand_text, copy_text, style_keywords, remark, COALESCE(note, ''), risk_flags_json,
 		       category, category_id, category_code, category_name,

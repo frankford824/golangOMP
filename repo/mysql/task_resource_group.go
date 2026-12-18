@@ -1780,6 +1780,12 @@ func (r *TaskResourceGroupRepo) MarkWorkingRejected(ctx context.Context, tx repo
 }
 
 func (r *TaskResourceGroupRepo) CASTaskStatus(ctx context.Context, tx repo.Tx, taskID, expectedRevision int64, expectedStatus, nextStatus domain.TaskStatus, clearHandler bool) (int64, error) {
+	var owner sql.NullInt64
+	if expectedStatus == domain.TaskStatusPendingAudit {
+		if err := Unwrap(tx).QueryRowContext(ctx, "SELECT current_handler_id FROM tasks WHERE id=? FOR UPDATE", taskID).Scan(&owner); err != nil {
+			return 0, err
+		}
+	}
 	handlerSQL := ""
 	if clearHandler {
 		handlerSQL = ", current_handler_id = NULL"
@@ -1792,6 +1798,19 @@ func (r *TaskResourceGroupRepo) CASTaskStatus(ctx context.Context, tx repo.Tx, t
 	}
 	if rows, _ := result.RowsAffected(); rows != 1 {
 		return 0, repo.ErrConflict
+	}
+	switch {
+	case nextStatus == domain.TaskStatusPendingAudit:
+		err = syncAuditModule(ctx, tx, taskID, domain.ModuleStatePendingClaim, nil, nil, domain.ModuleEventEntered)
+	case expectedStatus == domain.TaskStatusPendingAudit:
+		state, event := domain.ModuleStateRejected, domain.ModuleEventRejected
+		if nextStatus == domain.TaskStatusCompleted {
+			state, event = domain.ModuleStateApproved, domain.ModuleEventApproved
+		}
+		err = syncAuditModule(ctx, tx, taskID, state, nil, fromNullInt64(owner), event)
+	}
+	if err != nil {
+		return 0, err
 	}
 	return expectedRevision + 1, nil
 }

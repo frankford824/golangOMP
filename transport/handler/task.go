@@ -965,7 +965,7 @@ func (h *TaskHandler) List(c *gin.Context) {
 		task.WorkflowContractVersion = 2
 		task.AllowedActions = v8AllowedTaskActions(actor, task.TaskType, task.TaskStatus, domain.TaskAccessSubject{
 			TaskID: task.ID, CreatorID: task.CreatorID, RequesterID: task.RequesterID,
-			DesignerID: task.DesignerID, CurrentHandlerID: task.CurrentHandlerID,
+			DesignerID: task.DesignerID, CurrentHandlerID: task.CurrentHandlerID, PendingAuditHandover: task.AuditState == domain.TaskAuditHandover,
 			OwnerDepartmentID: task.OwnerDepartmentID, OwnerTeamID: task.OwnerTeamID,
 		})
 	}
@@ -1090,8 +1090,17 @@ func v8AllowedTaskActions(actor domain.RequestActor, taskType domain.TaskType, s
 	if v8ActorMayClaimTask(actor, taskType, status, subject) {
 		actions = append(actions, "task.claim")
 	}
-	if status == domain.TaskStatusPendingAudit && domain.EffectiveAccessAllowsTask(actor, domain.PermissionTaskAudit, subject) {
-		actions = append(actions, "task.audit.approve", "task.audit.return_to_design")
+	if status == domain.TaskStatusPendingAudit {
+		if domain.CanManageAuditOwner(actor, subject) {
+			actions = append(actions, "task.audit.manage_owner")
+		}
+		if domain.EffectiveAccessAllowsTask(actor, domain.PermissionTaskAudit, subject) {
+			if !subject.PendingAuditHandover && (subject.CurrentHandlerID == nil || *subject.CurrentHandlerID <= 0) {
+				actions = append(actions, "task.audit.claim")
+			} else if domain.OwnsAudit(actor.ID, subject.CurrentHandlerID) {
+				actions = append(actions, "task.audit.approve", "task.audit.return_to_design", "task.audit.release")
+			}
+		}
 	}
 	if status == domain.TaskStatusPendingAudit && domain.EffectiveAccessAllowsTask(actor, domain.PermissionTaskAuditHandover, subject) {
 		if subject.CurrentHandlerID != nil && *subject.CurrentHandlerID == actor.ID {

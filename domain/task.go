@@ -126,6 +126,7 @@ type Task struct {
 	CurrentHandlerID            *int64                  `db:"current_handler_id"    json:"current_handler_id,omitempty"`
 	TaskStatus                  TaskStatus              `db:"task_status"           json:"task_status"`
 	WorkflowRevision            int64                   `db:"workflow_revision"      json:"workflow_revision"`
+	PendingAuditHandover        bool                    `db:"-" json:"-"`
 	WorkflowContractVersion     int                     `db:"-"                      json:"workflow_contract_version"`
 	AllowedActions              []string                `db:"-"                      json:"allowed_actions"`
 	Priority                    TaskPriority            `db:"priority"              json:"priority"`
@@ -160,7 +161,7 @@ func (t *Task) AccessSubject() TaskAccessSubject {
 	}
 	return TaskAccessSubject{
 		TaskID: t.ID, CreatorID: t.CreatorID, RequesterID: t.RequesterID,
-		DesignerID: t.DesignerID, CurrentHandlerID: t.CurrentHandlerID,
+		DesignerID: t.DesignerID, CurrentHandlerID: t.CurrentHandlerID, PendingAuditHandover: t.PendingAuditHandover,
 		OwnerDepartmentID: t.OwnerDepartmentID, OwnerTeamID: t.OwnerTeamID,
 		TaskType: t.TaskType,
 	}
