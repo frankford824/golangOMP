@@ -136,3 +136,40 @@ func TestRemoteERPBridgeHistoryCostUsesConfiguredOpenWebPathAndBiz(t *testing.T)
 		t.Fatalf("result = %+v", result)
 	}
 }
+
+func TestHistoryCostCooldownSurvivesExhaustionAndRespectsCancellation(t *testing.T) {
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		_, _ = w.Write([]byte(`{"code":200,"msg":"调用频次超过限制!"}`))
+	}))
+	defer server.Close()
+	client, err := NewRemoteERPBridgeClient(ERPRemoteClientConfig{
+		BaseURL: server.URL, AuthMode: "openweb", AppKey: "app", AppSecret: "secret", AccessToken: "access",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := client.(*remoteERPBridgeClient)
+	start := time.Now()
+	query := domain.JSTHistoryCostQuery{SKUIDs: []string{"A"}, GetWay: "all"}
+	if _, err := remote.QueryHistoryCosts(context.Background(), query); !isERPCostUpstreamRetryable(err) {
+		t.Fatalf("want retryable limit, got %v", err)
+	}
+	if remote.historyCostNextRequest.Before(start.Add(time.Second)) {
+		t.Fatal("no shared cooldown after final attempt")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := remote.QueryHistoryCosts(ctx, query); err != context.DeadlineExceeded || attempts.Load() != 1 {
+		t.Fatalf("queued request: err=%v attempts=%d", err, attempts.Load())
+	}
+	for _, attempt := range []int{2, 3, 4, 10} {
+		start = time.Now()
+		remote.deferThrottledHistoryCost(&erpBridgeHTTPError{StatusCode: http.StatusTooManyRequests}, attempt)
+		delay := time.Second << min(attempt-1, 3)
+		if remote.historyCostNextRequest.Before(start.Add(delay)) || remote.historyCostNextRequest.After(time.Now().Add(delay)) {
+			t.Fatalf("incorrect cooldown for attempt %d", attempt)
+		}
+	}
+}

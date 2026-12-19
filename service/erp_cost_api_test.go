@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -268,6 +269,90 @@ func TestERPCostHistoryFiltersCompanyAfterReadingActualHistory(t *testing.T) {
 			if len(tc.companies) > 0 && item.WMSCoID != strconv.FormatInt(tc.companies[0], 10) {
 				t.Fatal("cross-company price")
 			}
+		}
+	}
+}
+
+type historyQueryFunc func(domain.JSTHistoryCostQuery) (*domain.JSTHistoryCostResponse, error)
+
+func (f historyQueryFunc) QueryHistoryCosts(_ context.Context, q domain.JSTHistoryCostQuery) (*domain.JSTHistoryCostResponse, error) {
+	return f(q)
+}
+
+func TestERPCostHistoryIsolatesDeletedAndRechecksAfterExpiry(t *testing.T) {
+	deleted := true
+	var batches []string
+	price := "17.50"
+	provider := historyQueryFunc(func(q domain.JSTHistoryCostQuery) (*domain.JSTHistoryCostResponse, error) {
+		if q.GetWay != "all" || q.IsUseItemSKUCostPrice || len(q.WMSCoIDs) != 0 {
+			t.Fatalf("unsafe query: %+v", q)
+		}
+		batches = append(batches, strings.Join(q.SKUIDs, ","))
+		response := &domain.JSTHistoryCostResponse{}
+		for _, id := range q.SKUIDs {
+			if id == "B" && deleted {
+				return nil, &erpBridgeOpenWebError{Code: 10015, Message: "该商品已经被删除，请刷新后重试！"}
+			}
+			if id != "NO-HISTORY" {
+				response.Periods = append(response.Periods, domain.JSTHistoryCostPeriod{
+					SKUID: id, WMSCoID: "101", BeginDate: "2026-01-01", CostPrice: &price,
+				})
+			}
+		}
+		return response, nil
+	})
+	svc := NewERPCostAPIService(nil, provider, "secret").(*erpCostAPIService)
+	ids := []string{"A", "B", "C", "NO-HISTORY"}
+	r, err := svc.History(context.Background(), ids, "2026-10-01", []int64{101})
+	if err != nil || len(r.Data) != 2 || r.Data[0].SKUID != "A" || r.Data[1].SKUID != "C" ||
+		*r.Data[0].CostPrice != "17.5000" || strings.Join(r.MissingSKUIDs, ",") != "B,NO-HISTORY" {
+		t.Fatalf("mixed batch: %+v, %v", r, err)
+	}
+	if got := strings.Join(batches, "|"); got != "A,B,C,NO-HISTORY|A,B|A|B|C,NO-HISTORY" {
+		t.Fatalf("unexpected isolation queries %s", got)
+	}
+	batches = nil
+	r, err = svc.History(context.Background(), []string{"B"}, "2026-10-02", nil)
+	if err != nil || len(r.Data) != 0 || strings.Join(r.MissingSKUIDs, ",") != "B" || len(batches) != 0 {
+		t.Fatalf("repeat: %+v, %v, queries %v", r, err, batches)
+	}
+	r, err = svc.History(context.Background(), ids, "2026-10-03", []int64{102})
+	if err != nil || len(r.Data) != 0 || len(r.MissingSKUIDs) != 4 || strings.Join(batches, "|") != "A,C,NO-HISTORY" {
+		t.Fatalf("warehouse scope: %+v, %v, queries %v", r, err, batches)
+	}
+	deleted = false
+	svc.deletedUntil["B"] = time.Now().Add(-time.Second)
+	r, err = svc.History(context.Background(), []string{"B"}, "2026-10-03", nil)
+	if err != nil || len(r.Data) != 1 || len(r.MissingSKUIDs) != 0 {
+		t.Fatalf("restored: %+v, %v", r, err)
+	}
+}
+
+func TestERPCostHistoryDoesNotHideOtherFailures(t *testing.T) {
+	for _, failure := range []*erpBridgeOpenWebError{
+		{Code: 10015, Message: "字段 ShortName 必须是最大长度为 40 的字符串。"},
+		{Code: 200, Message: "调用频次超过限制!", Retryable: true},
+		{Code: 1234, Message: "该商品已经被删除，请刷新后重试！"},
+	} {
+		calls := 0
+		svc := NewERPCostAPIService(nil, historyQueryFunc(func(q domain.JSTHistoryCostQuery) (*domain.JSTHistoryCostResponse, error) {
+			calls++
+			if len(q.SKUIDs) > 1 {
+				return nil, &erpBridgeOpenWebError{Code: 10015, Message: "该商品已经被删除，请刷新后重试！"}
+			}
+			if q.SKUIDs[0] == "A" {
+				return &domain.JSTHistoryCostResponse{}, nil
+			}
+			return nil, failure
+		}), "secret")
+		for _, ids := range [][]string{{"A", "B"}, {"B"}} {
+			r, err := svc.History(context.Background(), ids, "2026-10-03", nil)
+			if r != nil || err == nil || err.Code != "erp_upstream_failure" || err.Details.(map[string]interface{})["retryable"] != failure.Retryable {
+				t.Fatalf("failure %+v: %+v, %+v", failure, r, err)
+			}
+		}
+		if calls != 4 {
+			t.Fatalf("unexpected retries or cached failure: %d", calls)
 		}
 	}
 }
