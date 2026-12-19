@@ -230,7 +230,7 @@ func (s *ERPProductImages) Publish(ctx context.Context, sku, imageURL string) er
 		if err != nil {
 			return err
 		}
-		return s.publish(ctx, sku, token, current, domain.ERPProductImageFields{Pic: imageURL, PicBig: imageURL})
+		return s.publish(ctx, sku, token, current, s.signer.displayPair(imageURL))
 	})
 }
 
@@ -538,7 +538,7 @@ func (s *ERPProductImages) publishRequestedReference(ctx context.Context, sku, t
 	if signed == nil {
 		return fmt.Errorf("SKU image reference cannot be signed")
 	}
-	if err := s.publish(ctx, sku, token, current, domain.ERPProductImageFields{Pic: *signed, PicBig: *signed}); err != nil {
+	if err := s.publish(ctx, sku, token, current, s.signer.displayPair(*signed)); err != nil {
 		return err
 	}
 	return s.repo.ClearReference(ctx, sku, request)
@@ -599,6 +599,14 @@ func (s *ERPProductImages) checkSKU(ctx context.Context, sku string, discoveredG
 				return fmt.Errorf("ERP 单边缺图暂缓：%w", issue)
 			}
 			return issue
+		}
+		// Preserve existing links on a healthy sweep. Only select a new
+		// rendition when a slot actually needs replacement or renewal.
+		if pic != current.ImageFields.Pic {
+			pic = s.signer.displayPair(pic).Pic
+		}
+		if big != current.ImageFields.PicBig {
+			big = s.signer.displayPair(big).PicBig
 		}
 		desired := domain.ERPProductImageFields{Pic: pic, PicBig: big}
 		if erpImagePairMatches(desired, current.ImageFields) {

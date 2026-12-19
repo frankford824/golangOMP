@@ -52,6 +52,36 @@ func (s *ERPImageProxySigner) Enabled() bool {
 		len(s.signingSecret) > 0
 }
 
+// Historical URLs (no size) and pic_big use the larger display. Only
+// change URLs created by our own proxy, never a third party's signed URL.
+func (s *ERPImageProxySigner) displayPair(raw string) domain.ERPProductImageFields {
+	pair := domain.ERPProductImageFields{Pic: raw, PicBig: raw}
+	if !s.Enabled() {
+		return pair
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return pair
+	}
+	base, err := url.Parse(s.publicBaseURL)
+	if err != nil || !strings.EqualFold(u.Host, base.Host) || u.Scheme != base.Scheme || !strings.HasPrefix(u.Path, strings.TrimRight(base.Path, "/")+ERPImageProxyPathPrefix+"/") {
+		return pair
+	}
+	q := u.Query()
+	if q.Get("sig") == "" || q.Get("exp") == "" {
+		return pair
+	}
+	q.Del("size")
+	u.RawQuery = q.Encode()
+	pair.PicBig = u.String()
+	q.Set("size", "small")
+	u.RawQuery = q.Encode()
+	if len(u.String()) <= 300 {
+		pair.Pic = u.String()
+	}
+	return pair
+}
+
 func (s *ERPImageProxySigner) BuildImageURL(asset *domain.TaskAsset) *string {
 	if !s.Enabled() || asset == nil || asset.ID <= 0 {
 		return nil

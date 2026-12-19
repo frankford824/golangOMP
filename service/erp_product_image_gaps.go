@@ -206,7 +206,7 @@ func (s *ERPProductImages) fillBlankLargeImage(ctx context.Context, sku, token s
 	}
 	// Publish probes the same URL and sends only the missing slot. It compares
 	// both image fields and the existing master data after the ERP write.
-	if err := s.publish(ctx, sku, token, current, domain.ERPProductImageFields{Pic: pic, PicBig: pic}); err != nil {
+	if err := s.publish(ctx, sku, token, current, domain.ERPProductImageFields{Pic: pic, PicBig: s.signer.displayPair(pic).PicBig}); err != nil {
 		return fmt.Errorf("ERP 单边缺图暂缓：%w", err)
 	}
 	return nil

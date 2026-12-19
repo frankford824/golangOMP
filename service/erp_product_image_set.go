@@ -359,7 +359,7 @@ func (s *productManagementService) syncFinalizedERPImageSet(ctx context.Context,
 				return nil
 			})
 		}
-		return s.imagePublications.publishGuarded(ctx, sku, token, current, domain.ERPProductImageFields{Pic: *url, PicBig: *url}, guard)
+		return s.imagePublications.publishGuarded(ctx, sku, token, current, s.imageProxy.displayPair(*url), guard)
 	})
 	if err != nil {
 		message := "套装图片未同步：" + err.Error()
