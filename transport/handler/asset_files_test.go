@@ -686,3 +686,63 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 	return f(r)
 }
+
+type erpDisplayStub struct {
+	key   string
+	calls int
+	fail  bool
+}
+
+func (s *erpDisplayStub) LegacyObjectKey(context.Context, int64) (string, error) { return s.key, nil }
+func (s *erpDisplayStub) Resolve(_ context.Context, key string, small bool) (string, error) {
+	s.calls++
+	if s.fail || key != s.key {
+		return "", io.ErrUnexpectedEOF
+	}
+	if small {
+		return "erp-product-images/display/v1/480/x.jpg", nil
+	}
+	return "erp-product-images/display/v1/1200/x.jpg", nil
+}
+func TestERPDisplayHistoricalRedirectsAndOriginal(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	s := &erpDisplayStub{key: "tasks/production.jpg"}
+	asset := &domain.TaskAsset{ID: 42, TaskID: 1, FileName: "production.jpg", StorageKey: &s.key}
+	signer := service.NewERPImageProxySigner(service.ERPImageProxyConfig{PublicBaseURL: "https://example.test", SigningSecret: "test"})
+	oss := service.NewOSSDirectService(service.OSSDirectConfig{Enabled: true, Bucket: "bucket", Endpoint: "oss.test", AccessKeyID: "id", AccessKeySecret: "secret"})
+	h := NewAssetFilesHandler("", "", "oss", zap.NewNop(), oss)
+	h.erpDisplays = s
+	h.SetERPImageProxy(assetFilesTaskAssetRepoStub{assets: map[int64]*domain.TaskAsset{42: asset}}, signer)
+	h.SetERPImageLegacyRepo(s)
+	router := gin.New()
+	router.GET(service.ERPImageProxyPathPrefix+"/:version_id", h.ServeERPProductImage)
+	router.GET(service.ERPImageProxyPathPrefix+"/oss/:object_id", h.ServeLegacyERPProductImage)
+	router.GET("/v1/assets/files/*path", h.ServeFile)
+	check := func(raw, path string, status int) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest("GET", raw, nil))
+		u, _ := url.Parse(rec.Header().Get("Location"))
+		if rec.Code != status || u.Path != path {
+			t.Fatalf("redirect=%q status=%d want %q %d", u.Path, rec.Code, path, status)
+		}
+	}
+	for _, link := range []string{*signer.BuildImageURL(asset), *signer.BuildLegacyImageURL(42, s.key)} {
+		s.fail = false
+		before := s.calls
+		check(link+"x", "", 403)
+		check(link+"&size=original", "", 400)
+		if s.calls != before {
+			t.Fatal("invalid request rendered")
+		}
+		check(link, "/erp-product-images/display/v1/1200/x.jpg", 302)
+		check(link+"&size=small", "/erp-product-images/display/v1/480/x.jpg", 302)
+		s.fail = true
+		check(link, "/"+s.key, 302)
+	}
+	before := s.calls
+	check("/v1/assets/files/"+s.key, "/"+s.key, 302)
+	if s.calls != before {
+		t.Fatal("original passed through ERP renderer")
+	}
+}

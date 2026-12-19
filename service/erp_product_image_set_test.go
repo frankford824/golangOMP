@@ -139,7 +139,7 @@ func TestERPSetImageSyncUsesAllFiveMembersAndOnlyImageFields(t *testing.T) {
 		if scope.checks != 3 || alias.sku != record.SKUCode || !strings.HasPrefix(alias.key, "erp-product-images/sets/5026/8560/9175/") {
 			t.Fatal("ERP write was not guarded by the exact current SKU set")
 		}
-		if p.Pic != p.PicBig || !strings.Contains(p.Pic, "/erp-product-images/oss/42?") {
+		if p.Pic == p.PicBig || !strings.Contains(p.Pic, "size=small") || strings.Contains(p.PicBig, "size=small") || strings.Split(p.Pic, "?")[0] != strings.Split(p.PicBig, "?")[0] || !strings.Contains(p.Pic, "/erp-product-images/oss/42?") {
 			t.Fatalf("ERP slots do not use a single set cover")
 		}
 		raw, err := json.Marshal(p)

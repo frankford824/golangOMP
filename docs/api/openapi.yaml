@@ -10292,6 +10292,41 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /v1/public/erp-product-images/{version_id}:
+    get:
+      summary: Read a signed ERP image for a published asset version
+      tags: [ERP]
+      security: []
+      parameters:
+        - name: version_id
+          in: path
+          required: true
+          schema: { type: integer, format: int64 }
+        - name: exp
+          in: query
+          required: true
+          schema: { type: integer, format: int64 }
+        - name: sig
+          in: query
+          required: true
+          schema: { type: string }
+        - name: size
+          in: query
+          description: Use small for a 480px display. Existing links default to a 1200px display. Both fit the longest side without upscaling.
+          schema: { type: string, enum: [small] }
+      responses:
+        '302':
+          description: Redirect to the ERP display image. Tiny images, unsupported sources or unavailable renders may use the signed source.
+        '400':
+          description: Invalid identifier, size or unsupported image type.
+        '403':
+          description: Invalid or expired image signature.
+        '404':
+          description: Image object identity not found.
+        '500':
+          description: The object identity could not be read.
+        '503':
+          description: Image proxy is unavailable.
   /v1/public/erp-product-images/oss/{object_id}:
     get:
       summary: Read a signed ERP image for a previously published OSS object
@@ -10310,11 +10345,15 @@ paths:
           in: query
           required: true
           schema: { type: string }
+        - name: size
+          in: query
+          description: Use small for a 480px display. Existing links default to a 1200px display. Both fit the longest side without upscaling.
+          schema: { type: string, enum: [small] }
       responses:
         '302':
-          description: Redirect to a short-lived URL for the stored image object.
+          description: Redirect to the ERP display image. Tiny images, unsupported sources or unavailable renders may use the signed source.
         '400':
-          description: Invalid object identifier.
+          description: Invalid identifier or size.
         '403':
           description: Invalid or expired image signature.
         '404':

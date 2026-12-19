@@ -26,7 +26,10 @@ type erpImageLegacyRepository interface {
 }
 
 type AssetFilesHandler struct {
-	erpImageLegacyRepo   erpImageLegacyRepository
+	erpImageLegacyRepo erpImageLegacyRepository
+	erpDisplays        interface {
+		Resolve(context.Context, string, bool) (string, error)
+	}
 	uploadServiceBaseURL string
 	internalToken        string
 	storageProvider      string
@@ -64,7 +67,7 @@ func NewAssetFilesHandler(uploadServiceBaseURL, internalToken, storageProvider s
 	if logger == nil {
 		logger = zap.NewNop()
 	}
-	return &AssetFilesHandler{
+	h := &AssetFilesHandler{
 		uploadServiceBaseURL: base,
 		internalToken:        strings.TrimSpace(internalToken),
 		storageProvider:      strings.TrimSpace(storageProvider),
@@ -72,6 +75,10 @@ func NewAssetFilesHandler(uploadServiceBaseURL, internalToken, storageProvider s
 		httpClient:           &http.Client{},
 		logger:               logger.Named("asset_files_proxy"),
 	}
+	if oss, ok := h.ossPresigner.(*service.OSSDirectService); ok && oss != nil && oss.Enabled() {
+		h.erpDisplays = service.NewERPDisplayImages(oss)
+	}
+	return h
 }
 
 func (h *AssetFilesHandler) SetERPImageProxy(assetRepo repo.TaskAssetRepo, signer *service.ERPImageProxySigner) {
@@ -409,13 +416,7 @@ func (h *AssetFilesHandler) ServeLegacyERPProductImage(c *gin.Context) {
 		c.Status(http.StatusForbidden)
 		return
 	}
-	signed := h.ossPresigner.PresignPreviewURL(key)
-	if signed == nil || strings.TrimSpace(signed.DownloadURL) == "" {
-		c.Status(http.StatusServiceUnavailable)
-		return
-	}
-	c.Header("Cache-Control", "private, max-age=300")
-	c.Redirect(http.StatusFound, signed.DownloadURL)
+	h.redirectERPDisplay(c, key)
 }
 
 func (h *AssetFilesHandler) ServeERPProductImage(c *gin.Context) {
@@ -464,16 +465,44 @@ func (h *AssetFilesHandler) ServeERPProductImage(c *gin.Context) {
 		c.Redirect(http.StatusFound, storageKey)
 		return
 	}
-	info := h.ossPresigner.PresignPreviewURL(storageKey)
-	if info == nil || strings.TrimSpace(info.DownloadURL) == "" {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "failed to sign erp image"})
+	h.redirectERPDisplay(c, storageKey)
+}
+
+// Called only after the ERP signature and asset identity have been verified.
+// Both sizes grant the same access. A query parameter can never select an
+// arbitrary process, source key or production download.
+func (h *AssetFilesHandler) redirectERPDisplay(c *gin.Context, key string) {
+	size := c.Query("size")
+	if size != "" && size != "small" {
+		c.Status(http.StatusBadRequest)
 		return
 	}
-	h.logger.Info("erp_image_proxy_redirect",
-		zap.Int64("version_id", versionID),
-		zap.String("storage_key", storageKey),
-	)
-	c.Header("Cache-Control", "private, max-age=300")
+	var info *service.OSSDirectDownloadInfo
+	cache := "private, max-age=300"
+	if h.erpDisplays != nil {
+		display, err := h.erpDisplays.Resolve(c.Request.Context(), key, size == "small")
+		if c.Request.Context().Err() != nil {
+			return
+		}
+		if err != nil {
+			cache = "private, no-store"
+			h.logger.Warn("erp_display_fallback", zap.Error(err))
+		} else if display != key {
+			if signer, ok := h.ossPresigner.(interface {
+				PresignERPDisplayURL(string) *service.OSSDirectDownloadInfo
+			}); ok {
+				info = signer.PresignERPDisplayURL(display)
+			}
+		}
+	}
+	if info == nil {
+		info = h.ossPresigner.PresignPreviewURL(key)
+	}
+	if info == nil || strings.TrimSpace(info.DownloadURL) == "" {
+		c.Status(http.StatusServiceUnavailable)
+		return
+	}
+	c.Header("Cache-Control", cache)
 	c.Redirect(http.StatusFound, strings.TrimSpace(info.DownloadURL))
 }
 

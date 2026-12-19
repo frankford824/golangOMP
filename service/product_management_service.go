@@ -944,6 +944,7 @@ func (s *productManagementService) syncImageRecordToERP(ctx context.Context, rec
 		strings.TrimSpace(currentERPProduct.ShortName),
 		productManagementERPShortName(productName, productIID, skuCode),
 	), ERPProductNameMaxLength)
+	pair := s.imageProxy.displayPair(imageURL)
 	payload := domain.ERPProductUpsertPayload{
 		ProductID:        skuCode,
 		SKUID:            skuCode,
@@ -953,9 +954,9 @@ func (s *productManagementService) syncImageRecordToERP(ctx context.Context, rec
 		ProductName:      productName,
 		ShortName:        shortName,
 		ProductShortName: shortName,
-		Pic:              imageURL,
-		PicBig:           imageURL,
-		SKUPic:           imageURL,
+		Pic:              pair.Pic,
+		PicBig:           pair.PicBig,
+		SKUPic:           pair.Pic,
 		Operation:        "product_management_image_sync",
 		Source:           "product_management",
 		TaskContext: &domain.ERPTaskFilingContext{
@@ -1101,7 +1102,11 @@ func (s *productManagementService) verifyERPImageReadback(ctx context.Context, r
 			imageURL := strings.TrimSpace(product.ImageURL)
 			matches := isAbsoluteHTTPURL(imageURL) && productManagementERPImageURLsMatch(expectedImageURL, imageURL)
 			if product.ImageFields != nil {
-				matches = erpImagePairMatches(domain.ERPProductImageFields{Pic: expectedImageURL, PicBig: expectedImageURL}, product.ImageFields)
+				expected := domain.ERPProductImageFields{Pic: expectedImageURL, PicBig: expectedImageURL}
+				if len(preserved) > 0 && preserved[0].Pic != "" && preserved[0].PicBig != "" {
+					expected.Pic, expected.PicBig = preserved[0].Pic, preserved[0].PicBig
+				}
+				matches = erpImagePairMatches(expected, product.ImageFields)
 			}
 			if matches {
 				var mismatches []string
@@ -2275,6 +2280,9 @@ func productManagementERPImageURLsMatch(expected, actual string) bool {
 	}
 	actualQuery, err := url.ParseQuery(actualURL.RawQuery)
 	if err != nil {
+		return false
+	}
+	if expectedQuery.Get("size") != actualQuery.Get("size") || len(actualQuery["size"]) > 1 {
 		return false
 	}
 	for _, param := range []string{"exp", "sig"} {
