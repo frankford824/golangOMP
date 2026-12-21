@@ -263,7 +263,15 @@ func (s *Service) enqueueWebPushDeliveries(ctx context.Context, tx repo.Tx, n *d
 	if !s.webPushRuntimeEnabled() || n == nil || n.UserID <= 0 {
 		return nil
 	}
-	pref, err := s.notifications.GetNotificationPreference(ctx, n.UserID)
+	var pref *domain.NotificationPreference
+	var err error
+	if reader, ok := s.notifications.(interface {
+		GetNotificationPreferenceInTx(context.Context, repo.Tx, int64) (*domain.NotificationPreference, error)
+	}); ok && tx != nil && n.NotificationType == domain.NotificationTypeTaskCancelled {
+		pref, err = reader.GetNotificationPreferenceInTx(ctx, tx, n.UserID)
+	} else {
+		pref, err = s.notifications.GetNotificationPreference(ctx, n.UserID)
+	}
 	if err != nil {
 		return err
 	}

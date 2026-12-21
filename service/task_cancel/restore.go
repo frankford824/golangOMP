@@ -161,7 +161,7 @@ func IsRestoreCandidate(status domain.TaskStatus) bool {
 
 func (s *Service) CanRestoreTask(ctx context.Context, task *domain.Task, actor domain.RequestActor, modules []*domain.TaskModule) bool {
 	if s == nil || s.restore == nil || task == nil || !IsRestoreCandidate(task.TaskStatus) ||
-		!task.TaskType.RequiresDesign() || !canCancel(actor, task) {
+		!task.TaskType.RequiresDesign() || !hasTerminateGrant(actor, task) {
 		return false
 	}
 	designClosed := false
@@ -206,7 +206,7 @@ func (s *Service) Restore(ctx context.Context, taskID int64, actor domain.Reques
 		if task == nil {
 			return domain.ErrNotFound
 		}
-		if !canCancel(actor, task) {
+		if !hasTerminateGrant(actor, task) {
 			return domain.NewAppError(domain.ErrCodePermissionDenied, "当前账号没有恢复此任务的权限。", nil)
 		}
 		if !IsRestoreCandidate(task.TaskStatus) || task.WorkflowRevision != *request.ExpectedWorkflowRevision {

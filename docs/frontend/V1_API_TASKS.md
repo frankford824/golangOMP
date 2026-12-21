@@ -7879,7 +7879,7 @@ curl -X POST https://api.example.com/v1/tasks/<id>/restore \
 ### 简介
 支持方法: POST。
 
-- `POST`: Normal cancellation requires a scoped task.terminate grant. Force requires that grant from a super administrator or department administrator role. A claimed task returns task_already_claimed only if that actor is eligible to confirm forced termination.
+- `POST`: Requires task.terminate in scope. Only the recorded creator or a super/department administrator whose administrator grant covers this task can terminate it. Completed, Archived and Cancelled tasks cannot be terminated. For started work a first creator request returns 409 task_creator_confirmation_required. The creator confirms with confirm_started, expected_workflow_revision, expected_status and expected_handler_id, keeping force false. This records ordinary termination. Other eligible administrators receive 409 task_already_claimed and may retry with force true. Force is reserved for these administrator grants. Stale expectations return a state conflict and require reloading. Files, SKUs and history are retained.
 
 ### 鉴权与 RBAC
 - 需要 Bearer token(`Authorization: Bearer <token>`)，除非本节标为公开。
@@ -7898,7 +7898,11 @@ Content-Type: `application/json`
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `reason` | string | 是 | - |
-| `force` | boolean | 否 | - |
+| `force` | boolean | 否 | Administrator override only. |
+| `confirm_started` | boolean | 否 | Explicit creator confirmation. Mutually exclusive with force. |
+| `expected_workflow_revision` | integer | 否 | - |
+| `expected_status` | string | 否 | Task status shown before confirmation. |
+| `expected_handler_id` | integer | 否 | Current handler shown before confirmation. Use zero when unassigned. |
 
 ### 响应体 schema
 成功响应: `见 OpenAPI responses`
@@ -7908,6 +7912,9 @@ Content-Type: `application/json`
 ### 错误码
 | HTTP | code | deny_code | 说明 |
 |---|---|---|---|
+| 400 | 见 `error.code` | 见 `deny_code` | 错误响应。 |
+| 403 | 见 `error.code` | 见 `deny_code` | 错误响应。 |
+| 409 | 见 `error.code` | 见 `deny_code` | 错误响应。 |
 | 4XX | 见 `error.code` | 见 `deny_code` | Cancel denied |
 
 ### curl 示例

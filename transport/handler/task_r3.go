@@ -16,8 +16,12 @@ type moduleClaimReq struct {
 }
 
 type taskCancelReq struct {
-	Reason string `json:"reason" binding:"required"`
-	Force  bool   `json:"force"`
+	Reason                   string            `json:"reason" binding:"required"`
+	Force                    bool              `json:"force"`
+	ConfirmStarted           bool              `json:"confirm_started"`
+	ExpectedWorkflowRevision *int64            `json:"expected_workflow_revision"`
+	ExpectedHandlerID        *int64            `json:"expected_handler_id"`
+	ExpectedStatus           domain.TaskStatus `json:"expected_status"`
 }
 
 func (h *TaskHandler) ModuleClaim(c *gin.Context) {
@@ -80,7 +84,10 @@ func (h *TaskHandler) CancelR3(c *gin.Context) {
 		return
 	}
 	actor, _ := domain.RequestActorFromContext(c.Request.Context())
-	dec := h.cancelSvc.Cancel(c.Request.Context(), task_cancel.Request{Actor: actor, TaskID: taskID, Reason: req.Reason, Force: req.Force})
+	dec := h.cancelSvc.Cancel(c.Request.Context(), task_cancel.Request{
+		Actor: actor, TaskID: taskID, Reason: req.Reason, Force: req.Force, ConfirmStarted: req.ConfirmStarted,
+		ExpectedWorkflowRevision: req.ExpectedWorkflowRevision, ExpectedHandlerID: req.ExpectedHandlerID, ExpectedStatus: req.ExpectedStatus,
+	})
 	if !dec.OK {
 		respondModuleDecision(c, dec.DenyCode, dec.Message)
 		return
@@ -114,7 +121,7 @@ func (h *TaskHandler) RestoreCancelledTask(c *gin.Context) {
 func respondModuleDecision(c *gin.Context, code, message string) {
 	status := http.StatusForbidden
 	switch code {
-	case domain.DenyModuleClaimConflict, domain.ErrCodeInvalidStateTransition, "task_already_claimed":
+	case domain.DenyModuleClaimConflict, domain.ErrCodeInvalidStateTransition, "task_already_claimed", task_cancel.ConfirmStartedRequired:
 		status = http.StatusConflict
 	case "task_not_found":
 		status = http.StatusNotFound

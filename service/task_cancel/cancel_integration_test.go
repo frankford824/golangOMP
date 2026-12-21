@@ -24,10 +24,27 @@ func TestUserCancelUpdatesTaskAndEventsIntegration(t *testing.T) {
 
 	mysqlDB := mysqlrepo.New(db)
 	svc := NewService(mysqlrepo.NewTaskRepo(mysqlDB), mysqlrepo.NewTaskModuleRepo(mysqlDB), mysqlrepo.NewTaskModuleEventRepo(mysqlDB), mysqlDB)
+	owner := terminateActor(10001, domain.AccessScopeSelf)
+	task, err := mysqlrepo.NewTaskRepo(mysqlDB).GetByID(context.Background(), taskID)
+	if err != nil || task == nil {
+		t.Fatalf("fixture task: %v", err)
+	}
+	initial := Request{TaskID: taskID, Actor: owner, Reason: "user_cancel"}
+	if d := svc.Cancel(context.Background(), initial); d.OK || d.DenyCode != ConfirmStartedRequired {
+		t.Fatalf("first request = %+v", d)
+	}
+	initial.Force = true
+	if d := svc.Cancel(context.Background(), initial); d.OK || d.DenyCode != domain.ErrCodePermissionDenied {
+		t.Fatalf("creator escalation = %+v", d)
+	}
 	dec := svc.Cancel(context.Background(), Request{
-		Actor:  domain.RequestActor{ID: 10001, Team: "operations_r35", Roles: []domain.Role{domain.RoleMember}},
-		TaskID: taskID,
-		Reason: "user_cancel",
+		Actor:                    owner,
+		ConfirmStarted:           true,
+		ExpectedWorkflowRevision: &task.WorkflowRevision,
+		ExpectedStatus:           task.TaskStatus,
+		ExpectedHandlerID:        int64Ptr(handlerID(task)),
+		TaskID:                   taskID,
+		Reason:                   "user_cancel",
 	})
 	if !dec.OK {
 		t.Fatalf("cancel failed: code=%s message=%s", dec.DenyCode, dec.Message)

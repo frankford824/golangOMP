@@ -62,7 +62,7 @@ func TestCancelNonForceCannotCancelClaimedTask(t *testing.T) {
 	svc := NewService(taskRepo, moduleRepo, eventRepo, cancelTxRunnerStub{})
 
 	decision := svc.Cancel(context.Background(), Request{
-		Actor:  adminTerminator(terminateActor(42, domain.AccessScopeGlobal), "super_admin"),
+		Actor:  adminTerminator(terminateActor(99, domain.AccessScopeGlobal), "super_admin"),
 		TaskID: taskID,
 		Reason: "admin cancel claimed",
 		Force:  false,
@@ -333,14 +333,14 @@ func adminTerminator(actor domain.RequestActor, role string) domain.RequestActor
 	return actor
 }
 
-func TestCancelStartedTaskDoesNotInviteOrdinaryUserToForce(t *testing.T) {
+func TestCancelStartedTaskDoesNotInviteNonCreatorToForce(t *testing.T) {
 	task := &domain.Task{ID: 1010, CreatorID: 42, TaskStatus: domain.TaskStatusInProgress}
 	tasks := &cancelTaskRepoStub{task: task}
 	modules := &cancelModuleRepoStub{modules: []*domain.TaskModule{{ID: 1, TaskID: task.ID, ModuleKey: domain.ModuleKeyDesign, State: domain.ModuleStateInProgress}}}
 	events := &cancelModuleEventRepoStub{}
 	svc := NewService(tasks, modules, events, cancelTxRunnerStub{})
 	for _, force := range []bool{false, true} {
-		got := svc.Cancel(context.Background(), Request{TaskID: task.ID, Actor: terminateActor(42, domain.AccessScopeSelf), Reason: "停止需求", Force: force})
+		got := svc.Cancel(context.Background(), Request{TaskID: task.ID, Actor: terminateActor(73, domain.AccessScopeGlobal), Reason: "停止需求", Force: force})
 		if got.OK || got.DenyCode != domain.ErrCodePermissionDenied || tasks.updatedStatus != "" || len(events.events) != 0 {
 			t.Fatalf("force=%v: expected permission denial and unchanged task, got %+v", force, got)
 		}
