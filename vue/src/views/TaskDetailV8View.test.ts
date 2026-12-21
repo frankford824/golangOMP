@@ -714,7 +714,7 @@ describe('TaskDetailV8View business context', () => {
   })
 
   it('exposes the explicit task termination action and records a reason', async () => {
-    const activeTask = { ...baseTask, task_status: 'InProgress', allowed_actions: ['task.terminate'] }
+    const activeTask = { ...baseTask, task_status: 'PendingAssign', allowed_actions: ['task.terminate'] }
     mocks.getById.mockResolvedValue({ data: { data: activeTask } })
     mocks.getDetail.mockResolvedValue({ data: { data: { task: activeTask, task_detail: {}, reference_file_refs: [] } } })
     const prompt = vi.spyOn(window, 'prompt')
@@ -738,9 +738,66 @@ describe('TaskDetailV8View business context', () => {
 
     confirm()?.click()
     await flushPromises()
-    expect(mocks.cancel).toHaveBeenCalledWith('41', { reason: '业务需求取消', force: false })
+    expect(mocks.cancel).toHaveBeenCalledWith('41', { reason: '业务需求取消', force: false, expected_status: 'PendingAssign', expected_workflow_revision: 3, expected_handler_id: 0 })
     expect(prompt).not.toHaveBeenCalled()
     prompt.mockRestore()
+    wrapper.unmount()
+  })
+
+  it.each(['InProgress', 'PendingAudit', 'Blocked'])('confirms creator cancellation separately from admin force for %s', async status => {
+    const task = { ...baseTask, task_status: status, current_handler_name: '小李', current_handler_id: 262, workflow_revision: 0, allowed_actions: ['task.terminate'] }
+    mocks.getById.mockResolvedValue({ data: { data: task } })
+    mocks.getDetail.mockResolvedValue({ data: { data: { task } } })
+    mocks.cancel.mockRejectedValueOnce({ status: 409, code: 'TASK_CREATOR_CONFIRMATION_REQUIRED' }).mockResolvedValueOnce({})
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.findAll('button').find(b => b.text() === '终止任务')!.trigger('click')
+    await flushPromises()
+    const box = dialog()
+    expect(box.textContent).toContain('小李')
+    expect(box.textContent).toContain('保留已有文件、SKU 和操作记录')
+    const input = box.querySelector('textarea')!
+    input.value = '客户撤单'
+    input.dispatchEvent(new Event('input'))
+    await flushPromises()
+    const button = () => box.querySelector<HTMLButtonElement>('.primary-button')!
+    button().click()
+    await flushPromises()
+    expect(button().textContent).toContain('仍要终止')
+    expect(box.textContent).not.toContain('强制')
+    const expected = { force: false, reason: '客户撤单', expected_status: status, expected_handler_id: 262, expected_workflow_revision: 0 }
+    expect(mocks.cancel).toHaveBeenCalledExactlyOnceWith('41', expected)
+    button().dispatchEvent(new MouseEvent('click', { detail: 2, bubbles: true }))
+    await flushPromises()
+    expect(mocks.cancel).toHaveBeenCalledTimes(1)
+    button().click()
+    await flushPromises()
+    expect(mocks.cancel).toHaveBeenNthCalledWith(2, '41', { ...expected, confirm_started: true })
+    expect(document.querySelector('.terminate-dialog')).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('discards the confirmation after editing the reason and explains a denied request', async () => {
+    const task = { ...baseTask, task_status: 'InProgress', allowed_actions: ['task.terminate'] }
+    mocks.getById.mockResolvedValue({ data: { data: task } })
+    mocks.getDetail.mockResolvedValue({ data: { data: { task } } })
+    mocks.cancel.mockRejectedValueOnce({ status: 409, code: 'task_creator_confirmation_required' }).mockRejectedValueOnce({ status: 403, code: 'PERMISSION_DENIED' })
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.findAll('button').find(b => b.text() === '终止任务')!.trigger('click')
+    const box = dialog()
+    for (const msg of ['首次原因','更正原因']) {
+      const input = box.querySelector('textarea')!
+      input.value = msg
+      input.dispatchEvent(new Event('input'))
+      await flushPromises()
+      const confirm = box.querySelector<HTMLButtonElement>('.primary-button')!
+      expect(confirm.textContent).toContain('确认终止')
+      confirm.click()
+      await flushPromises()
+    }
+    expect(box.textContent).toContain('请联系创建人或管理员')
+    expect(mocks.cancel.mock.calls[1][1].confirm_started).toBeUndefined()
     wrapper.unmount()
   })
 
@@ -767,13 +824,13 @@ describe('TaskDetailV8View business context', () => {
     findConfirm()?.click()
     await flushPromises()
 
-    expect(terminateDialog.textContent).toContain('继续会强制关闭所有未完成模块')
+    expect(terminateDialog.textContent).toContain('确定要强制终止吗？')
     expect(terminateDialog.textContent).toContain('仍然强制终止')
-    expect(mocks.cancel).toHaveBeenNthCalledWith(1, '41', { reason: '客户取消已开工任务', force: false })
+    expect(mocks.cancel).toHaveBeenNthCalledWith(1, '41', { reason: '客户取消已开工任务', force: false, expected_status: 'InProgress', expected_workflow_revision: 3, expected_handler_id: 0 })
 
     findConfirm()?.click()
     await flushPromises()
-    expect(mocks.cancel).toHaveBeenNthCalledWith(2, '41', { reason: '客户取消已开工任务', force: true })
+    expect(mocks.cancel).toHaveBeenNthCalledWith(2, '41', { reason: '客户取消已开工任务', force: true, expected_status: 'InProgress', expected_workflow_revision: 3, expected_handler_id: 0 })
     expect(document.querySelector('.terminate-dialog')).toBeNull()
     wrapper.unmount()
   })
@@ -799,7 +856,7 @@ describe('TaskDetailV8View business context', () => {
 
     expect(terminateDialog.textContent).toContain('任务状态已变化，请刷新后再试。')
     expect(terminateDialog.textContent).not.toContain('仍然强制终止')
-    expect(mocks.cancel).toHaveBeenCalledExactlyOnceWith('41', { reason: '停止需求', force: false })
+    expect(mocks.cancel).toHaveBeenCalledExactlyOnceWith('41', { reason: '停止需求', force: false, expected_status: 'InProgress', expected_workflow_revision: 3, expected_handler_id: 0 })
     wrapper.unmount()
   })
 
@@ -1109,6 +1166,25 @@ describe('TaskDetailV8View business context', () => {
     await flushPromises()
     await wrapper.findAll('button').find((item) => item.text() === '进入设计提交')?.trigger('click')
     expect(bodyText()).toContain('任务级套装提示')
+  })
+
+  it('orders mixed legacy clocks by task sequence and shows the termination reason in history', async () => {
+    const task = { ...baseTask, task_status: 'Cancelled', allowed_actions: [] }
+    mocks.getById.mockResolvedValue({ data: { data: task } })
+    mocks.getDetail.mockResolvedValue({ data: { data: { task } } })
+    mocks.listTaskEvents.mockResolvedValue({ data: { data: [
+      { id: 'before', sequence: 1, event_type: 'task.created', created_at: '2026-12-21T15:53:00Z' },
+      { id: 'after', sequence: 2, event_type: 'task.cancelled', created_at: '2026-12-21T08:10:00Z',
+        payload: { reason: '客户取消订单', cancelled_at: '2026-12-21T08:10:00Z' } },
+    ] } })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.get('.current-event').text()).toContain('任务已终止')
+    expect(wrapper.get('.current-event').text()).toContain('16:10')
+    expect(wrapper.findAll('button').some(b => b.text() === '终止任务')).toBe(false)
+    await wrapper.findAll('button').find(b => b.text().startsWith('历史'))!.trigger('click')
+    expect(dialog().querySelector('.full-timeline li')?.textContent).toContain('客户取消订单')
+    wrapper.unmount()
   })
 
   it('shows the newest activity first and never exposes raw event codes to business users', async () => {

@@ -209,7 +209,7 @@
           </div>
           <div v-if="latestEvent" class="current-event">
             <span class="event-dot" />
-            <div><small>最新动态</small><strong>{{ eventTitle(latestEvent) }}</strong><p>{{ eventActor(latestEvent) }} · {{ displayDate(latestEvent.created_at) }}</p></div>
+            <div><small>最新动态</small><strong>{{ eventTitle(latestEvent) }}</strong><p>{{ eventActor(latestEvent) }} · {{ displayEventTime(latestEvent) }}</p></div>
           </div>
           <p v-else class="muted-copy">任务刚刚创建，等待首次处理。</p>
           <div class="collaboration-actions">
@@ -325,7 +325,7 @@
           </div>
 
           <div v-else-if="workspaceMode === 'history'" class="workspace-body history-body">
-            <div v-if="latestEvent" class="history-now"><span class="event-dot" /><div><p class="eyebrow">当前动态</p><h3>{{ eventTitle(latestEvent) }}</h3><p>{{ eventActor(latestEvent) }} · {{ displayDate(latestEvent.created_at) }}</p></div></div>
+            <div v-if="latestEvent" class="history-now"><span class="event-dot" /><div><p class="eyebrow">当前动态</p><h3>{{ eventTitle(latestEvent) }}</h3><p>{{ eventActor(latestEvent) }} · {{ displayEventTime(latestEvent) }}</p></div></div>
             <header class="history-heading"><div><p class="eyebrow">历史动态</p><h3>完整处理轨迹</h3></div><span>{{ events.length }} 条记录</span></header>
             <ol v-if="groupedEvents.length" class="full-timeline"><li v-for="item in groupedEvents" :key="item.key"><span class="event-dot" /><div><strong>{{ item.title }}<em v-if="item.count > 1" class="event-count">×{{ item.count }}</em></strong><p>{{ item.actor }} · {{ item.timeRange }}</p><small v-if="item.note">{{ item.note }}</small></div></li></ol>
             <p v-else class="muted-copy">暂无任务动态。</p>
@@ -398,23 +398,29 @@
           >
             <span class="terminate-icon" aria-hidden="true"><Ban :size="20" /></span>
             <h2 id="terminate-dialog-title">终止任务 {{ task.task_no }}？</h2>
-            <p>终止后任务不再流转，未完成的环节会一并关闭。原因会写入任务历史，方便后续查证。</p>
+            <p class="terminate-progress">{{ currentStageTitle }}<template v-if="terminationOwner"> · {{ terminationOwner }}</template></p>
+            <p>终止后停止处理，保留已有文件、SKU 和操作记录。</p>
             <label class="terminate-field">
               <span>终止原因</span>
               <textarea
                 ref="terminateReasonInput"
                 v-model.trim="terminateReason"
+                :disabled="cancelLoading"
+                @input="terminateStep = null; terminateError = ''"
                 maxlength="500"
                 rows="3"
                 placeholder="例如：客户取消需求"
               />
             </label>
-            <p v-if="needForceConfirm" class="terminate-warning">这个任务已经有人领取或已经开始处理，继续会强制关闭所有未完成模块。</p>
+            <p v-if="terminateStep" class="terminate-warning" role="alert">
+              {{ terminateStep === 'admin' ? '任务已开始处理，确定要强制终止吗？' : '任务已开始处理，仍要终止吗？' }}
+              <template v-if="terminationOwner">系统会通知相关同事。</template>
+            </p>
             <p v-if="terminateError" class="terminate-error" role="alert">{{ terminateError }}</p>
             <div class="terminate-actions">
               <button type="button" class="secondary-button" :disabled="cancelLoading" @click="closeTerminateDialog">先不终止</button>
-              <button type="button" class="primary-button danger-button" :disabled="cancelLoading || !terminateReason" @click="confirmTerminate">
-                {{ cancelLoading ? '正在终止…' : needForceConfirm ? '仍然强制终止' : '确认终止' }}
+              <button :key="terminateStep || 'initial'" type="button" class="primary-button danger-button" :disabled="cancelLoading || !terminateReason.trim()" @click="confirmTerminate">
+                {{ cancelLoading ? '正在终止…' : terminateStep === 'admin' ? '仍然强制终止' : terminateStep === 'creator' ? '仍要终止' : '确认终止' }}
               </button>
             </div>
           </section>
@@ -507,7 +513,7 @@ import { assetsApi } from '@/services/api/assetsApi'
 import type { BackendAsset } from '@/services/apiTypes'
 import { fetchAssetDownloadMetaResolved } from '@/domain/asset-access'
 import { resolveApiUserMessage } from '@/utils/api-message-zh'
-import { formatTaskRecordDateBeijing } from '@/utils/date'
+import { formatDateBeijingOffsetAware, formatTaskRecordDateBeijing } from '@/utils/date'
 import { downloadAssetFileWithOriginalFilename } from '@/utils/assetFileDownload'
 
 interface V8Task extends Record<string, unknown> {
@@ -516,7 +522,7 @@ interface V8Task extends Record<string, unknown> {
   requirement_description?: string; description?: string; design_requirement?: string; change_request?: string; note?: string; remark?: string; operation_note?: string; reference_file_refs?: ReferenceFile[]; updated_at?: string; due_at?: string; deadline_at?: string
 }
 interface ReferenceFile extends Record<string, unknown> { id?: number; asset_id?: string; ref_id?: string; file_name?: string; filename?: string; mime_type?: string; download_url?: string; preview_url?: string; url?: string }
-interface TaskEvent extends Record<string, unknown> { id?: number; event_type?: string; title?: string; operator_name?: string; actor_name?: string; created_at?: string; reason?: string; remark?: string }
+interface TaskEvent extends Record<string, unknown> { id?: number | string; sequence?: number; event_type?: string; title?: string; operator_name?: string; actor_name?: string; created_at?: string; reason?: string; remark?: string }
 interface AuditHandover { id: number; reason?: string; handover_no?: string; status?: string; allowed_actions?: string[] }
 type WorkspaceMode = 'workflow' | 'defaultStyle' | 'resources' | 'attachments' | 'details' | 'history' | 'collaboration'
 
@@ -537,7 +543,9 @@ const restoreError = ref('')
 const restoreStatus = ref('')
 const restoringTask = ref(false)
 useModalA11y(restoreDialogOpen, restoreDialog, { onEsc: closeRestoreDialog })
-const { loading: cancelLoading, needForceConfirm, cancel } = useTaskCancel()
+const { loading: cancelLoading, cancel } = useTaskCancel()
+const terminateStep = ref<'creator' | 'admin' | null>(null)
+const terminationSnapshot = ref<{ id: number; status: string; handler: number; revision: number } | null>(null)
 const task = ref<V8Task | null>(null)
 const isCustomization = computed(() => task.value?.business_lane === 'customization' || ['regular_customization', 'customer_customization'].includes(task.value?.task_type || ''))
 const aggregate = ref<Record<string, unknown>>({})
@@ -777,11 +785,11 @@ function skuCostPreviewSeed(item: Record<string, unknown>) {
 const canOperateResources = computed(() => supportsAuditCollaboration.value
   ? Boolean(ownsAudit.value || canClaimAudit.value || canTakeOver.value)
   : !isPlanning.value && (actionSet.value.has('task.design.submit') || actionSet.value.has('task.reopen')))
-const currentOwner = computed(() => supportsAuditCollaboration.value
+const currentOwner = computed(() => task.value?.task_status === 'Cancelled' ? '已终止' : supportsAuditCollaboration.value
   ? (hasReviewer.value ? task.value?.current_handler_name || (ownsAudit.value ? '我' : '审核人 #' + task.value?.current_handler_id) : auditLabel.value)
   : task.value?.current_handler_name || task.value?.designer_name || (isTerminal.value ? '已结单' : '等待指派'))
 const ownerOrg = computed(() => [task.value?.owner_department, task.value?.owner_org_team].filter(Boolean).join(' · ') || '未设置')
-const ownerInitial = computed(() => ['等待指派', '已结单'].includes(currentOwner.value) ? (isTerminal.value ? '✓' : '待') : currentOwner.value.trim().slice(0, 1))
+const ownerInitial = computed(() => ['等待指派', '已结单', '已终止'].includes(currentOwner.value) ? (isTerminal.value ? '✓' : '待') : currentOwner.value.trim().slice(0, 1))
 /** Hero 四宫格随任务类型变化：策划类无处理人/截止时间，改展示 SKU 数量与创建信息。 */
 const heroFacts = computed<Array<{ label: string; value: string; tone?: 'empty' | 'danger' }>>(() => {
   if (isPlanning.value) return [
@@ -797,11 +805,18 @@ const heroFacts = computed<Array<{ label: string; value: string; tone?: 'empty' 
     { label: '任务信息更新时间', value: displayDate(task.value?.updated_at) },
   ]
 })
-const sortedEvents = computed(() => [...events.value].sort((left, right) => {
-  const timeDelta = new Date(String(right.created_at || '')).getTime() - new Date(String(left.created_at || '')).getTime()
-  if (Number.isFinite(timeDelta) && timeDelta !== 0) return timeDelta
-  return Number(right.id || 0) - Number(left.id || 0)
-}))
+const sortedEvents = computed(() => {
+  const rows = [...events.value]
+  // Older databases mix local and UTC timestamps. The task sequence is monotonic.
+  if (rows.every(row => Number.isSafeInteger(row.sequence) && Number(row.sequence) > 0)) {
+    return rows.sort((a, b) => Number(b.sequence) - Number(a.sequence))
+  }
+  return rows.sort((left, right) => {
+    const timeDelta = new Date(String(right.created_at || '')).getTime() - new Date(String(left.created_at || '')).getTime()
+    if (Number.isFinite(timeDelta) && timeDelta !== 0) return timeDelta
+    return Number(right.id || 0) - Number(left.id || 0)
+  })
+})
 const latestEvent = computed(() => sortedEvents.value[0] || null)
 const latestEventTitle = computed(() => latestEvent.value ? eventTitle(latestEvent.value) : '等待首次处理')
 /** 连续同类动态折叠成一条（×N），避免“任务信息已更新”刷屏、重点被淹没。 */
@@ -810,14 +825,15 @@ const groupedEvents = computed(() => {
   for (const item of sortedEvents.value) {
     const title = eventTitle(item)
     const actor = String(eventActor(item))
-    const note = String(item.reason || item.remark || '')
+    const payload = item.payload as { reason?: unknown } | undefined
+    const note = String(item.reason || item.remark || (item.event_type === 'task.cancelled' ? payload?.reason : '') || '')
     const last = groups[groups.length - 1]
     if (last && last.title === title && last.actor === actor && !note) {
       last.count += 1
-      last.timeRange = `${displayDate(item.created_at)} ~ ${last.timeRange.split(' ~ ').pop()}`
+      last.timeRange = `${displayEventTime(item)} ~ ${last.timeRange.split(' ~ ').pop()}`
       continue
     }
-    groups.push({ key: eventKey(item), title, actor, count: 1, timeRange: displayDate(item.created_at), note })
+    groups.push({ key: eventKey(item), title, actor, count: 1, timeRange: displayEventTime(item), note })
   }
   return groups
 })
@@ -926,6 +942,15 @@ function unwrapCollection<T>(response: { data?: unknown } | null, fallback: T[] 
   }
   return fallback
 }
+function displayEventTime(event: TaskEvent) {
+  const stamp = (event.payload as { cancelled_at?: string } | undefined)?.cancelled_at
+  if (event.event_type === 'task.cancelled' && stamp && Number.isFinite(Date.parse(stamp))) {
+    return formatDateBeijingOffsetAware(stamp)
+  }
+  const value = event.created_at
+  if (!value) return '刚刚'
+  return formatTaskRecordDateBeijing(String(value)) || String(value)
+}
 function displayDate(value: unknown) {
   if (!value) return '刚刚'
   return formatTaskRecordDateBeijing(String(value)) || String(value)
@@ -950,6 +975,7 @@ const friendlyEventTitles: Record<string, string> = {
   'task.completed': '任务已结单',
   'task.closed': '任务已结单',
   'task.restored': '任务已恢复',
+  'task.cancelled': '任务已终止',
   'task.filing.triggered': '资料已安排同步到 ERP',
   'module.claimed': '处理人已领取任务',
 }
@@ -1003,6 +1029,7 @@ watch(taskId, () => {
   handovers.value = []
   restoreDialogOpen.value = false
   restoreStatus.value = ''
+  resetTerminateDialog()
 })
 
 async function loadCostComparisons(groups: ResourceBundle['groups'], currentRequest: number) {
@@ -1290,30 +1317,69 @@ async function confirmRestore() {
     restoringTask.value = false
   }
 }
-function openTerminateDialog() {
-  if (!task.value || cancelLoading.value) return
+const terminationOwner = computed(() => {
+  const t = task.value
+  if (!t) return ''
+  if (t.task_status === 'PendingAudit') {
+    return t.current_handler_id ? '审核：' + (t.current_handler_name || '#' + t.current_handler_id)
+      : t.designer_name ? '设计：' + t.designer_name : ''
+  }
+  const owner = t.current_handler_name || t.designer_name || (t.current_handler_id || t.designer_id ? '#' + (t.current_handler_id || t.designer_id) : '')
+  return owner ? '负责人：' + owner : ''
+})
+function resetTerminateDialog() {
+  terminateDialogOpen.value = false
+  terminateStep.value = null
+  terminationSnapshot.value = null
   terminateReason.value = ''
   terminateError.value = ''
-  needForceConfirm.value = false
+}
+function openTerminateDialog() {
+  const t = task.value
+  if (!t || !canTerminateTask.value || cancelLoading.value || t.id !== taskId.value) return
+  resetTerminateDialog()
+  terminationSnapshot.value = {
+    id: t.id, status: t.task_status, handler: Number(t.current_handler_id || 0), revision: t.workflow_revision,
+  }
   terminateDialogOpen.value = true
   void nextTick(() => { (terminateReasonInput.value || terminateDialog.value)?.focus() })
 }
 function closeTerminateDialog() {
-  if (cancelLoading.value) return
-  terminateDialogOpen.value = false
-  needForceConfirm.value = false
+  if (!cancelLoading.value) resetTerminateDialog()
 }
-async function confirmTerminate() {
-  if (!task.value || cancelLoading.value || !terminateReason.value) return
-  // 首次收到已领取冲突时标记为需要强制确认，把二次确认留在同一个对话框里完成。
-  const force = needForceConfirm.value
+async function confirmTerminate(event: MouseEvent) {
+  const t = task.value
+  const snapshot = terminationSnapshot.value
+  const reason = terminateReason.value.trim()
+  if (!snapshot || !t || !reason || cancelLoading.value || event.detail > 1) return
+  if (!canTerminateTask.value || taskId.value !== snapshot.id || t.id !== snapshot.id ||
+    t.task_status !== snapshot.status || t.workflow_revision !== snapshot.revision ||
+    Number(t.current_handler_id || 0) !== snapshot.handler) {
+    terminateStep.value = null
+    terminateError.value = '任务状态已变化，请刷新后再试。'
+    return
+  }
   terminateError.value = ''
   try {
-    await cancel(String(task.value.id), { reason: terminateReason.value, force })
-    if (needForceConfirm.value) return
-    terminateDialogOpen.value = false
+    const result = await cancel(String(snapshot.id), {
+      reason, force: terminateStep.value === 'admin',
+      ...(terminateStep.value === 'creator' ? { confirm_started: true } : {}),
+      expected_status: snapshot.status, expected_workflow_revision: snapshot.revision,
+      expected_handler_id: snapshot.handler,
+    })
+    if (terminationSnapshot.value !== snapshot || taskId.value !== snapshot.id) return
+    if (result !== 'done') {
+      terminateStep.value = result
+      await nextTick()
+      terminateDialog.value?.focus()
+      return
+    }
+    resetTerminateDialog()
+    restoreStatus.value = '任务已终止，已有文件、SKU 和操作记录均已保留。'
     await load()
   } catch (cause) {
+    if (terminationSnapshot.value !== snapshot) return
+    terminateStep.value = null
     terminateError.value = cause instanceof Error ? cause.message : '任务终止失败，请稍后重试。'
   }
 }
@@ -1565,7 +1631,8 @@ onBeforeUnmount(()=>{window.removeEventListener('beforeunload',warnBeforeUnload)
 .legacy-assets a{flex:0 0 auto;color:rgb(var(--yb-brand));font-weight:700;text-decoration:none}
 .legacy-asset-missing{flex:0 0 auto;color:rgb(var(--yb-text-muted));font-size:11px}
 .terminate-backdrop{position:fixed;inset:0;z-index:8600;display:grid;place-items:center;padding:19px;background:rgb(var(--yb-overlay-night)/.5);backdrop-filter:blur(6px)}
-.terminate-dialog{width:min(27rem,100%);display:grid;gap:9px;padding:22px;border:1px solid rgb(var(--yb-border-context));border-radius:17px;background:rgb(var(--yb-surface));box-shadow:0 26px 64px rgb(var(--yb-shadow)/.28)}
+.terminate-dialog .terminate-progress{color:rgb(var(--yb-text));font-weight:600;overflow-wrap:anywhere}
+.terminate-dialog{max-height:90dvh;overflow:auto;width:min(27rem,100%);display:grid;gap:9px;padding:22px;border:1px solid rgb(var(--yb-border-context));border-radius:17px;background:rgb(var(--yb-surface));box-shadow:0 26px 64px rgb(var(--yb-shadow)/.28)}
 .terminate-dialog h2{margin:0;font-size:17px;letter-spacing:-.02em}
 .terminate-dialog>p{margin:0;color:rgb(var(--yb-text-secondary));font-size:12px;line-height:1.6}
 .terminate-icon{display:grid;place-items:center;width:41px;height:41px;border-radius:13px;background:rgb(var(--yb-danger-soft));color:rgb(var(--yb-danger-text))}

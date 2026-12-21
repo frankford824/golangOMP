@@ -232,6 +232,10 @@ export interface TaskDetailResponse {
 export interface CancelRequest {
   reason: string
   force?: boolean
+  confirm_started?: boolean
+  expected_workflow_revision?: number
+  expected_handler_id?: number
+  expected_status?: string
 }
 
 /** POST /v1/tasks/{id}/assign 请求体（后端 designer_id 为 int64） */

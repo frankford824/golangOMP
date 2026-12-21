@@ -118,11 +118,12 @@ export function formatNotification(
     }
     case 'task_cancelled': {
       const p = safePayload as unknown as TaskCancelledPayload
-      const actor = p.cancelled_by_name ? `${p.cancelled_by_name} ` : ''
+      const actor = String(p.cancelled_by_name ?? '').trim()
       const reason = String(p.cancel_reason ?? '').trim()
+      const message = actor ? `${actor}终止了${task}` : `${task}已终止`
       return {
-        title: '任务已取消',
-        content: reason ? `${task}已被${actor}取消：${reason}` : `${task}已被${actor}取消`,
+        title: '任务已终止',
+        content: reason ? `${message}，原因是${reason}` : message,
       }
     }
     case 'system_broadcast': {

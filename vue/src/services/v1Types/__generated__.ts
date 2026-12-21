@@ -9719,7 +9719,18 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Cancel a task */
+        /**
+         * Cancel a task
+         * @description Requires task.terminate in scope. Only the recorded creator or a super/department
+         *     administrator whose administrator grant covers this task can terminate it.
+         *     Completed, Archived and Cancelled tasks cannot be terminated. For started work
+         *     a first creator request returns 409 task_creator_confirmation_required. The
+         *     creator confirms with confirm_started, expected_workflow_revision, expected_status
+         *     and expected_handler_id, keeping force false. This records ordinary termination.
+         *     Other eligible administrators receive 409 task_already_claimed and may retry with
+         *     force true. Force is reserved for these administrator grants. Stale expectations
+         *     return a state conflict and require reloading. Files, SKUs and history are retained.
+         */
         post: {
             parameters: {
                 query?: never;
@@ -9733,19 +9744,48 @@ export interface paths {
                 content: {
                     "application/json": {
                         reason: string;
-                        /** @default false */
+                        /**
+                         * @description Administrator override only.
+                         * @default false
+                         */
                         force?: boolean;
+                        /**
+                         * @description Explicit creator confirmation. Mutually exclusive with force.
+                         * @default false
+                         */
+                        confirm_started?: boolean;
+                        /** Format: int64 */
+                        expected_workflow_revision?: number;
+                        /** @description Task status shown before confirmation. */
+                        expected_status?: string;
+                        /**
+                         * Format: int64
+                         * @description Current handler shown before confirmation. Use zero when unassigned.
+                         */
+                        expected_handler_id?: number;
                     };
                 };
             };
             responses: {
-                /** @description Cancel accepted */
+                /** @description Termination committed. */
                 202: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": {
+                            data: {
+                                /** Format: int64 */
+                                task_id: number;
+                                cancelled: boolean;
+                                force: boolean;
+                            };
+                        };
+                    };
                 };
+                400: components["responses"]["V8BadRequest"];
+                403: components["responses"]["V8Forbidden"];
+                409: components["responses"]["V8Conflict"];
                 /** @description Cancel denied */
                 "4XX": {
                     headers: {
@@ -23029,7 +23069,7 @@ export interface components {
             failure_count: number;
             results: components["schemas"]["BatchAuditHandoverResultItem"][];
         };
-        /** @description General task event stream. Payloads may include action-specific before/after task status, handler, and result context for business audit and troubleshooting. */
+        /** @description General task event stream. Order events on one task by sequence. Payloads may include action-specific before/after task status, handler, and result context. For task.cancelled the payload records reason, force, confirmed_started, workflow_revision, the previous status and handler, and cancelled_at as a UTC date-time. */
         TaskEvent: {
             /** Format: uuid */
             id?: string;

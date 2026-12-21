@@ -45,7 +45,8 @@ export const OPERATION_EVENT_TYPE_LABELS: Record<string, string> = {
   rejected: '已驳回',
   received: '已接收',
   archived: '已归档',
-  task_cancelled: '任务已取消',
+  task_cancelled: '任务已终止',
+  'task.cancelled': '任务已终止',
   // 流程模块（GET /v1/tasks/.../modules/...）
   'module.enter': '进入流程模块',
   'module.claimed': '已领取环节',

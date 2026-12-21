@@ -67,16 +67,18 @@ function parseTaskIdFromRoot(path: string): string | null {
 
 function v8NumericTaskContract(task: MockTask, taskId: string) {
   const isRetouchTask = task.task_type === 'retouch_task'
+  const ended = ['completed', 'closed', 'cancelled'].includes(task.status)
   return {
     ...task,
     id: Number(taskId),
-    task_status: task.status === 'completed' ? 'Completed' : isRetouchTask ? 'InProgress' : 'PendingAudit',
+    task_status: task.status === 'cancelled' ? 'Cancelled' : ended ? 'Completed' : isRetouchTask ? 'InProgress' : 'PendingAudit',
     workflow_revision: 3,
     workflow_contract_version: 2,
     business_lane: task.task_type === 'customer_customization' ? 'customization' : 'normal',
-    allowed_actions: isRetouchTask
-      ? ['task.design.submit', 'task.assign']
-      : ['task.audit.approve', 'task.audit.return_to_design', 'task.audit.handover', 'task.assign'],
+    allowed_actions: ended ? [] : [
+      ...(isRetouchTask ? ['task.design.submit', 'task.assign'] : ['task.audit.approve', 'task.audit.return_to_design', 'task.audit.handover', 'task.assign']),
+      ...(task.created_by === MOCK_ACTOR ? ['task.terminate'] : []),
+    ],
     product_name_snapshot: task.title,
     primary_sku_code: 'SKU-MOCK-1002',
     current_handler_name: isRetouchTask ? '修图演示' : '审核演示',
@@ -629,31 +631,30 @@ export const tasksHandler: MockHandler = (request) => {
 
   if (request.method === 'POST' && request.path.match(/^\/v1\/tasks\/[^/]+\/cancel$/)) {
     const taskId = request.path.split('/')[3] ?? ''
-    const task = mockTasks.find((item) => item.id === taskId)
+    const task = mockTasks.find(item => item.id === taskId || item.id === 'task_' + taskId)
     if (!task) return { status: 404, data: { message: 'task not found' } }
-    const hasClaimedModule = listTaskModules(taskId).some((module) => Boolean(module.claimed_by))
-    if (hasClaimedModule) {
-      return {
-        status: 409,
-        data: {
-          code: 'task_already_claimed',
-          message: 'task already claimed by another actor',
-        },
-      }
+    const contract = v8NumericTaskContract(task, taskId.replace(/^task_/, ''))
+    const body = request.body
+    if (body?.force || task.created_by !== MOCK_ACTOR) return { status: 403, data: { code: 'PERMISSION_DENIED' } }
+    if (!String(body?.reason ?? '').trim()) return { status: 400, data: { code: 'REASON_REQUIRED' } }
+    if (!contract.allowed_actions.includes('task.terminate')) return { status: 409, data: { code: 'INVALID_STATE_TRANSITION' } }
+    if (!body?.confirm_started) return { status: 409, data: { code: 'task_creator_confirmation_required' } }
+    if (body.expected_status !== contract.task_status || body.expected_workflow_revision !== contract.workflow_revision || body.expected_handler_id !== 0) {
+      return { status: 409, data: { code: 'INVALID_STATE_TRANSITION' } }
     }
     task.status = 'cancelled'
     task.updated_at = nowISO()
-    for (const m of mockTaskModules.filter((x) => x.task_id === taskId)) {
+    for (const m of mockTaskModules.filter((x) => x.task_id === task.id)) {
       m.state = 'closed'
       m.updated_at = task.updated_at
     }
     pushTaskEvent({
-      task_id: taskId,
+      task_id: task.id,
       module_key: 'basic_info',
       event_type: 'task.cancelled',
       payload: withMockEventPayload({ reason: String(request.body?.reason ?? '') }),
     })
-    return { status: 200, data: { id: task.id, status: task.status } }
+    return { status: 202, data: { data: { task_id: contract.id, cancelled: true, force: false } } }
   }
 
   return null
