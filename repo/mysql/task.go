@@ -12,7 +12,10 @@ import (
 	"workflow/repo"
 )
 
-type taskRepo struct{ db *DB }
+type taskRepo struct {
+	db      *DB
+	history participantHistory
+}
 
 func NewTaskRepo(db *DB) repo.TaskRepo { return &taskRepo{db: db} }
 
@@ -565,7 +568,12 @@ const taskPendingHandoverSQL = `EXISTS (
 )`
 
 func (r *taskRepo) List(ctx context.Context, filter repo.TaskListFilter) ([]*domain.TaskListItem, int64, error) {
+	ids, err := r.matchingEvents(ctx, filter)
+	if err != nil {
+		return nil, 0, err
+	}
 	opts := taskListQueryBuildOptions{
+		EventTaskIDs:             ids,
 		UseSearchDocumentKeyword: !filter.NameOnly && taskListSearchDocumentKeywordSupported(filter.Keyword) && taskSearchDocumentsTableExists(ctx, r.db.db),
 	}
 	spec, err := buildTaskListQuerySpecWithOptions(filter, nil, opts)
@@ -741,7 +749,12 @@ func (r *taskRepo) listTaskActorFilterOptions(ctx context.Context, actorColumn s
 	}
 	var source string
 	if actorColumn == "participants" {
+		pairs, err := r.participantPairs(ctx)
+		if err != nil {
+			return nil, err
+		}
 		source = participantSourceSQL(whereSQL)
+		scopeArgs = append(scopeArgs, pairs)
 	} else {
 		source = "SELECT t.id,t.updated_at,t." + actorColumn + " AS actor_id FROM tasks t WHERE " + whereSQL
 	}
@@ -1755,6 +1768,7 @@ type taskListQuerySpec struct {
 }
 
 type taskListQueryBuildOptions struct {
+	EventTaskIDs             []int64
 	LiteralDocumentKeyword   bool
 	UseSearchDocumentKeyword bool
 }
@@ -1799,7 +1813,7 @@ func buildTaskListQuerySpecWithOptions(filter repo.TaskListFilter, candidateFilt
 		where = append(where, "t.task_status NOT IN (?, ?, ?)")
 		args = append(args, string(domain.TaskStatusCompleted), string(domain.TaskStatusArchived), string(domain.TaskStatusCancelled))
 	}
-	if err := appendTaskSelection(&where, &args, filter); err != nil {
+	if err := appendTaskSelection(&where, &args, filter, options.EventTaskIDs); err != nil {
 		return taskListQuerySpec{}, err
 	}
 	if filter.CreatorID != nil {

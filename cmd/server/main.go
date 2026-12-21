@@ -672,6 +672,15 @@ func main() {
 	// ── 7. Background workers ─────────────────────────────────────────────────
 	workerCtx, cancelWorkers := context.WithCancel(context.Background())
 	defer cancelWorkers()
+	if cfg.Server.Port != "8081" {
+		go func() {
+			if err := mysqlrepo.WarmTaskParticipants(workerCtx, taskRepo); err != nil {
+				logger.Warn("task participant history warmup failed", zap.Error(err))
+			} else {
+				logger.Info("task participant history ready")
+			}
+		}()
+	}
 	if erpProductImages != nil {
 		go erpProductImages.Run(workerCtx, logger.Named("erp_product_images"), productManagementImageReader)
 	}
