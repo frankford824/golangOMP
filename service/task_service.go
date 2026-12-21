@@ -173,6 +173,7 @@ type UpdateTaskBusinessInfoParams struct {
 
 // TaskFilter for list queries.
 type TaskFilter struct {
+	domain.TaskListSelection
 	domain.TaskQueryFilterDefinition
 	AuditState domain.TaskAuditState
 	AuditorID  *int64
@@ -1676,6 +1677,9 @@ func (s *taskService) ListFilterOptions(ctx context.Context) (*domain.TaskFilter
 	}
 	if options == nil {
 		options = &domain.TaskFilterOptions{}
+	}
+	if options.Participants == nil {
+		options.Participants = []domain.TaskFilterActorOption{}
 	}
 	if options.Creators == nil {
 		options.Creators = []domain.TaskFilterActorOption{}

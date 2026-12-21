@@ -133,3 +133,19 @@ func TestParseTaskFilterQueryAuditor(t *testing.T) {
 		}
 	}
 }
+
+func TestParseTaskSelection(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodGet, "/v1/tasks?person_id=12&person_role=handler&nodes=design,claimed&owner_department_id=7&owner_team_id=21", nil)
+	f, e := parseTaskFilterQuery(c)
+	if e != nil || f.PersonRole != "handler" || *f.PersonID != 12 || *f.OwnerDepartmentID != 7 || *f.OwnerTeamID != 21 || len(f.Nodes) != 2 {
+		t.Fatalf("%+v %v", f, e)
+	}
+	for _, q := range []string{"person_id=-1", "owner_department_id=0", "owner_team_id=bad"} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodGet, "/v1/tasks?"+q, nil)
+		if _, err := parseTaskFilterQuery(c); err == nil {
+			t.Errorf("accepted %s", q)
+		}
+	}
+}

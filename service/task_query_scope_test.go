@@ -125,3 +125,26 @@ func TestAuditFiltersRequireCurrentAuditAndKeepViewScope(t *testing.T) {
 		}
 	}
 }
+
+func TestTaskSelectionRejectsAmbiguousFilters(t *testing.T) {
+	id := int64(92)
+	empty := true
+	valid, err := normalizeTaskFilter(TaskFilter{TaskListSelection: domain.TaskListSelection{PersonID: &id, Nodes: []string{"design", "claimed"}}})
+	if err != nil || valid.PersonRole != "related" {
+		t.Fatalf("%+v %v", valid, err)
+	}
+	for _, f := range []TaskFilter{
+		{TaskListSelection: domain.TaskListSelection{PersonRole: "handler"}},
+		{TaskListSelection: domain.TaskListSelection{PersonRole: "bad", PersonID: &id}},
+		{TaskListSelection: domain.TaskListSelection{Nodes: []string{"bad"}}},
+		{TaskListSelection: valid.TaskListSelection, AuditorID: &id},
+		{TaskListSelection: valid.TaskListSelection, AuditState: domain.TaskAuditClaimed},
+		{DesignerEmpty: &empty, DesignerID: &id},
+		{TaskListSelection: domain.TaskListSelection{PersonRole: "auditor", PersonID: &id}, AuditState: domain.TaskAuditHandover},
+		{TaskListSelection: domain.TaskListSelection{PersonRole: "creator", PersonID: &id}, CreatorID: new(int64)},
+	} {
+		if _, e := normalizeTaskFilter(f); e == nil || e.Code != domain.ErrCodeInvalidRequest {
+			t.Errorf("accepted %+v", f)
+		}
+	}
+}

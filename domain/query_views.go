@@ -129,7 +129,18 @@ type TaskFilterOrgOption struct {
 	LastUsedAt     *time.Time `json:"last_used_at,omitempty"`
 }
 
+// TaskListSelection is query-only. A single person can match several roles
+// on the same task, but must not multiply rows or affect the access scope.
+type TaskListSelection struct {
+	PersonID          *int64
+	PersonRole        string
+	Nodes             []string
+	OwnerDepartmentID *int64
+	OwnerTeamID       *int64
+}
+
 type TaskFilterOptions struct {
+	Participants     []TaskFilterActorOption `json:"participants"`
 	Auditors         []TaskFilterActorOption `json:"auditors"`
 	Creators         []TaskFilterActorOption `json:"creators"`
 	Designers        []TaskFilterActorOption `json:"designers"`

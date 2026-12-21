@@ -972,6 +972,27 @@ func (h *TaskHandler) List(c *gin.Context) {
 	respondOKWithPagination(c, tasks, pagination)
 }
 
+func (h *TaskHandler) NodeCounts(c *gin.Context) {
+	filter, appErr := parseTaskFilterQuery(c)
+	if appErr != nil {
+		respondError(c, appErr)
+		return
+	}
+	provider, ok := h.svc.(interface {
+		TaskNodeCounts(context.Context, service.TaskFilter) (map[string]int64, *domain.AppError)
+	})
+	if !ok {
+		respondError(c, domain.NewAppError(domain.ErrCodeInternalError, "task node counts unavailable", nil))
+		return
+	}
+	counts, appErr := provider.TaskNodeCounts(c.Request.Context(), filter)
+	if appErr != nil {
+		respondError(c, appErr)
+		return
+	}
+	respondOK(c, counts)
+}
+
 // FilterOptions handles GET /v1/tasks/filter-options
 func (h *TaskHandler) FilterOptions(c *gin.Context) {
 	provider, ok := h.svc.(interface {

@@ -819,6 +819,7 @@ type CostRuleListFilter struct {
 
 // TaskListFilter for paginated task queries.
 type TaskListFilter struct {
+	domain.TaskListSelection
 	domain.TaskQueryFilterDefinition
 	AuditState                  domain.TaskAuditState
 	CreatorID                   *int64
