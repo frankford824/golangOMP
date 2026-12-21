@@ -24,7 +24,20 @@ type ERPProductImageRequest struct {
 	RefID  string
 }
 
+type SubmittedImageJob struct {
+	Stage      string `json:"stage"`
+	TaskID     int64  `json:"task_id"`
+	GroupID    int64  `json:"group_id"`
+	RevisionID int64  `json:"revision_id"`
+}
+type SubmittedImage struct {
+	SKU                 string
+	SourceID, PreviewID int64
+}
+
 type ERPProductImageRepo interface {
+	SubmittedImage(context.Context, SubmittedImageJob) (SubmittedImage, error)
+	WithSubmittedImage(context.Context, SubmittedImageJob, SubmittedImage, func(context.Context)) error
 	FindLegacyObject(ctx context.Context, sku, key string) (int64, error)
 	LegacyObjectKey(ctx context.Context, id int64) (string, error)
 	LegacyObjectKeyForSKU(ctx context.Context, id int64, sku string) (string, error)

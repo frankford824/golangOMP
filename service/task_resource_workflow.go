@@ -41,6 +41,7 @@ type TaskResourceGroupRepository interface {
 	ResetCustomizationReadyForSubmit(ctx context.Context, tx repo.Tx, taskID int64) error
 	RestoreDesignerHandler(ctx context.Context, tx repo.Tx, taskID int64) error
 	CompleteModules(ctx context.Context, tx repo.Tx, taskID int64) error
+	EnqueueSubmittedERPImages(context.Context, repo.Tx, int64) error
 	EnqueueTaskFinalized(ctx context.Context, tx repo.Tx, taskID, workflowRevision int64, enqueueFiling, enqueueImageSync bool) error
 	StoreIdempotency(ctx context.Context, tx repo.Tx, taskID, actorID int64, action, key, requestHash string, response interface{}) (bool, json.RawMessage, error)
 	CompleteIdempotency(ctx context.Context, tx repo.Tx, taskID, actorID int64, action, key string, response interface{}) error
@@ -945,6 +946,11 @@ func (s *taskResourceWorkflowService) SubmitDesign(ctx context.Context, taskID i
 			nextWorkflowRevision, err = s.repo.CASTaskStatus(ctx, tx, taskID, request.ExpectedWorkflowRevision, domain.TaskStatusInProgress, domain.TaskStatusPendingAudit, true)
 			if err != nil {
 				return err
+			}
+			if !task.AllowsFinalOutputWaiver() && (task.TaskType == domain.TaskTypeNewProductDevelopment || task.TaskType == domain.TaskTypeOriginalProductDevelopment) {
+				if err := s.repo.EnqueueSubmittedERPImages(ctx, tx, taskID); err != nil {
+					return err
+				}
 			}
 			if _, err := s.eventRepo.Append(ctx, tx, taskID, "task.design_submitted", &actor.ID, map[string]interface{}{"workflow_revision": nextWorkflowRevision}); err != nil {
 				return err

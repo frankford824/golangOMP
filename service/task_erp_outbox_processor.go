@@ -76,6 +76,24 @@ func (p *taskERPOutboxProcessor) ProcessTaskERPOutbox(ctx context.Context, item 
 		}
 		return nil
 	case "task_image_sync":
+		var request repo.SubmittedImageJob
+		if len(item.Payload) > 0 {
+			if err := json.Unmarshal(item.Payload, &request); err != nil {
+				return fmt.Errorf("decode task image job: %w", err)
+			}
+		}
+		if request.Stage != "" || request.GroupID != 0 || request.RevisionID != 0 {
+			if request.Stage != "submitted" || request.TaskID != item.TaskID || request.GroupID <= 0 || request.RevisionID <= 0 {
+				return fmt.Errorf("invalid submitted ERP image job")
+			}
+			if item.TaskStatus != domain.TaskStatusPendingAudit {
+				return nil
+			}
+			if p.publications == nil {
+				return fmt.Errorf("ERP image publication unavailable")
+			}
+			return p.publications.fillSubmittedImage(ctx, request)
+		}
 		if p.images == nil {
 			return fmt.Errorf("task image sync processor is unavailable")
 		}

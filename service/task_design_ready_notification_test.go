@@ -26,6 +26,7 @@ func (n *designReadyNotifierStub) CreateNotification(_ context.Context, _ repo.T
 type designReadyWorkflowRepo struct {
 	*bindingRollbackRepo
 	replay json.RawMessage
+	queued int
 }
 
 func (r *designReadyWorkflowRepo) ListStagedAssetsForUpdate(_ context.Context, _ repo.Tx, ids []int64) (map[int64]domain.StagedTaskAssetBinding, error) {
@@ -56,6 +57,10 @@ func (r *designReadyWorkflowRepo) FinalizeGroup(context.Context, repo.Tx, int64,
 	return nil
 }
 func (r *designReadyWorkflowRepo) CompleteModules(context.Context, repo.Tx, int64) error { return nil }
+func (r *designReadyWorkflowRepo) EnqueueSubmittedERPImages(context.Context, repo.Tx, int64) error {
+	r.queued++
+	return nil
+}
 func (r *designReadyWorkflowRepo) EnqueueTaskFinalized(context.Context, repo.Tx, int64, int64, bool, bool) error {
 	return nil
 }
@@ -85,6 +90,13 @@ func TestDesignReadyNotifiesCreatorOnceAndDoesNotRequireDimensions(t *testing.T)
 				if _, appErr := svc.SubmitDesign(context.Background(), 10, actor, request); appErr != nil {
 					t.Fatal(appErr)
 				}
+			}
+			expectedJobs := 1
+			if kind == domain.TaskTypeRetouchTask {
+				expectedJobs = 0
+			}
+			if r.queued != expectedJobs {
+				t.Fatalf("submitted image enqueue count %d, want %d", r.queued, expectedJobs)
 			}
 			if notifier.calls != 1 || notifier.recipient != 7 || notifier.kind != domain.NotificationTypeTaskDesignReady {
 				t.Fatalf("notification duplicated or sent to designer: %+v", notifier)

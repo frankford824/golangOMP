@@ -349,6 +349,11 @@ func (s *productManagementService) syncFinalizedERPImageSet(ctx context.Context,
 			return errors.New("无法签发套装图地址")
 		}
 		guard := func(ctx context.Context, write func(context.Context)) error {
+			if record.ImageSelectionMode == domain.ProductManagementImageSelectionAuto && !manualImage(record) {
+				if err := s.imagePublications.guardFinalWrite(ctx, record.TaskID, sku, current); err != nil {
+					return err
+				}
+			}
 			writeCtx, stop := context.WithTimeout(ctx, 15*time.Second)
 			defer stop()
 			return s.txRunner.RunInTx(writeCtx, func(tx repo.Tx) error {
@@ -359,7 +364,18 @@ func (s *productManagementService) syncFinalizedERPImageSet(ctx context.Context,
 				return nil
 			})
 		}
-		return s.imagePublications.publishGuarded(ctx, sku, token, current, s.imageProxy.displayPair(*url), guard)
+		pair := s.imageProxy.displayPair(*url)
+		if record.ImageSelectionMode == domain.ProductManagementImageSelectionAuto && !manualImage(record) {
+			if allowed, e := s.imagePublications.allowFinalImage(ctx, record.TaskID, sku, current); e != nil {
+				return e
+			} else if !allowed {
+				return errERPImageChanged
+			}
+			if samePublishedERPVersion(pair, *current.ImageFields) {
+				return nil
+			}
+		}
+		return s.imagePublications.publishGuarded(ctx, sku, token, current, pair, guard)
 	})
 	if err != nil {
 		message := "套装图片未同步：" + err.Error()

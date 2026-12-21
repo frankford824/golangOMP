@@ -247,7 +247,7 @@ func (s *taskAssetCenterService) ensureDerivedPreviewVersion(ctx context.Context
 			return fmt.Errorf("source_version_changed")
 		}
 		sourceAsset = &domain.DesignAsset{ID: sourceAssetID, TaskID: taskID, AssetType: record.AssetType, CurrentVersionID: &sourceVersionID,
-			CurrentVersion: s.buildBoundTaskAssetVersion(record, task), CreatedBy: record.UploadedBy}
+			CurrentVersion: s.buildBoundTaskAssetVersion(record, task), CreatedBy: record.UploadedBy, ScopeSKUCode: valueOrEmpty(record.ScopeSKUCode)}
 	} else {
 		sourceAsset, appErr = s.requireDesignAsset(ctx, taskID, sourceAssetID)
 		if appErr != nil {

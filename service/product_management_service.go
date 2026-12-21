@@ -635,9 +635,29 @@ func (s *productManagementService) AutoSyncImagesAfterTaskClosed(ctx context.Con
 		return nil
 	}
 	assetsByTaskID := make(map[int64][]*domain.TaskAsset)
+	var retry *domain.AppError
 	for _, record := range records {
 		if record == nil || strings.TrimSpace(record.SKUCode) == "" {
 			continue
+		}
+		if manualImage(record) {
+			continue
+		}
+		if s.imagePublications != nil {
+			sku := strings.TrimSpace(record.SKUCode)
+			current, e := s.imagePublications.current(ctx, sku)
+			if e != nil {
+				retry = infraAppError("check existing ERP image before finalization", e)
+				continue
+			}
+			allowed, e := s.imagePublications.allowFinalImage(ctx, taskID, sku, current)
+			if e != nil {
+				retry = infraAppError("verify existing ERP image owner", e)
+				continue
+			}
+			if !allowed {
+				continue
+			}
 		}
 		var imageErr *domain.AppError
 		group, groupErr := s.erpImageSetForRecord(ctx, record)
@@ -716,7 +736,7 @@ func (s *productManagementService) AutoSyncImagesAfterTaskClosed(ctx context.Con
 		s.markProductManagementImageSyncSucceeded(ctx, record)
 		_ = s.appendProductManagementTaskEventInTx(ctx, record, domain.TaskEventERPImageAutoSynced, actorID, fmt.Sprintf("ERP 图片已自动同步：SKU %s", strings.TrimSpace(record.SKUCode)), domain.ProductManagementImageSourceLabel(record.ImageSource))
 	}
-	return nil
+	return retry
 }
 
 func (s *productManagementService) queueProductManagementSync(ctx context.Context, actor domain.RequestActor, recordID int64, force bool, scope string) (*domain.ProductManagementRecord, *domain.AppError) {
@@ -917,7 +937,11 @@ func (s *productManagementService) syncImageRecordToERP(ctx context.Context, rec
 		return appErr
 	}
 	if s.imagePublications != nil {
-		if err := s.imagePublications.Publish(ctx, skuCode, imageURL); err != nil {
+		var automaticTaskID int64
+		if !manualImage(record) && record.ImageSelectionMode == domain.ProductManagementImageSelectionAuto {
+			automaticTaskID = record.TaskID
+		}
+		if err := s.imagePublications.publishProduct(ctx, skuCode, imageURL, automaticTaskID); err != nil {
 			message := err.Error()
 			if errors.Is(err, errERPImageReadbackPending) {
 				message = "ERP 图片回读校验未通过：" + message
