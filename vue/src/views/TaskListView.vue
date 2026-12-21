@@ -200,6 +200,7 @@
             v-for="task in pagedList"
             :key="task.id"
             :task="task"
+            :person-name="actorLabel"
             :selected="selectedIds.has(task.id)"
             :overdue="isOverdue(task)"
             :claimable="canClaimTask(task)"
@@ -1031,10 +1032,10 @@ type ActiveFilterKey = 'keyword' | 'operationalBucket' | 'auditState' | 'auditor
 const activeFilterChips = computed(() => {
   const chips: Array<{ key: ActiveFilterKey; label: string }> = []
   const f = filters.value
-  if (operationalBucket.value) chips.push({ key: 'operationalBucket', label: `首页口径：${operationalBucketLabels[operationalBucket.value]}` })
+  if (operationalBucket.value) chips.push({ key: 'operationalBucket', label: `来自看板：${operationalBucketLabels[operationalBucket.value]}` })
   if (searchKeyword.value) chips.push({ key: 'keyword', label: `${nameOnly.value ? '名称' : '关键词'}：${searchKeyword.value}` })
   if (f.nodes?.length) chips.push({ key: 'status', label: '当前节点：' + f.nodes.map(k => preciseNodeLabels[k] || k).join('、') })
-  if (f.personId) chips.push({ key: 'personId', label: (personRoles.find(o => o.value === f.personRole)?.label || '全部关联') + '：' + actorLabel(f.personId) })
+  if (f.personId) chips.push({ key: 'personId', label: actorLabel(f.personId) + ' · ' + (personRoles.find(o => o.value === f.personRole)?.label || '全部关联') })
   if (f.status.length) {
     const label = currentNode.value === 'design' || currentNode.value === 'retouch'
       ? taskNodeLabels[currentNode.value] : f.status.map(item => taskNodeLabels[item] || item).join('、')
@@ -1171,7 +1172,7 @@ function setTaskTab(tab: TaskListTab) {
 }
 
 const drawerScopeHint = computed(() => {
-  if (activeTab.value === 'mine') return '我的任务仅含 2026 年 6 月 30 日起本人创建或当前负责的未结束任务。查全部历史请切换全任务。'
+  if (activeTab.value === 'mine') return '我的任务仅显示 2026 年 6 月 30 日起我创建或负责的未结束任务。查历史请选「全任务」。'
   if (operationalBucket.value) return '当前来自看板「' + operationalBucketLabels[operationalBucket.value] + '」。手动更换节点将退出看板范围。'
   if (['archived', 'terminated', 'pool'].includes(activeTab.value)) return '不限时按当前页签查询，手动选节点将替换默认状态。'
   return ''

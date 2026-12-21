@@ -46,6 +46,31 @@ function mountCard(priority: Task['priority']) {
 }
 
 describe('TaskCard', () => {
+  it('shows only selected users, summarizes reasons and expands without opening the task', async () => {
+    const wrapper = mountCard('normal')
+    expect(wrapper.find('[aria-label="关联原因"]').exists()).toBe(false)
+    const task = wrapper.props('task')
+    await wrapper.setProps({ personName: (id: string) => id === '7' ? '小周' : '小徐', task: {
+      ...task, personMatches: [
+        { person_id: 7, reasons: ['custom_review', 'approved', 'delivery', 'delivery', 'reopened'] },
+        { person_id: 8, reasons: ['creator'] },
+      ],
+    } })
+    const panel = wrapper.get('[aria-label="关联原因"]')
+    expect(panel.text()).toContain('小周')
+    expect(panel.text()).toContain('审核过定制')
+    expect(panel.text()).toContain('小徐')
+    expect(panel.text()).toContain('审核过定制、上传过成品')
+    expect(panel.text()).not.toContain('重开过任务')
+    expect(panel.get('button').text()).toBe('另有 2 项')
+    await panel.get('button').trigger('click')
+    expect(panel.text()).toContain('上传过成品、重开过任务')
+    expect(panel.text()).not.toMatch(/执行人|替换人/)
+    expect(wrapper.emitted('click')).toBeUndefined()
+    await wrapper.setProps({ task })
+    expect(wrapper.find('[aria-label="关联原因"]').exists()).toBe(false)
+  })
+
   it('renders drawing priority prominently and preserves update minutes', () => {
     const wrapper = mountCard('drawing')
 

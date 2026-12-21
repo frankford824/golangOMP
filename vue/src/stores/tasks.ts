@@ -611,6 +611,8 @@ function normalizeBackendTask(raw: Record<string, unknown>): Task {
       if (an != null && String(an).trim() !== '') return String(an).trim()
       return null
     })(),
+    personMatches: Array.isArray(raw.person_matches)
+      ? raw.person_matches.filter(m => m && m.person_id && Array.isArray(m.reasons)) : undefined,
     auditState: raw.audit_state === 'unclaimed' || raw.audit_state === 'claimed' || raw.audit_state === 'handover'
       ? raw.audit_state : undefined,
     currentHandlerId: normalizeOptionalUserId(raw.current_handler_id ?? raw.currentHandlerId),
@@ -1140,6 +1142,8 @@ export const useTasksStore = defineStore('tasks', () => {
       // design_sub_status 合并见 mergeDesignSubStatusOnLoad
       const base: Task = {
         ...parsed,
+        // Filtering evidence belongs to the current list, never to the detail response.
+        personMatches: existing?.personMatches,
         // 保存任务信息后，本地会立即写入最新 dueAt；若随后的详情刷新读到旧快照，
         // 不允许把「任务设置」里的截止时间刷回旧值。
         dueAt: parsedIsFresh ? (parsed.dueAt ?? existing?.dueAt ?? null) : (existing?.dueAt ?? parsed.dueAt ?? null),

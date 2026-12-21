@@ -2,6 +2,7 @@
   <div
     class="tc"
     :class="{
+      'tc--matched': task.personMatches?.length,
       'tc--selected': selected,
       'tc--overdue': overdue,
       'tc--claimable': claimable,
@@ -87,6 +88,8 @@
       <span v-if="isBatch" class="tc-batch-count">共 {{ batchCount }} 项</span>
     </div>
 
+    <TaskParticipation :task="task" :person-name="personName" />
+
     <!-- 批量预览:固定槽位(2 行),其余进弹窗 -->
     <div v-if="isBatch" class="tc-batch" data-card-no-nav="true" @click.stop>
       <div class="tc-batch-rows">
@@ -151,6 +154,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { Task } from '@/domain/types/task'
+import TaskParticipation from './TaskParticipation.vue'
 import TaskStatusTag from './TaskStatusTag.vue'
 import TaskTypeBadge from './TaskTypeBadge.vue'
 import WorkflowLaneTag from './WorkflowLaneTag.vue'
@@ -168,6 +172,7 @@ export interface TaskCardBatchPreviewItem {
 
 const props = defineProps<{
   task: Task
+  personName?: (id: string) => string
   selected: boolean
   overdue: boolean
   claimable: boolean
@@ -598,4 +603,5 @@ const emit = defineEmits<{
 
   .tc-copy-toolbar button { min-block-size: 1.75rem; }
 }
+.tc.tc--matched { height: auto; min-height: 14.2rem; }
 </style>

@@ -3,6 +3,7 @@ import { getMainTaskStatusLabel, getTaskStatusLabel } from './enums/task-status'
 
 /** 任务中心只展示 v8 活动主状态，不根据业务线派生并行节点。 */
 export function getTaskCenterCardStatusLabel(task: Task): string | null {
+  if (task.status === 'Cancelled') return '已终止'
   if (task.status !== 'PendingAudit') return null
   switch (task.auditState) {
     case 'unclaimed': return '审核待领取'
