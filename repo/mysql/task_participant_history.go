@@ -138,6 +138,8 @@ func (m taskEventMembers) apply(event string, operator, previous, next int64, ki
 		m.add(operator, changedReference)
 	case "task.reopened":
 		m.add(operator, reopened)
+	case "task.cancelled":
+		m.add(operator, cancelled)
 	case "task.restored":
 		m.add(operator, restored)
 	case "task.business_info.updated", "task.sku_item.updated", "task.cost_specification_updated":
@@ -219,7 +221,7 @@ const membershipCondition = `event_type IN ('task.created','task.assigned','task
  'task.audit.taken_over','task.audit.approved','task.audit.returned_to_design','task.audit.rejected','task.closed',
  'task.customization.reviewed','task.design.submitted','task.design_submitted','task.asset.version.created',
  'task.asset.upload_session.completed','task.audit.supplement_uploaded','task.reference.replaced',
- 'task.reopened','task.restored','task.business_info.updated','task.sku_item.updated','task.cost_specification_updated',
+ 'task.reopened','task.restored','task.cancelled','task.business_info.updated','task.sku_item.updated','task.cost_specification_updated',
  'task.warehouse.received','task.warehouse.completed','task.warehouse.prepared','task.warehouse.rejected',
  'task.procurement.advanced','task.procurement.updated','task.cost.updated','cost_maintenance')
  AND (event_type NOT IN ('task.asset.version.created','task.asset.upload_session.completed','task.audit.supplement_uploaded') OR (

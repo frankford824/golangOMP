@@ -506,6 +506,7 @@ func main() {
 	r3ModuleSvc := r3module.NewActionService(taskRepo, taskModuleRepo, taskModuleEventRepo, referenceFileRefFlatRepo, mdb, blueprintRules, r3module.WithNotificationGenerator(notificationGen), r3module.WithCustomizationJobRepo(customizationJobRepo))
 	r3CancelSvc := task_cancel.NewService(taskRepo, taskModuleRepo, taskModuleEventRepo, mdb)
 	r3CancelSvc.EnableRestore(taskResourceGroupRepo, taskEventRepo, userRepo, accessPolicyRepo)
+	r3CancelSvc.SetNotifications(notificationSvc)
 	r3DetailSvc := task_aggregator.NewDetailService(taskRepo, taskModuleRepo, taskModuleEventRepo, referenceFileRefFlatRepo,
 		task_aggregator.WithTaskAssetRepo(taskAssetRepo),
 		task_aggregator.WithTaskRetouchRequirementRepo(taskRetouchRequirementRepo),

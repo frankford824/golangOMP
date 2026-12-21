@@ -1802,7 +1802,9 @@ func (r *TaskResourceGroupRepo) CASTaskStatus(ctx context.Context, tx repo.Tx, t
 	switch {
 	case nextStatus == domain.TaskStatusPendingAudit:
 		err = syncAuditModule(ctx, tx, taskID, domain.ModuleStatePendingClaim, nil, nil, domain.ModuleEventEntered)
-	case expectedStatus == domain.TaskStatusPendingAudit:
+		// Cancellation closes the original open modules and records the actual
+		// operator in the cancellation transaction. It is not a review decision.
+	case expectedStatus == domain.TaskStatusPendingAudit && nextStatus != domain.TaskStatusCancelled:
 		state, event := domain.ModuleStateRejected, domain.ModuleEventRejected
 		if nextStatus == domain.TaskStatusCompleted {
 			state, event = domain.ModuleStateApproved, domain.ModuleEventApproved

@@ -239,7 +239,15 @@ func (r *notificationRepo) ListActiveWebPushSubscriptionsForUser(ctx context.Con
 }
 
 func (r *notificationRepo) GetNotificationPreference(ctx context.Context, userID int64) (*domain.NotificationPreference, error) {
-	row := r.db.db.QueryRowContext(ctx, `
+	return r.GetNotificationPreferenceInTx(ctx, nil, userID)
+}
+
+func (r *notificationRepo) GetNotificationPreferenceInTx(ctx context.Context, tx repo.Tx, userID int64) (*domain.NotificationPreference, error) {
+	query := r.db.db.QueryRowContext
+	if tx != nil {
+		query = Unwrap(tx).QueryRowContext
+	}
+	row := query(ctx, `
 		SELECT user_id, web_push_enabled, last_test_sent_at, vapid_key_hash, created_at, updated_at
 		  FROM notification_preferences
 		 WHERE user_id = ?`, userID)

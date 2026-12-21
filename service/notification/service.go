@@ -377,7 +377,11 @@ func (s *Service) CreateNotification(ctx context.Context, tx repo.Tx, userID int
 	if !json.Valid(payload) {
 		payload = json.RawMessage(`{}`)
 	}
-	payload = s.enrichPayload(ctx, userID, ntype, payload)
+	// Cancellation already holds the task lock and supplies its snapshot.
+	// Avoid reserving a second connection for task and user lookups.
+	if ntype != domain.NotificationTypeTaskCancelled || payloadString(payloadMap(payload), "task_no") == "" {
+		payload = s.enrichPayload(ctx, userID, ntype, payload)
+	}
 	n, err := s.notifications.Create(ctx, tx, &domain.Notification{UserID: userID, NotificationType: ntype, Payload: payload})
 	if err != nil {
 		return nil, err

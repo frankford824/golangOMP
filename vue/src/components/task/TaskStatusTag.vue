@@ -16,7 +16,7 @@ const statusLabels: Record<string, string> = {
   Completed: '已结单',
   Archived: '已归档',
   Blocked: '阻塞',
-  Cancelled: '已取消',
+  Cancelled: '已终止',
 }
 
 const label = computed(() => statusLabels[props.status] || props.status)

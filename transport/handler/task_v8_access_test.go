@@ -210,3 +210,31 @@ func TestAuditActionsRespectCurrentOwnerAndPendingHandover(t *testing.T) {
 		}
 	}
 }
+
+func TestTerminationActionBoundToCreatorOrScopedAdmin(t *testing.T) {
+	dept, other, id := int64(6), int64(8), int64(262)
+	subject := domain.TaskAccessSubject{TaskID: 12664, CreatorID: 319, RequesterID: &id, DesignerID: &id, CurrentHandlerID: &id, OwnerDepartmentID: &dept}
+	for _, tc := range []struct {
+		who  int64
+		role string
+		org  *int64
+		want bool
+	}{
+		{319, "operations", &dept, true}, {262, "operations", &dept, false},
+		{261, "department_admin", &dept, true}, {261, "department_admin", &other, false},
+		{319, "operations", &other, false}, {262, "member", &dept, false},
+	} {
+		actor := domain.RequestActor{ID: tc.who, DepartmentID: tc.org, EffectiveAccess: &domain.EffectiveAccess{
+			Permissions: []domain.PermissionCode{domain.PermissionTaskTerminate},
+			Assignments: []domain.AccessAssignment{{RoleID: 5, RoleCode: tc.role, ScopeMode: domain.AccessScopeOwnDepartment}},
+			Sources:     []domain.EffectiveAccessNote{{RoleID: 5, RoleCode: tc.role, Permission: domain.PermissionTaskTerminate}},
+		}}
+		for _, status := range []domain.TaskStatus{domain.TaskStatusPendingAssign, domain.TaskStatusInProgress, domain.TaskStatusPendingAudit, domain.TaskStatusBlocked, domain.TaskStatusCompleted, domain.TaskStatusCancelled, domain.TaskStatusArchived} {
+			allowed := v8AllowedTaskActions(actor, domain.TaskTypeNewProductDevelopment, status, subject)
+			want := tc.want && status != domain.TaskStatusCompleted && status != domain.TaskStatusCancelled && status != domain.TaskStatusArchived
+			if slices.Contains(allowed, "task.terminate") != want {
+				t.Errorf("%d %s %s: %v", tc.who, tc.role, status, allowed)
+			}
+		}
+	}
+}

@@ -1054,7 +1054,7 @@ func v8AllowedTaskActions(actor domain.RequestActor, taskType domain.TaskType, s
 	actions := make([]string, 0, 9)
 	subject.TaskType = taskType
 	activeTask := status != domain.TaskStatusCompleted && status != domain.TaskStatusArchived && status != domain.TaskStatusCancelled
-	if activeTask && domain.EffectiveAccessAllowsTask(actor, domain.PermissionTaskTerminate, subject) {
+	if task_cancel.CanTerminate(actor, subject, status) {
 		actions = append(actions, "task.terminate")
 	}
 	creatorMayEdit := actor.ID == subject.CreatorID &&

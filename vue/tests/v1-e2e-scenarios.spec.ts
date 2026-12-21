@@ -78,32 +78,24 @@ describe('V1 mock E2E flow', () => {
     expect(Number(data.total ?? 0)).toBeGreaterThanOrEqual(items.length)
   })
 
-  it('keeps claimed-task cancellation blocked even when a legacy force flag is sent', async () => {
+  it('asks creators for ordinary confirmation, never accepts the legacy force flag', async () => {
     const res = await tasksApi.list({ status: 'in_progress', page_size: 10 })
     const list = (res.data as { items?: Array<{ id: string }> }).items ?? []
-    const taskId = list[0]?.id
-    expect(taskId).toBeTruthy()
-    if (!taskId) return
-    let conflict = false
-    try {
-      await tasksApi.cancel(taskId, { reason: 'test cancel', force: false })
-    } catch (err) {
-      const status =
-        (err as { status?: number; response?: { status?: number } }).status ??
-        (err as { response?: { status?: number } }).response?.status
-      if (status === 409) conflict = true
-    }
-    expect(conflict).toBe(true)
-    let forcedConflict = false
-    try {
-      await tasksApi.cancel(taskId, { reason: 'legacy force flag must not bypass the workflow', force: true })
-    } catch (err) {
-      const status =
-        (err as { status?: number; response?: { status?: number } }).status ??
-        (err as { response?: { status?: number } }).response?.status
-      if (status === 409) forcedConflict = true
-    }
-    expect(forcedConflict).toBe(true)
+    const taskId = list[0]!.id
+    const id = taskId.replace(/^task_/, '')
+    const before = (await tasksApi.getById(id)).data as { task_status: string; workflow_revision: number; allowed_actions: string[] }
+    expect(before.allowed_actions).toContain('task.terminate')
+    const body = { reason: '客户撤单', force: false, expected_status: before.task_status,
+      expected_handler_id: 0, expected_workflow_revision: before.workflow_revision }
+    await expect(tasksApi.cancel(taskId, body)).rejects.toMatchObject({ status: 409, code: 'TASK_CREATOR_CONFIRMATION_REQUIRED' })
+    await expect(tasksApi.cancel(taskId, { ...body, force: true })).rejects.toMatchObject({ status: 403, code: 'PERMISSION_DENIED' })
+    await expect(tasksApi.cancel(id, { ...body, confirm_started: true, expected_workflow_revision: 99 }))
+      .rejects.toMatchObject({ status: 409, code: 'INVALID_STATE_TRANSITION' })
+    expect((await tasksApi.getById(id)).data).toMatchObject({ task_status: before.task_status })
+    const result = await tasksApi.cancel(id, { ...body, confirm_started: true })
+    expect(result.data).toMatchObject({ data: { task_id: Number(id), cancelled: true, force: false } })
+    expect((await tasksApi.getById(id)).data).toMatchObject({ task_status: 'Cancelled', allowed_actions: [] })
+    await expect(tasksApi.cancel(id, { ...body, confirm_started: true })).rejects.toMatchObject({ status: 409 })
   })
 
   it('excel batch preview returns steps, preview rows, and violations', async () => {
