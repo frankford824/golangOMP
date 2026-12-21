@@ -4,7 +4,7 @@
       <button v-for="item in states" :key="item.value" type="button"
         :aria-pressed="state === item.value"
         @click="emit('change', item.value, item.value === 'claimed' ? auditorId : '')">
-        {{ item.label }}
+        {{ item.label }}<small v-if="counts">{{ item.value ? counts[item.value] || 0 : (counts.claimed || 0) + (counts.unclaimed || 0) + (counts.handover || 0) }}</small>
       </button>
     </div>
     <div v-if="!state || state === 'claimed'" class="auditor-picker">
@@ -27,6 +27,7 @@ import { auditProgressOptions as states } from '@/domain/task-list-status-filter
 defineProps<{
   state: TaskAuditState | ''
   auditorId: string
+  counts?: Record<string, number>
   options: { label: string; value: string }[]
   loading: boolean
 }>()
@@ -60,6 +61,7 @@ function selectAuditor(value: string | null) {
   font-size: 13px;
   cursor: pointer;
 }
+.audit-states small { display: block; font-size: 12px; }
 .audit-states button + button { border-left: 1px solid rgb(var(--yb-border)); }
 .audit-states button:hover { color: rgb(var(--yb-brand)); }
 .audit-states button[aria-pressed="true"] {

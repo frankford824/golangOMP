@@ -154,6 +154,11 @@ export interface FilingStatusResponse {
 
 /** GET /v1/tasks 请求参数 */
 export interface TaskListParams {
+  nodes?: string
+  person_id?: string
+  person_role?: string
+  owner_department_id?: string
+  owner_team_id?: string
   audit_state?: import('@/domain/types/task').TaskAuditState
   auditor_id?: string
   name_only?: boolean

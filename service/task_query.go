@@ -24,6 +24,24 @@ func (s *taskService) listTasks(ctx context.Context, filter TaskFilter) ([]*doma
 	return items, buildPaginationMeta(normalized.Page, normalized.PageSize, total), nil
 }
 
+func (s *taskService) TaskNodeCounts(ctx context.Context, filter TaskFilter) (map[string]int64, *domain.AppError) {
+	normalized, appErr := normalizeTaskFilter(filter)
+	if appErr != nil {
+		return nil, appErr
+	}
+	counter, ok := s.taskRepo.(interface {
+		TaskNodeCounts(context.Context, repo.TaskListFilter) (map[string]int64, error)
+	})
+	if !ok {
+		return nil, domain.NewAppError(domain.ErrCodeInternalError, "task node counts unavailable", nil)
+	}
+	counts, err := counter.TaskNodeCounts(ctx, taskFilterToRepoTaskListFilter(normalized, 1, 1, mainTaskReadScope(ctx)))
+	if err != nil {
+		return nil, infraError("count task nodes", err)
+	}
+	return counts, nil
+}
+
 func mainTaskReadScope(ctx context.Context) *DataScope {
 	actor, ok := domain.RequestActorFromContext(ctx)
 	if !ok {
@@ -42,6 +60,57 @@ func mainTaskReadScope(ctx context.Context) *DataScope {
 }
 
 func normalizeTaskFilter(filter TaskFilter) (TaskFilter, *domain.AppError) {
+	invalid := func(msg string) (TaskFilter, *domain.AppError) {
+		return TaskFilter{}, domain.NewAppError(domain.ErrCodeInvalidRequest, msg, nil)
+	}
+	if filter.PersonID == nil && filter.PersonRole != "" {
+		return invalid("请先选择人员。")
+	}
+	if filter.PersonID != nil {
+		if *filter.PersonID <= 0 {
+			return invalid("人员无效。")
+		}
+		switch filter.PersonRole {
+		case "":
+			filter.PersonRole = "related"
+		case "related", "handler", "creator", "designer", "auditor", "audit_history", "approved", "returned", "released", "handover_from", "handover_to":
+		default:
+			return invalid("人员范围无效。")
+		}
+		differentPerson := func(id *int64) bool { return id != nil && *id != *filter.PersonID }
+		switch filter.PersonRole {
+		case "creator":
+			if differentPerson(filter.CreatorID) {
+				return invalid("两个创建人条件不能指定不同人员。")
+			}
+		case "designer":
+			if differentPerson(filter.DesignerID) {
+				return invalid("两个设计师条件不能指定不同人员。")
+			}
+		case "handler", "auditor":
+			if differentPerson(filter.AuditorID) {
+				return invalid("当前审核人与当前处理人必须一致。")
+			}
+			if filter.AuditState == domain.TaskAuditUnclaimed || filter.AuditState == domain.TaskAuditHandover {
+				return invalid("待领取和交班待接手的任务没有当前审核人。")
+			}
+		}
+	}
+	if filter.DesignerEmpty != nil && *filter.DesignerEmpty && (filter.DesignerID != nil || filter.PersonRole == "designer") {
+		return invalid("未指派任务不能同时指定设计师。")
+	}
+	if len(filter.Nodes) > 0 {
+		if len(filter.Statuses) > 0 || filter.AuditState != "" || filter.AuditorID != nil {
+			return invalid("精确节点不能与旧版状态条件混用。")
+		}
+		for _, node := range filter.Nodes {
+			switch node {
+			case "Draft", "PendingAssign", "Assigned", "design", "retouch", "unclaimed", "claimed", "handover", "Completed", "Archived", "Cancelled", "Blocked", "other":
+			default:
+				return invalid("任务节点无效。")
+			}
+		}
+	}
 	if filter.AuditorID != nil {
 		if *filter.AuditorID <= 0 || (filter.AuditState != "" && filter.AuditState != domain.TaskAuditClaimed) {
 			return TaskFilter{}, domain.NewAppError(domain.ErrCodeInvalidRequest, "请选择审核中的有效审核人。", nil)
@@ -64,6 +133,7 @@ func normalizeTaskFilter(filter TaskFilter) (TaskFilter, *domain.AppError) {
 
 func taskFilterToRepoTaskListFilter(filter TaskFilter, page, pageSize int, scope *DataScope) repo.TaskListFilter {
 	repoFilter := repo.TaskListFilter{
+		TaskListSelection:         filter.TaskListSelection,
 		TaskQueryFilterDefinition: filter.TaskQueryFilterDefinition,
 		CreatorID:                 filter.CreatorID,
 		MineActorID:               filter.MineActorID,

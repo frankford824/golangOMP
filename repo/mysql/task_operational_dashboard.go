@@ -316,7 +316,7 @@ func (r *taskOperationalDashboardRepo) loadTaskOperationalCounts(
 		COALESCE(SUM(task_status NOT IN ('Completed', 'Archived', 'Cancelled')), 0) AS active_tasks,
 		COALESCE(SUM(task_status IN ('Draft', 'PendingAssign', 'Assigned', 'InProgress')), 0) AS design_pending,
 		COALESCE(SUM(task_status = 'PendingAudit' AND task_type <> 'retouch_task'), 0) AS pending_audit,
-		COALESCE(SUM(task_status = 'PendingAudit' AND current_handler_id IS NULL AND task_type <> 'retouch_task'), 0) AS handover,
+		COALESCE(SUM(task_status = 'PendingAudit' AND COALESCE(current_handler_id, 0) = 0 AND ` + taskPendingHandoverSQL + `), 0) AS handover,
 		COALESCE(SUM(task_status NOT IN ('Completed', 'Archived', 'Cancelled') AND (COALESCE(business_lane, '') = 'customization' OR customization_required = 1)), 0) AS customization_in_progress,
 		COALESCE(SUM(task_status NOT IN ('Completed', 'Archived', 'Cancelled') AND deadline_at IS NOT NULL AND deadline_at < ?), 0) AS overdue,
 		COALESCE(SUM(deadline_at >= ? AND deadline_at < ?), 0) AS due_today,
@@ -331,7 +331,7 @@ func (r *taskOperationalDashboardRepo) loadTaskOperationalCounts(
 		COALESCE(SUM(completed_at >= ? AND completed_at < ? AND exact_completed_at IS NULL), 0) AS fallback_completion_sample_count,
 		(SELECT COUNT(*) FROM audit_records WHERE created_at >= ? AND created_at < ? AND action IN ('approve', 'reject')) AS week_audit_decisions,
 		(SELECT COUNT(*) FROM audit_records WHERE created_at >= ? AND created_at < ? AND action = 'reject') AS week_audit_rejected
-	  FROM task_facts`
+	  FROM task_facts t`
 	args := []interface{}{
 		todayStart,
 		todayStart, tomorrowStart,

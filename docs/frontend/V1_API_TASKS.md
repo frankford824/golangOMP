@@ -14,7 +14,7 @@
 - 创建任务时前端应优先提交 `i_id`；`category_code` 是后端兼容字段，不作为新前端必填项。
 - `sync_erp_on_create=true` 时，后端会在创建后用产品名称、SKU 与 i_id 触发前置 ERP upsert。
 - 模块动作按后端工作流状态机判定，前端不要本地推断可执行性作为最终权限。
-- 本文件覆盖 `215` 个 `/v1` path；同一路径多 method 合并在同一节。
+- 本文件覆盖 `216` 个 `/v1` path；同一路径多 method 合并在同一节。
 
 ## POST /v1/integration/asset-media/workers/claim
 
@@ -5112,8 +5112,15 @@ curl -X POST https://api.example.com/v1/tasks/prepare-product-codes \
 
 | 参数 | 位置 | 类型 | 必填 | 说明 |
 |---|---|---|---|---|
+| `person_id` | query | integer | 否 | - |
+| `person_role` | query | enum(related/handler/creator/designer/auditor/audit_history/approved/returned/released/handover_from/handover_to) | 否 | Requires person_id. Defaults to related (union of current roles, requester, recorded assignment, submission, audit and handover history). Handler is active responsibility with designer fallback. On pending takeover tasks the handover roles refer to the outstanding transfer. Independent creator, designer and auditor constraints intersect with this filter. |
+| `nodes` | query | array<enum(Draft/PendingAssign/Assigned/design/retouch/unclaimed/claimed/handover/Completed/Archived/Cancelled/Blocked...)> | 否 | Union of exact workflow nodes. Other covers remaining legacy states. Mutually exclusive with status, audit_state and auditor_id. |
+| `business_lane` | query | enum(normal/customization) | 否 | - |
+| `designer_empty` | query | boolean | 否 | - |
+| `owner_department` | query | string | 否 | Legacy name filter. Prefer owner_department_id. |
+| `owner_org_team` | query | string | 否 | Legacy name filter. Prefer owner_team_id. |
 | `status` | query | array<enum(Draft/PendingAssign/Assigned/InProgress/PendingAudit/Completed/Archived/Cancelled/Blocked)> | 否 | - |
-| `task_type` | query | array<enum(original_product_development/new_product_development/retouch_task/sku_planning)> | 否 | - |
+| `task_type` | query | array<enum(original_product_development/new_product_development/retouch_task/sku_planning/customer_customization/regular_customization/purchase_task)> | 否 | - |
 | `creator_id` | query | integer | 否 | - |
 | `audit_state` | query | enum(unclaimed/claimed/handover) | 否 | Restrict to PendingAudit tasks without a reviewer or pending handover (unclaimed), with a current reviewer (claimed), or awaiting takeover (handover). |
 | `auditor_id` | query | integer | 否 | Current reviewer user ID. Implies PendingAudit and claimed. Incompatible with unclaimed, handover or a status filter excluding PendingAudit. |
@@ -5431,12 +5438,89 @@ curl -X PATCH https://api.example.com/v1/tasks/<id>/cost-specifications \
 - 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
 - 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
 
+## GET /v1/tasks/node-counts
+
+### 简介
+支持方法: GET。
+
+- `GET`: Same constraints and task-view scope as GET /v1/tasks. Each task contributes to exactly one node and total. Missing keys are zero. Omit node constraints to preview all available nodes.
+
+### 鉴权与 RBAC
+- 需要 Bearer token(`Authorization: Bearer <token>`)，除非本节标为公开。
+- `GET` 允许角色: 已登录 / scope-aware。
+- 字段级授权: 以后端返回的 `error.code` / `deny_code` 为准。
+
+### 请求体 schema
+参数:
+
+| 参数 | 位置 | 类型 | 必填 | 说明 |
+|---|---|---|---|---|
+| `person_id` | query | integer | 否 | - |
+| `person_role` | query | enum(related/handler/creator/designer/auditor/audit_history/approved/returned/released/handover_from/handover_to) | 否 | Requires person_id. Defaults to related (union of current roles, requester, recorded assignment, submission, audit and handover history). Handler is active responsibility with designer fallback. On pending takeover tasks the handover roles refer to the outstanding transfer. Independent creator, designer and auditor constraints intersect with this filter. |
+| `nodes` | query | array<enum(Draft/PendingAssign/Assigned/design/retouch/unclaimed/claimed/handover/Completed/Archived/Cancelled/Blocked...)> | 否 | Union of exact workflow nodes. Other covers remaining legacy states. Mutually exclusive with status, audit_state and auditor_id. |
+| `business_lane` | query | enum(normal/customization) | 否 | - |
+| `designer_empty` | query | boolean | 否 | - |
+| `owner_department` | query | string | 否 | Legacy name filter. Prefer owner_department_id. |
+| `owner_org_team` | query | string | 否 | Legacy name filter. Prefer owner_team_id. |
+| `status` | query | array<enum(Draft/PendingAssign/Assigned/InProgress/PendingAudit/Completed/Archived/Cancelled/Blocked)> | 否 | - |
+| `task_type` | query | array<enum(original_product_development/new_product_development/retouch_task/sku_planning/customer_customization/regular_customization/purchase_task)> | 否 | - |
+| `creator_id` | query | integer | 否 | - |
+| `audit_state` | query | enum(unclaimed/claimed/handover) | 否 | Restrict to PendingAudit tasks without a reviewer or pending handover (unclaimed), with a current reviewer (claimed), or awaiting takeover (handover). |
+| `auditor_id` | query | integer | 否 | Current reviewer user ID. Implies PendingAudit and claimed. Incompatible with unclaimed, handover or a status filter excluding PendingAudit. |
+| `designer_id` | query | integer | 否 | - |
+| `owner_department_id` | query | integer | 否 | - |
+| `owner_team_id` | query | integer | 否 | - |
+| `priority` | query | enum(normal/high/drawing) | 否 | - |
+| `filter` | query | enum(mine) | 否 | `mine` returns non-terminal work created by the actor or currently requiring the actor as handler/designer. The active queue starts at the 2026-06-30 business cutover so pre-cutover legacy backlog remains available through advanced filters without polluting personal work. Historical designer participation and terminal records remain searchable from the full or archived task lists. |
+| `overdue` | query | boolean | 否 | - |
+| `operational_bucket` | query | enum(active_tasks/design_pending/pending_audit/handover/customization_in_progress/overdue/due_today/today_created) | 否 | Applies the exact task predicate used by the matching operations-dashboard count. Date buckets use Asia/Shanghai day boundaries and still respect the caller's task data scope. |
+| `date_from` | query | string | 否 | - |
+| `date_to` | query | string | 否 | - |
+| `keyword` | query | string | 否 | Searches task number, task title, every child SKU code/name, task participants and indexed resource text. Multiple task/SKU codes separated by whitespace (including newlines), commas (English or Chinese), semicolons (English or Chinese), or Chinese enumeration commas match any listed code exactly, including child SKUs; duplicate codes and matching tasks are deduplicated, and data scope, filters and pagination still apply. List mode requires every token to contain ASCII letters and digits with optional hyphens, underscores or dots; other input retains phrase search. Single full child codes use indexed exact/prefix recall; numeric fragments of at least two characters are constrained to child SKU codes, while text fragments, including Chinese product names containing digits, use the ngram search document. |
+| `name_only` | query | boolean | 否 | Restrict keyword to the task product name or any one child SKU full or short name. All whitespace-separated terms must occur literally in the same name in any order. With no keyword this filter has no effect. |
+
+请求体: 无请求体。
+
+### 响应体 schema
+成功响应: `200 application/json`
+
+```json
+{
+  "data": {}
+}
+```
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `data` | object | 是 | - |
+
+### 错误码
+| HTTP | code | deny_code | 说明 |
+|---|---|---|---|
+| 400 | 见 `error.code` | 见 `deny_code` | 错误响应。 |
+| 403 | 见 `error.code` | 见 `deny_code` | 错误响应。 |
+
+### curl 示例
+```bash
+curl -X GET https://api.example.com/v1/tasks/node-counts \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### 前端最佳实践
+- `GET /v1/tasks/{id}/detail` 是 V1.1-A1 优化后的首屏聚合接口，生产 warm P99 约 32.933ms。
+- 任务主流程读接口已统一为 task-facing 登录角色全量可见；接单、编辑、审核、上传、归档等动作仍以后端返回的权限/状态判定为准。
+- 创建任务时前端应优先提交 `i_id`；`category_code` 是后端兼容字段，不作为新前端必填项。
+- `sync_erp_on_create=true` 时，后端会在创建后用产品名称、SKU 与 i_id 触发前置 ERP upsert。
+- 模块动作按后端工作流状态机判定，前端不要本地推断可执行性作为最终权限。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
+- 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
+
 ## GET /v1/tasks/filter-options
 
 ### 简介
 支持方法: GET。
 
-- `GET`: Returns task-derived creator, designer, current auditor, owner-department, and owner-team options within the caller's explicit task-view scope. It does not expose the global organization master.
+- `GET`: Returns task-derived participant, creator, designer, current auditor, owner-department, and owner-team options within the caller's explicit task-view scope. It does not expose the global organization master.
 
 ### 鉴权与 RBAC
 - 需要 Bearer token(`Authorization: Bearer <token>`)，除非本节标为公开。
@@ -5469,6 +5553,9 @@ curl -X PATCH https://api.example.com/v1/tasks/<id>/cost-specifications \
       "..."
     ],
     "owner_teams": [
+      "..."
+    ],
+    "participants": [
       "..."
     ]
   }

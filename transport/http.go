@@ -267,6 +267,7 @@ func NewRouter(
 		taskGroup.POST("/sku-planning/image-upload-sessions/:session_id/abort", capabilityAccess(taskGroup, http.MethodPost, "/sku-planning/image-upload-sessions/:session_id/abort", domain.APIReadinessReadyForFrontend, domain.PermissionPlanningSKUCreate), taskCreateReferenceUploadH.AbortPlanningSKUImageUploadSession)
 		taskGroup.POST("", capabilityAccess(taskGroup, http.MethodPost, "", domain.APIReadinessReadyForFrontend, domain.PermissionTaskCreate, domain.PermissionPlanningSKUCreate), taskH.Create)
 		taskGroup.GET("", capabilityAccess(taskGroup, http.MethodGet, "", domain.APIReadinessReadyForFrontend, domain.PermissionTaskView), taskH.List)
+		taskGroup.GET("/node-counts", capabilityAccess(taskGroup, http.MethodGet, "/node-counts", domain.APIReadinessReadyForFrontend, domain.PermissionTaskView), taskH.NodeCounts)
 		taskGroup.GET("/filter-options", capabilityAccess(taskGroup, http.MethodGet, "/filter-options", domain.APIReadinessReadyForFrontend, domain.PermissionTaskView), taskH.FilterOptions)
 		if auditV7H != nil {
 			taskGroup.GET("/audit/handover-candidates", capabilityAccess(taskGroup, http.MethodGet, "/audit/handover-candidates", domain.APIReadinessReadyForFrontend, domain.PermissionTaskAuditHandover), auditV7H.ListHandoverCandidates)

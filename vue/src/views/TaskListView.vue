@@ -124,6 +124,10 @@
         <aside ref="filterDialog" class="task-filter-drawer" role="dialog" aria-modal="true" aria-label="高级筛选">
           <TaskFilterPanel
             :filters="drawerFilters"
+            :pool="activeTab === 'pool'"
+            :scope-hint="drawerScopeHint"
+            :options="filterOptions"
+            :count-params="previewNodeParams"
             :node="{ stage: processingStage, progress: auditState, reviewer: auditorId, reviewerLabel: reviewerName }"
             :mine="activeTab === 'mine'"
             :keyword="quickKeyword"
@@ -741,7 +745,8 @@ import { getTaskOwnershipDisplay } from '@/domain/task-ownership'
 import { formatTaskActionDenyMessage } from '@/domain/task-action-deny'
 import { taskCreatorDisplayName, taskDesignerDisplayName } from '@/domain/task-actors'
 import { getTaskCenterCardStatusLabel } from '@/domain/task-center-card-status'
-import { auditProgressOptions, expandTaskListStatusFilter, taskNodeLabels, taskTypeOptions, type ProcessingStage } from '@/domain/task-list-status-filter'
+import { useTaskFilterOptions } from '@/composables/useTaskFilterOptions'
+import { personRoles, preciseNodeLabels, auditProgressOptions, expandTaskListStatusFilter, taskNodeLabels, taskTypeOptions, type ProcessingStage } from '@/domain/task-list-status-filter'
 import { TASK_PRIORITY_OPTIONS } from '@/domain/task-priority'
 import {
   canClaimTaskFromCenter,
@@ -769,7 +774,7 @@ const operationalBucketLabels: Record<TaskOperationalBucket, string> = {
   active_tasks: '全局进行中',
   design_pending: '设计待办',
   pending_audit: '待审核',
-  handover: '需交班',
+  handover: '交班待接手',
   customization_in_progress: '定制处理中',
   overdue: '已逾期',
   due_today: '今日截止',
@@ -834,9 +839,9 @@ function queryPageSize(value: unknown) {
   return pageSizeOptions.some((option) => option.value === n) ? n : 20
 }
 let restoringListQuery = false
-const page = ref(oaEnabled ? queryPage(route.query.page) : 1)
+const page = ref(queryPage(route.query.page))
 const taskCardsViewport = ref<HTMLElement | null>(null)
-const pageSize = ref(oaEnabled ? queryPageSize(route.query.page_size) : 20)
+const pageSize = ref(queryPageSize(route.query.page_size))
 const showBatchAssign = ref(false)
 const showBatchAuditHandover = ref(false)
 const batchReminding = ref(false)
@@ -1023,6 +1028,9 @@ function selectedIdsAsNumericOrError(): number[] | null {
 }
 
 const defaultTaskFilters: TaskListFilters = {
+  personId: '',
+  personRole: 'related',
+  nodes: [],
   status: [],
   taskCategory: '',
   taskType: '',
@@ -1047,9 +1055,43 @@ const ARCHIVED_TAB_DEFAULT_STATUSES: ActiveTaskStatus[] = [
   'Archived',
   'Cancelled',
 ]
-const filters = ref<TaskListFilters>({
-  ...defaultTaskFilters,
-})
+function readListFilters(query: Record<string, unknown>): TaskListFilters {
+  const personId = queryString(query.person_id)
+  const status = parseStatusQuery(query.status)
+  const nodes = queryString(query.nodes).split(',').filter(Boolean)
+  if (!status.length && !nodes.length && !query.operational_bucket) {
+    if (query.auditor_id || query.audit_state) status.push('PendingAudit')
+    else if (processingNode(query.node)) status.push('InProgress')
+  }
+  return {
+    ...defaultTaskFilters,
+    personId,
+    personRole: personId ? queryString(query.person_role) || 'related' : 'related',
+    nodes, status,
+    ownerDepartment: query.owner_department_id ? 'id:' + queryString(query.owner_department_id) : queryString(query.owner_department),
+    ownerOrgTeam: query.owner_team_id ? 'id:' + queryString(query.owner_team_id) : queryString(query.owner_org_team),
+    taskCategory: queryString(query.task_category),
+    taskType: queryString(query.task_type),
+    creatorId: queryString(query.creator_id),
+    assigneeId: queryString(query.designer_id),
+    priority: queryString(query.priority),
+    dateFrom: queryString(query.date_from),
+    dateTo: queryString(query.date_to),
+    overdueOnly: parseOverdueQuery(query),
+  }
+}
+const filters = ref<TaskListFilters>(readListFilters(route.query))
+const filterOptions = useTaskFilterOptions(false, '全部', () => '', false)
+watch(() => {
+  const f = filters.value
+  if (advancedFilterOpen.value) return 'open'
+  return (f.personId || f.creatorId || f.assigneeId || f.ownerDepartment || f.ownerOrgTeam || route.query.auditor_id) ? 'labels' : ''
+}, (needed) => {
+  if (needed === 'open' || (needed && !filterOptions.participantOptions.value.length)) void filterOptions.loadFilterOptions()
+}, { immediate: true })
+function actorLabel(id: string) {
+  return filterOptions.participantOptions.value.find(o => o.value === id)?.label || '#' + id
+}
 const quickKeyword = ref(searchKeyword.value)
 const quickPriority = ref('')
 function processingNode(value: unknown): ProcessingStage {
@@ -1058,7 +1100,7 @@ function processingNode(value: unknown): ProcessingStage {
 const processingStage = ref(processingNode(route.query.node))
 const currentNode = computed(() => {
   const statuses = filters.value.status
-  if (statuses.length === 0) return operationalBucket.value === 'pending_audit' ? 'PendingAudit' : ''
+  if (statuses.length === 0) return ['pending_audit','handover'].includes(operationalBucket.value) ? 'PendingAudit' : ''
   if (statuses.length !== 1) return null
   if (statuses[0] === 'InProgress') return processingStage.value || null
   return statuses[0]
@@ -1066,7 +1108,7 @@ const currentNode = computed(() => {
 function auditFiltersFromQuery(query: Record<string, unknown>) {
   const rawID = queryString(query.auditor_id)
   const id = /^[1-9]\d*$/.test(rawID) && Number.isSafeInteger(Number(rawID)) ? rawID : ''
-  const state = queryString(query.audit_state)
+  const state = queryString(query.audit_state) || (query.operational_bucket === 'handover' ? 'handover' : '')
   let progress: TaskAuditState | '' = ''
   if (id) progress = 'claimed'
   else if (state === 'unclaimed' || state === 'claimed' || state === 'handover') progress = state
@@ -1099,6 +1141,8 @@ const activeFilterChips = computed(() => {
   const f = filters.value
   if (operationalBucket.value) chips.push({ key: 'operationalBucket', label: `首页口径：${operationalBucketLabels[operationalBucket.value]}` })
   if (searchKeyword.value) chips.push({ key: 'keyword', label: `${nameOnly.value ? '名称' : '关键词'}：${searchKeyword.value}` })
+  if (f.nodes?.length) chips.push({ key: 'status', label: '当前节点：' + f.nodes.map(k => preciseNodeLabels[k] || k).join('、') })
+  if (f.personId) chips.push({ key: 'personId', label: (personRoles.find(o => o.value === f.personRole)?.label || '全部关联') + '：' + actorLabel(f.personId) })
   if (f.status.length) {
     const label = currentNode.value === 'design' || currentNode.value === 'retouch'
       ? taskNodeLabels[currentNode.value] : f.status.map(item => taskNodeLabels[item] || item).join('、')
@@ -1108,10 +1152,10 @@ const activeFilterChips = computed(() => {
   }
   if (currentNode.value === 'PendingAudit') {
     const state = auditProgressOptions.find(item => item.value === auditState.value)
-    if (!f.status.length && state?.value) chips.push({ key: 'auditState', label: state.label })
+    if (!f.status.length && state?.value && operationalBucket.value !== 'handover') chips.push({ key: 'auditState', label: state.label })
     if (auditorId.value) {
       const reviewer = tasksStore.list.find(t => String(t.currentHandlerId) === auditorId.value)?.currentHandlerName
-      chips.push({ key: 'auditorId', label: '审核人：' + (reviewerName.value || reviewer || '#' + auditorId.value) })
+      chips.push({ key: 'auditorId', label: '审核人：' + (reviewerName.value || reviewer || actorLabel(auditorId.value)) })
     }
   }
   if (f.taskCategory) chips.push({ key: 'taskCategory', label: `分组：${f.taskCategory === 'customization' ? '定制' : '常规'}` })
@@ -1120,10 +1164,10 @@ const activeFilterChips = computed(() => {
     const label = ({ normal: '普通', high: '加急', drawing: '出单画图' } as Record<string, string>)[f.priority] || f.priority
     chips.push({ key: 'priority', label: `优先级：${label}` })
   }
-  if (f.ownerDepartment) chips.push({ key: 'ownerDepartment', label: `部门：${f.ownerDepartment}` })
-  if (f.ownerOrgTeam) chips.push({ key: 'ownerOrgTeam', label: `团队：${f.ownerOrgTeam}` })
-  if (f.creatorId) chips.push({ key: 'creatorId', label: '已选创建人' })
-  if (f.assigneeId) chips.push({ key: 'assigneeId', label: '已选执行人' })
+  if (f.ownerDepartment) chips.push({ key: 'ownerDepartment', label: `部门：${filterOptions.ownerDepartmentOptions.value.find(o => o.value === f.ownerDepartment)?.label || f.ownerDepartment}` })
+  if (f.ownerOrgTeam) chips.push({ key: 'ownerOrgTeam', label: `团队：${filterOptions.ownerTeamOptions.value.find(o => o.value === f.ownerOrgTeam)?.label || f.ownerOrgTeam}` })
+  if (f.creatorId) chips.push({ key: 'creatorId', label: '创建人：' + actorLabel(f.creatorId) })
+  if (f.assigneeId) chips.push({ key: 'assigneeId', label: '设计师：' + actorLabel(f.assigneeId) })
   if (f.dateFrom || f.dateTo) chips.push({ key: 'dateFrom', label: `时间：${f.dateFrom || '不限'} 至 ${f.dateTo || '不限'}` })
   if (f.overdueOnly) chips.push({ key: 'overdueOnly', label: '仅逾期' })
   return chips
@@ -1150,10 +1194,14 @@ function removeActiveFilter(key: ActiveFilterKey) {
     if (currentNode.value !== 'PendingAudit') resetAuditFilters()
   }
   else if (key === 'auditorId') { auditorId.value = ''; reviewerName.value = '' }
-  else if (key === 'auditState') resetAuditFilters()
+  else if (key === 'auditState') {
+    if (operationalBucket.value === 'handover') operationalBucket.value = ''
+    resetAuditFilters()
+  }
   else if (key === 'keyword') { searchKeyword.value = ''; quickKeyword.value = '' }
+  else if (key === 'personId') filters.value = { ...filters.value, personId: '', personRole: 'related' }
   else if (key === 'status') {
-    filters.value = { ...filters.value, status: [] }
+    filters.value = { ...filters.value, status: [], nodes: [] }
     processingStage.value = ''
     resetAuditFilters()
   }
@@ -1183,8 +1231,9 @@ const activeAdvancedFilterCount = computed(() => {
   let count = 0
   if (operationalBucket.value) count += 1
   if (f.taskCategory) count += 1
-  if (f.status.length > 0) count += 1
-  if (!f.status.length && currentNode.value === 'PendingAudit' && auditState.value) count += 1
+  if (f.status.length || f.nodes?.length) count += 1
+  if (f.personId) count += 1
+  if (!f.status.length && operationalBucket.value !== 'handover' && currentNode.value === 'PendingAudit' && auditState.value) count += 1
   if (currentNode.value === 'PendingAudit' && auditorId.value) count += 1
   if (f.taskType) count += 1
   if (f.priority) count += 1
@@ -1197,34 +1246,6 @@ const activeAdvancedFilterCount = computed(() => {
   return count
 })
 
-if (typeof route.query.owner_department === 'string') {
-  filters.value.ownerDepartment = route.query.owner_department
-}
-if (typeof route.query.owner_org_team === 'string') {
-  filters.value.ownerOrgTeam = route.query.owner_org_team
-}
-if (typeof route.query.task_category === 'string') {
-  filters.value.taskCategory = route.query.task_category
-}
-if (typeof route.query.task_type === 'string') {
-  filters.value.taskType = route.query.task_type
-}
-if (route.query.status != null) {
-  filters.value.status = parseStatusQuery(route.query.status)
-}
-if (typeof route.query.priority === 'string') {
-  filters.value.priority = route.query.priority
-}
-if (typeof route.query.creator_id === 'string') {
-  filters.value.creatorId = route.query.creator_id
-}
-if (typeof route.query.date_from === 'string') {
-  filters.value.dateFrom = route.query.date_from
-}
-if (typeof route.query.date_to === 'string') {
-  filters.value.dateTo = route.query.date_to
-}
-filters.value.overdueOnly = parseOverdueQuery(route.query)
 if (typeof route.query.sort === 'string') {
   const raw = route.query.sort
   const direction = raw.startsWith('-') ? 'desc' : 'asc'
@@ -1247,8 +1268,12 @@ function setTaskTab(tab: TaskListTab) {
   resetAuditFilters()
   processingStage.value = ''
   operationalBucket.value = ''
-  if (filters.value.status.length > 0) {
-    filters.value = { ...filters.value, status: [] }
+  if (filters.value.status.length || filters.value.nodes?.length) {
+    filters.value = { ...filters.value, status: [], nodes: [] }
+  }
+  if (tab === 'pool' && filters.value.taskCategory === 'customization') {
+    const f = filters.value
+    filters.value = { ...f, assigneeId: '', ...(f.personRole === 'designer' ? { personId: '', personRole: 'related' } : {}) }
   }
   activeTab.value = tab
 }
@@ -1267,8 +1292,14 @@ function openTaskCenterTab(tab: TaskCenterTab) {
   void router.push(taskCenterTabLocation(tab, route.query, activeTab.value, route.hash))
 }
 
+const drawerScopeHint = computed(() => {
+  if (activeTab.value === 'mine') return '我的任务仅含 2026 年 6 月 30 日起本人创建或当前负责的未结束任务。查全部历史请切换全任务。'
+  if (operationalBucket.value) return '当前来自看板「' + operationalBucketLabels[operationalBucket.value] + '」。手动更换节点将退出看板范围。'
+  if (['archived', 'terminated', 'pool'].includes(activeTab.value)) return '不限时按当前页签查询，手动选节点将替换默认状态。'
+  return ''
+})
 const tabStatusScopeHint = computed(() => {
-  if (!filters.value.status.length) return ''
+  if (!filters.value.status.length && !filters.value.nodes?.length) return ''
   if (activeTab.value === 'pool') {
     return '当前处于未指派任务页签，手动选择当前节点可能会替换页签默认范围。'
   }
@@ -1295,14 +1326,14 @@ function parseOperationalBucket(value: unknown): TaskOperationalBucket | '' {
 }
 
 /** 方案 B：构建服务端分页 + 搜索参数 */
-function buildListParams(opt?: { page?: number; append?: boolean }): TaskListParams {
-  const kw = searchKeyword.value.trim()
-  const f = filters.value
+function buildListParams(opt?: { page?: number; append?: boolean }, preview?: { filters: TaskListFilters; keyword: string }): TaskListParams {
+  const kw = preview?.keyword ?? searchKeyword.value.trim()
+  const f = preview?.filters ?? filters.value
   const params: TaskListParams = {
     page: opt?.page ?? page.value,
     page_size: pageSize.value,
   }
-  if (operationalBucket.value) params.operational_bucket = operationalBucket.value
+  if (operationalBucket.value && !preview) params.operational_bucket = operationalBucket.value
   if (kw) params.keyword = kw
   if (kw && nameOnly.value) params.name_only = true
   if (activeTab.value === 'mine') params.filter = 'mine'
@@ -1333,12 +1364,16 @@ function buildListParams(opt?: { page?: number; append?: boolean }): TaskListPar
     }
     params.task_type = map[f.taskType] ?? f.taskType
   }
-  if (currentNode.value === 'PendingAudit') {
+  if (f.nodes?.length) {
+    delete params.status
+    params.nodes = f.nodes.join(',')
+  }
+  if (!preview && currentNode.value === 'PendingAudit') {
     if (auditState.value) params.audit_state = auditState.value
     if (auditorId.value) params.auditor_id = auditorId.value
   }
-  if (currentNode.value === 'retouch') params.task_type = 'retouch_task'
-  if (currentNode.value === 'design' && !params.task_type) {
+  if (!preview && currentNode.value === 'retouch') params.task_type = 'retouch_task'
+  if (!preview && currentNode.value === 'design' && !params.task_type) {
     params.task_type = 'original_product_development,new_product_development'
   }
   if (f.priority) params.priority = f.priority
@@ -1356,9 +1391,28 @@ function buildListParams(opt?: { page?: number; append?: boolean }): TaskListPar
   params.sort = `${sortOrder.value === 'desc' ? '-' : ''}${sortMap[sortKey.value]}`
   if (f.creatorId) params.creator_id = f.creatorId
   if (f.assigneeId) params.designer_id = f.assigneeId
-  if (f.ownerDepartment) params.owner_department = f.ownerDepartment
-  if (f.ownerOrgTeam) params.owner_org_team = f.ownerOrgTeam
+  if (f.personId) {
+    params.person_id = f.personId
+    params.person_role = f.personRole || 'related'
+  }
+  if (f.ownerDepartment?.startsWith('id:')) params.owner_department_id = f.ownerDepartment.slice(3)
+  else if (f.ownerDepartment) params.owner_department = f.ownerDepartment
+  if (f.ownerOrgTeam?.startsWith('id:')) params.owner_team_id = f.ownerOrgTeam.slice(3)
+  else if (f.ownerOrgTeam) params.owner_org_team = f.ownerOrgTeam
   if (f.overdueOnly) params.overdue = true
+  return params
+}
+
+// The drawer previews the counts before choosing a node, with the same
+// non-node restrictions as the list. Pagination and sorting are irrelevant.
+function previewNodeParams(filters: TaskListFilters, keyword: string, reviewer: string) {
+  const params = buildListParams(undefined, { filters, keyword })
+  for (const key of ['page', 'page_size', 'sort', 'nodes']) delete params[key]
+  if (filters.nodes?.length || filters.status.length) delete params.status
+  else if (operationalBucket.value && operationalBucket.value !== 'pending_audit' && operationalBucket.value !== 'handover') {
+    params.operational_bucket = operationalBucket.value
+  }
+  if (reviewer) params.auditor_id = reviewer
   return params
 }
 
@@ -1372,15 +1426,16 @@ const filteredList = computed(() => tasksStore.list)
 function onFilterApply(nextFilters: TaskListFilters, nextKeyword: string, node: NodeFilters) {
   const audit = nextFilters.status.length === 1 && nextFilters.status[0] === 'PendingAudit'
   const fromAuditBucket = operationalBucket.value === 'pending_audit'
-  if (fromAuditBucket && audit) nextFilters.status = []
-  else if (fromAuditBucket || nextFilters.status.join() !== filters.value.status.join() || node.stage !== processingStage.value) {
+  if (operationalBucket.value === 'handover' && audit && node.progress === 'handover') nextFilters.status = []
+  else if (fromAuditBucket && audit) nextFilters.status = []
+  else if (fromAuditBucket || operationalBucket.value === 'handover' || nextFilters.nodes?.length || nextFilters.status.join() !== filters.value.status.join() || node.stage !== processingStage.value) {
     operationalBucket.value = ''
   }
   processingStage.value = node.stage
   auditState.value = audit ? node.progress : ''
   auditorId.value = audit ? node.reviewer : ''
   reviewerName.value = auditorId.value ? node.reviewerLabel || '' : ''
-  filters.value = nextFilters
+  filters.value = { ...defaultTaskFilters, ...nextFilters, personRole: nextFilters.personId ? nextFilters.personRole || 'related' : 'related' }
   searchKeyword.value = nextKeyword
   quickKeyword.value = nextKeyword
   quickPriority.value = nextFilters.priority
@@ -2204,7 +2259,7 @@ function goCreate() {
 }
 
 function detailLocation(task: Task) {
-  return oaEnabled ? taskDetailLocation(task.id, route.fullPath) : '/tasks/' + task.id
+  return taskDetailLocation(task.id, route.fullPath)
 }
 
 function goDetail(task: Task) {
@@ -2322,7 +2377,7 @@ watch(activeTab, () => {
 watch(
   () => [filters.value, searchKeyword.value, nameOnly.value, processingStage.value, auditState.value, auditorId.value, activeTab.value, sortKey.value, sortOrder.value, operationalBucket.value, page.value, pageSize.value, taskView.value] as const,
   () => {
-    if (oaEnabled && (route.name !== 'TaskList' || draftsSelected.value || restoringListQuery)) return
+    if (route.name !== 'TaskList' || draftsSelected.value || restoringListQuery) return
     const q = { ...route.query } as Record<string, string | string[] | undefined>
     const kw = searchKeyword.value.trim()
     if (nameOnly.value) q.name_only = 'true'
@@ -2341,10 +2396,24 @@ watch(
     else delete q.auditor_id
     if (filters.value.status.length) q.status = filters.value.status.join(',')
     else delete q.status
-    if (filters.value.ownerDepartment) q.owner_department = filters.value.ownerDepartment
-    else delete q.owner_department
-    if (filters.value.ownerOrgTeam) q.owner_org_team = filters.value.ownerOrgTeam
-    else delete q.owner_org_team
+    const f = filters.value
+    if (f.nodes?.length) q.nodes = f.nodes.join(',')
+    else delete q.nodes
+    if (f.personId) {
+      q.person_id = f.personId
+      q.person_role = f.personRole || 'related'
+    } else {
+      delete q.person_id
+      delete q.person_role
+    }
+    delete q.owner_department
+    delete q.owner_department_id
+    delete q.owner_org_team
+    delete q.owner_team_id
+    if (f.ownerDepartment?.startsWith('id:')) q.owner_department_id = f.ownerDepartment.slice(3)
+    else if (f.ownerDepartment) q.owner_department = f.ownerDepartment
+    if (f.ownerOrgTeam?.startsWith('id:')) q.owner_team_id = f.ownerOrgTeam.slice(3)
+    else if (f.ownerOrgTeam) q.owner_org_team = f.ownerOrgTeam
     if (filters.value.taskCategory) q.task_category = filters.value.taskCategory
     else delete q.task_category
     if (filters.value.taskType) q.task_type = filters.value.taskType
@@ -2368,14 +2437,12 @@ watch(
       dueAt: 'due_at',
     }
     q.sort = `${sortOrder.value === 'desc' ? '-' : ''}${sortMap[sortKey.value]}`
-    if (oaEnabled) {
-      if (page.value > 1) q.page = String(page.value)
-      else delete q.page
-      if (pageSize.value !== 20) q.page_size = String(pageSize.value)
-      else delete q.page_size
-      if (taskView.value === 'cards') q.view = 'cards'
-      else delete q.view
-    }
+    if (page.value > 1) q.page = String(page.value)
+    else delete q.page
+    if (pageSize.value !== 20) q.page_size = String(pageSize.value)
+    else delete q.page_size
+    if (oaEnabled && taskView.value === 'cards') q.view = 'cards'
+    else delete q.view
     router.replace({ path: route.path, query: q })
   },
   { deep: true },
@@ -2385,44 +2452,24 @@ watch(
   () => route.query,
   (query, previousQuery) => {
     if (route.name !== 'TaskList') return
-    if (oaEnabled) {
-      restoringListQuery = true
-      void nextTick(() => { restoringListQuery = false })
-    }
+    restoringListQuery = true
+    void nextTick(() => { restoringListQuery = false })
     const nextTab = listTabFromQuery(query, canUseDrafts.value)
     const nextOperationalBucket = parseOperationalBucket(query.operational_bucket)
-    const nextFilters = {
-      ...filters.value,
-      status: parseStatusQuery(query.status),
-      ownerDepartment: queryString(query.owner_department),
-      ownerOrgTeam: queryString(query.owner_org_team),
-      taskCategory: queryString(query.task_category),
-      taskType: queryString(query.task_type),
-      creatorId: queryString(query.creator_id),
-      assigneeId: queryHasNonEmptyParam(query, 'designer_id')
-        ? queryString(query.designer_id)
-        : '',
-      priority: queryString(query.priority),
-      dateFrom: queryString(query.date_from),
-      dateTo: queryString(query.date_to),
-      overdueOnly: parseOverdueQuery(query),
-    }
+    const nextFilters = readListFilters(query)
     const nextKeyword = queryString(query.q)
     let changed = false
-    let filterChanged = false
     const nextAudit = auditFiltersFromQuery(query)
     if (auditState.value !== nextAudit.progress || auditorId.value !== nextAudit.id) {
       reviewerName.value = ''
       auditState.value = nextAudit.progress
       auditorId.value = nextAudit.id
       changed = true
-      filterChanged = true
     }
     const nextStage = processingNode(query.node)
     if (processingStage.value !== nextStage) {
       processingStage.value = nextStage
       changed = true
-      filterChanged = true
     }
     if (activeTab.value !== nextTab) {
       activeTab.value = nextTab
@@ -2431,19 +2478,16 @@ watch(
     if (operationalBucket.value !== nextOperationalBucket) {
       operationalBucket.value = nextOperationalBucket
       changed = true
-      filterChanged = true
     }
     const nextNameOnly = query.name_only === 'true'
     if (nameOnly.value !== nextNameOnly) {
       nameOnly.value = nextNameOnly
       changed = true
-      filterChanged = true
     }
     if (searchKeyword.value !== nextKeyword) {
       searchKeyword.value = nextKeyword
       quickKeyword.value = nextKeyword
       changed = true
-      filterChanged = true
     }
     if (typeof query.sort === 'string') {
       const direction = query.sort.startsWith('-') ? 'desc' : 'asc'
@@ -2459,7 +2503,7 @@ watch(
         sortOrder.value = direction
         changed = true
       }
-    } else if (oaEnabled && (sortKey.value !== 'updatedAt' || sortOrder.value !== 'desc')) {
+    } else if (sortKey.value !== 'updatedAt' || sortOrder.value !== 'desc') {
       sortKey.value = 'updatedAt'
       sortOrder.value = 'desc'
       changed = true
@@ -2468,7 +2512,6 @@ watch(
       filters.value = nextFilters
       quickPriority.value = nextFilters.priority
       changed = true
-      filterChanged = true
     }
     if (oaEnabled) {
       const nextPage = queryPage(query.page)
@@ -2481,8 +2524,12 @@ watch(
         if (previousQuery.tab === 'drafts') void loadAuditHandoverEntryCount()
       }
     } else {
-      if (changed) page.value = 1
-      if (filterChanged) void refreshList(true)
+      const nextPage = queryPage(query.page)
+      const nextSize = queryPageSize(query.page_size)
+      if (changed || page.value !== nextPage || pageSize.value !== nextSize) {
+        pageSize.value = nextSize
+        void refreshList(true, nextPage)
+      }
     }
   },
 )

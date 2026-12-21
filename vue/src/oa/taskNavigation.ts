@@ -28,6 +28,10 @@ export function taskCenterTabLocation(tab: TaskCenterTab, source: LocationQuery,
     if (tab !== listTab) {
       delete query.operational_bucket
       delete query.status
+      delete query.nodes
+      delete query.node
+      delete query.audit_state
+      delete query.auditor_id
       delete query.page
     }
   }

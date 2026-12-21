@@ -6,23 +6,41 @@
     </header>
     <NForm label-placement="top" size="medium" :show-feedback="false" class="filter-form" @submit.prevent="apply">
       <div class="filter-scroll">
+        <section class="filter-section people-section">
+          <h3>按人员查任务</h3>
+          <NFormItem label="人员">
+            <NSelect :to="false" :value="draft.personId || null" clearable filterable aria-label="人员"
+              :input-props="{ 'aria-label': '人员' }" placeholder="搜索姓名" :options="participantOptions"
+              :loading="optionsLoading" @update:value="changePerson($event)" />
+          </NFormItem>
+          <NFormItem label="人员范围">
+            <NSelect :to="false" :value="draft.personRole || 'related'" aria-label="人员范围"
+              :options="personRoles" @update:value="patch({ personRole: String($event) })" />
+          </NFormItem>
+          <p class="wide help">{{ roleHint }}</p>
+        </section>
         <section class="node-section">
           <div class="node-heading">
             <h3>当前节点</h3>
             <button type="button" class="multi-mode" :aria-pressed="multi" @click="toggleMulti">
               <ListChecks :size="15" aria-hidden="true" />多选
             </button>
-            <button type="button" class="any-node" :aria-pressed="!draft.status.length" @click="clearNode">不限</button>
+            <button type="button" class="any-node" :aria-pressed="!draft.status.length && !draft.nodes?.length" @click="clearNode">不限<span v-if="counts && !scopeHint">（{{ counts.total }}）</span></button>
           </div>
           <div class="status-options" role="group" aria-label="当前节点">
             <button v-for="node in nodes" :key="node" type="button" class="status-option"
               :aria-pressed="isSelected(node)" @click="selectNode(node)">
-              {{ taskNodeLabels[node] }}
+              {{ nodeLabel(node) }}<small v-if="counts">{{ countFor(node) }}</small>
             </button>
           </div>
-          <TaskAuditFilters v-if="onlyAudit" :state="progress" :auditor-id="reviewer"
+          <TaskAuditFilters v-if="onlyAudit" :state="progress" :auditor-id="reviewer" :counts="counts"
             :options="reviewerOptions" :loading="optionsLoading" @change="selectAudit" />
-          <p v-else-if="multi && draft.status.includes('PendingAudit')" class="multi-hint">单独选择「审核」可细分审核进度和当前审核人。</p>
+          <p v-if="scopeHint" class="help">{{ scopeHint }}</p>
+          <p v-if="multi" class="help">选中任一节点即可命中，其他条件同时生效。</p>
+          <p v-if="reviewer" class="help">当前审核人仅适用于审核中。{{ draft.personId ? '跨节点查询请先清除当前审核人。' : '点击多选可改查该人的当前待处理任务。' }}</p>
+          <p v-if="notice" class="help" role="status">{{ notice }}</p>
+          <p v-if="countsError" class="help" role="status">节点数量暂不可用，仍可筛选。</p>
+          <p v-else-if="countsLoading" class="help" role="status">正在统计各节点…</p>
         </section>
         <section class="filter-section">
           <h3>任务属性</h3>
@@ -42,11 +60,12 @@
         </section>
 
         <section class="filter-section">
-          <h3>组织与人员</h3>
+          <h3>组织与精确条件</h3>
+          <p class="wide help">以下各项与上方人员条件取交集。查同一人的不同角色，请用上方「全部关联」。</p>
           <NFormItem label="归属部门"><NSelect :to="false" :value="draft.ownerDepartment || null" clearable filterable aria-label="归属部门" :input-props="{ 'aria-label': '归属部门' }" placeholder="全部部门" :options="departmentSelectOptions" @update:value="onOwnerDepartmentChange(String($event || ''))" /></NFormItem>
           <NFormItem label="归属团队"><NSelect :to="false" :value="draft.ownerOrgTeam || null" clearable filterable aria-label="归属团队" :input-props="{ 'aria-label': '归属团队' }" placeholder="全部团队" :options="teamSelectOptions" @update:value="patch({ ownerOrgTeam: String($event || '') })" /></NFormItem>
           <NFormItem label="创建人"><NSelect :to="false" :value="draft.creatorId || null" clearable filterable aria-label="创建人" :input-props="{ 'aria-label': '创建人' }" placeholder="选择创建人" :options="creatorSelectOptions" @update:value="patch({ creatorId: String($event || '') })" /></NFormItem>
-          <NFormItem label="设计师 / 执行人"><NSelect :to="false" :value="draft.assigneeId || null" clearable filterable aria-label="设计师或执行人" :input-props="{ 'aria-label': '设计师或执行人' }" placeholder="选择人员" :options="assigneeSelectOptions" @update:value="patch({ assigneeId: String($event || '') })" /></NFormItem>
+          <NFormItem label="设计师 / 修图人"><NSelect :to="false" :value="draft.assigneeId || null" clearable filterable aria-label="设计师或执行人" :input-props="{ 'aria-label': '设计师或执行人' }" placeholder="选择人员" :options="assigneeSelectOptions" @update:value="patch({ assigneeId: String($event || '') })" /></NFormItem>
         </section>
 
         <section class="filter-section">
@@ -59,22 +78,25 @@
           <NFormItem label="关键词" class="wide"><NInput :value="draftKeyword" clearable placeholder="任务号、SKU、任务名称" @update:value="draftKeyword = $event || ''" /></NFormItem>
         </section>
       </div>
-      <footer class="filter-actions"><button type="button" @click="reset">重置</button><button type="button" class="apply-filter" @click="apply">应用筛选</button></footer>
+      <p v-if="conflict" class="conflict" role="alert">{{ conflict }}</p>
+      <footer class="filter-actions"><button type="button" @click="reset">重置</button><button type="button" class="apply-filter" :disabled="!!conflict" @click="apply">应用筛选</button></footer>
     </NForm>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { NCheckbox, NDatePicker, NForm, NFormItem, NInput, NSelect } from 'naive-ui'
 import { SlidersHorizontal, ListChecks, X } from 'lucide-vue-next'
 import TaskAuditFilters from './TaskAuditFilters.vue'
-import { taskNodeLabels, taskTypeOptions, type ProcessingStage } from '@/domain/task-list-status-filter'
+import { taskNodeLabels, terminalNodes, preciseNodeLabels, auditNodes, personRoles, taskTypeOptions, type ProcessingStage } from '@/domain/task-list-status-filter'
 import type { ActiveTaskStatus as TaskStatus, TaskAuditState } from '@/domain/types/task'
 import { useTaskFilterOptions } from '@/composables/useTaskFilterOptions'
+import type { TaskListParams } from '@/services/apiTypes'
+import { tasksApi } from '@/services/api/tasksApi'
 import { TASK_PRIORITY_OPTIONS } from '@/domain/task-priority'
 
-export interface TaskListFilters { status: TaskStatus[]; taskCategory: string; taskType: string; priority: string; creatorId: string; assigneeId: string; dateFrom: string; dateTo: string; overdueOnly: boolean; ownerDepartment: string; ownerOrgTeam: string }
+export interface TaskListFilters { personId?: string; personRole?: string; nodes?: string[]; status: TaskStatus[]; taskCategory: string; taskType: string; priority: string; creatorId: string; assigneeId: string; dateFrom: string; dateTo: string; overdueOnly: boolean; ownerDepartment: string; ownerOrgTeam: string }
 const emptyFilters = (): TaskListFilters => ({ status: [], taskCategory: '', taskType: '', priority: '', creatorId: '', assigneeId: '', dateFrom: '', dateTo: '', overdueOnly: false, ownerDepartment: '', ownerOrgTeam: '' })
 export interface NodeFilters {
   stage: ProcessingStage
@@ -87,9 +109,13 @@ const props = withDefaults(defineProps<{
   keyword?: string
   node?: NodeFilters
   mine?: boolean
+  pool?: boolean
+  scopeHint?: string
+  options?: ReturnType<typeof useTaskFilterOptions>
+  countParams?: (filters: TaskListFilters, keyword: string, reviewer: string) => TaskListParams
 }>(), { keyword: '' })
 const emit = defineEmits<{ apply: [TaskListFilters, string, NodeFilters]; reset: [TaskListFilters, string]; close: [] }>()
-const cloneFilters = (filters: TaskListFilters): TaskListFilters => ({ ...filters, status: [...filters.status] })
+const cloneFilters = (filters: TaskListFilters): TaskListFilters => ({ ...filters, status: [...filters.status], nodes: [...filters.nodes ?? []] })
 const draft = reactive<TaskListFilters>(cloneFilters(props.filters))
 const draftKeyword = ref(props.keyword)
 function patch(partial: Partial<TaskListFilters>) { Object.assign(draft, partial) }
@@ -97,49 +123,118 @@ type NodeKey = keyof typeof taskNodeLabels
 const stage = ref<ProcessingStage>(props.node?.stage || '')
 const progress = ref<TaskAuditState | ''>(props.node?.progress || '')
 const reviewer = ref(props.node?.reviewer || '')
-const multi = ref(draft.status.length > 1 || (draft.status.includes('InProgress') && !stage.value))
-const nodes = computed(() => (Object.keys(taskNodeLabels) as NodeKey[]).filter(node => {
-  if (node === 'Completed' && props.mine && !draft.status.includes('Completed')) return false
-  if (multi.value) return node !== 'design' && node !== 'retouch'
-  return node !== 'InProgress'
-}))
-const onlyAudit = computed(() => draft.status.length === 1 && draft.status[0] === 'PendingAudit')
+const notice = ref('')
+const multi = ref(!!draft.nodes?.length || draft.status.length > 1 || (draft.status.includes('InProgress') && !stage.value))
+const counts = ref<Record<string, number>>()
+const countsError = ref(false)
+const countsLoading = ref(false)
+const roleHint = computed(() => {
+  switch (draft.personRole) {
+    case 'handler': return '按当前处理人查询。已指派、进行中或阻塞的任务若没有处理人，则按设计师查。'
+    case 'auditor': return '仅匹配该人已领取且仍在审核的任务。'
+    case 'handover_from': case 'handover_to': return '交班待接手只匹配本次交班，其他节点可查过往交班。'
+    case 'creator': case 'designer': return '按任务当前保存的人员查询，历史改派可用「全部关联」。'
+    case undefined: case 'related': return '包括创建、需求、设计、提交、审核和交班等有记录的关联，每项任务只计一次。'
+    default: return '按留存的审核记录和事件查询，缺少历史记录的任务不会推测经办人。'
+  }
+})
+const nodes = computed(() => {
+  const keys = multi.value ? Object.keys(preciseNodeLabels) : Object.keys(taskNodeLabels).filter(k => k !== 'InProgress')
+  if (!multi.value && counts.value?.other) keys.push('other')
+  return keys.filter(node => !(props.mine && terminalNodes.includes(node))
+    && (node !== 'other' || !!counts.value?.other || draft.nodes?.includes('other')))
+})
+function nodeLabel(key: string) { return preciseNodeLabels[key] || taskNodeLabels[key as NodeKey] }
+function countFor(key: string) {
+  return key === 'PendingAudit' ? auditNodes.reduce((n, k) => n + (counts.value?.[k] || 0), 0) : counts.value?.[key] || 0
+}
+const onlyAudit = computed(() => !multi.value && draft.status.length === 1 && draft.status[0] === 'PendingAudit')
 const availableTypes = computed(() => taskTypeOptions.filter(option => {
   if (stage.value === 'design') return ['ORIGINAL_PRODUCT_DEV', 'NEW_PRODUCT_DEV'].includes(option.value)
   if (stage.value === 'retouch') return option.value === 'RETOUCH_TASK'
   if (onlyAudit.value) return !['RETOUCH_TASK', 'SKU_PLANNING'].includes(option.value)
   return true
 }))
+function changePerson(id: string | number | null) {
+  draft.personId = String(id || '')
+  if (!id) draft.personRole = 'related'
+}
 function selectAudit(state: TaskAuditState | '', id: string) {
   progress.value = state
   reviewer.value = id
 }
-function isSelected(node: NodeKey) {
+function isSelected(node: string) {
+  if (multi.value) return draft.nodes?.includes(node) || false
   if (node === 'design' || node === 'retouch') return stage.value === node
-  return draft.status.includes(node)
+  return draft.status.includes(node as TaskStatus)
 }
 function clearNode() {
   draft.status = []
+  draft.nodes = []
   stage.value = ''
   selectAudit('', '')
+  notice.value = ''
 }
-function toggleMulti() {
-  multi.value = !multi.value
-  if (!multi.value && (draft.status.length > 1 || draft.status.includes('InProgress'))) clearNode()
-  if (multi.value) stage.value = ''
-}
-function selectNode(node: NodeKey) {
-  const wasSelected = isSelected(node)
-  const processing = node === 'design' || node === 'retouch'
-  const status: TaskStatus = processing ? 'InProgress' : node
-  if (multi.value) {
-    draft.status = wasSelected ? draft.status.filter(item => item !== status) : [...draft.status, status]
-  } else {
-    draft.status = wasSelected ? [] : [status]
+function enterMulti() {
+  if (reviewer.value && draft.personId) {
+    notice.value = '已选人员和当前审核人，请先清除其中一项再多选。'
+    return
   }
+  const picked = draft.status.flatMap(status => {
+    if (status === 'PendingAudit') {
+      if (progress.value) return [progress.value]
+      return draft.personId && ['handler','auditor'].includes(draft.personRole || '') ? ['claimed'] : auditNodes
+    }
+    if (status === 'InProgress') return stage.value ? [stage.value] : ['design', 'retouch']
+    return [status]
+  })
+  if (reviewer.value) {
+    draft.personId = reviewer.value
+    draft.personRole = 'handler'
+    notice.value = '已保留所选人员，范围改为当前待处理。'
+  }
+  draft.nodes = picked
+  draft.status = []
+  stage.value = ''
+  selectAudit('', '')
+  multi.value = true
+}
+if (multi.value && !draft.nodes?.length) enterMulti()
+function toggleMulti() {
+  if (!multi.value) { enterMulti(); return }
+  const selected = draft.nodes || []
+  if (selected.length > 1 || selected.includes('other')) {
+    notice.value = '请保留一个普通节点或点「不限」后退出多选。'
+    return
+  }
+  clearNode()
+  multi.value = false
+  const node = selected[0]
+  if (auditNodes.includes(node)) {
+    draft.status = ['PendingAudit']
+    progress.value = node as TaskAuditState
+  } else if (node) selectNode(node)
+}
+function selectNode(node: string) {
+  const wasSelected = isSelected(node)
+  notice.value = ''
+  if (multi.value || node === 'other') {
+    if (!multi.value) { clearNode(); multi.value = true }
+    const current = draft.nodes || []
+    draft.nodes = wasSelected ? current.filter(item => item !== node) : [...current, node]
+    return
+  }
+  const processing = node === 'design' || node === 'retouch'
+  draft.status = wasSelected ? [] : [processing ? 'InProgress' : node as TaskStatus]
   stage.value = processing && !wasSelected ? node : ''
-  if (!onlyAudit.value) selectAudit('', '')
-  if (draft.taskType && !availableTypes.value.some(item => item.value === draft.taskType)) draft.taskType = ''
+  if (!onlyAudit.value) {
+    if (reviewer.value) notice.value = '离开审核节点，已清除当前审核人。跨节点查人请用上方人员范围。'
+    selectAudit('', '')
+  }
+  if (draft.taskType && !availableTypes.value.some(item => item.value === draft.taskType)) {
+    draft.taskType = ''
+    notice.value = '已清除与所选节点不兼容的任务类型。'
+  }
 }
 function onOwnerDepartmentChange(value: string) { patch({ ownerDepartment: value, ownerOrgTeam: '' }) }
 function parseDateMs(value: string): number | null { if (!value) return null; const ms = Date.parse(value.includes('T') ? value : `${value}T00:00:00`); return Number.isFinite(ms) ? ms : null }
@@ -151,6 +246,7 @@ function onDateTo(value: number | null) { patch({ dateTo: formatDate(value) }) }
 const taskCategoryOptions = [{ label: '常规任务', value: 'normal' }, { label: '定制任务', value: 'customization' }]
 const priorityOptions = [...TASK_PRIORITY_OPTIONS]
 const {
+  participantOptions,
   creatorOptions,
   auditorOptions,
   assigneeOptions,
@@ -159,7 +255,7 @@ const {
   loadFilterOptions,
   loadError: optionsLoadError,
   loading: optionsLoading,
-} = useTaskFilterOptions(true, '全部', () => draft.ownerDepartment ?? '')
+} = props.options ?? useTaskFilterOptions(true, '全部', () => draft.ownerDepartment ?? '')
 const reviewerOptions = computed(() => {
   const options = auditorOptions.value.map(item => ({ value: String(item.value), label: item.label }))
   if (reviewer.value && !options.some(item => item.value === reviewer.value)) {
@@ -168,7 +264,13 @@ const reviewerOptions = computed(() => {
   return options
 })
 const departmentSelectOptions = computed(() => ownerDepartmentOptions.value.map((item) => ({ label: item.label, value: item.value })))
-const teamSelectOptions = computed(() => ownerTeamOptions.value.map((item) => ({ label: item.label, value: item.value })))
+const teamSelectOptions = computed(() => {
+  if (!props.options) return ownerTeamOptions.value.map(({ value, label }) => ({ value, label }))
+  const dept = draft.ownerDepartment
+  return props.options.ownerTeamRows.value.filter(row => !dept || (dept.startsWith('id:')
+    ? 'id:' + row.department_id === dept : row.department_name === dept))
+    .map(row => ({ label: row.name, value: 'id:' + row.id }))
+})
 const creatorSelectOptions = computed(() => creatorOptions.value.filter((item) => item.value).map((item) => ({ label: item.label, value: item.value })))
 const assigneeSelectOptions = computed(() => assigneeOptions.value.filter((item) => item.value).map((item) => ({ label: item.label, value: item.value })))
 // 接口成功但返回空数组时下拉同样是空的，必须和「加载失败」分开告诉用户，否则只能看到空白。
@@ -177,9 +279,49 @@ const hasLoadedOptions = computed(() => Boolean(
   || teamSelectOptions.value.length
   || creatorSelectOptions.value.length
   || assigneeSelectOptions.value.length
-  || reviewerOptions.value.length,
+  || reviewerOptions.value.length || participantOptions.value.length,
 ))
+const conflict = computed(() => {
+  if (draft.dateFrom && draft.dateTo && draft.dateFrom > draft.dateTo) return '结束日期不能早于开始日期。'
+  if (draft.personRole && draft.personRole !== 'related' && !draft.personId) return '请选择人员，或把人员范围改为全部关联。'
+  const role = draft.personId && draft.personRole
+  if (props.pool && draft.taskCategory === 'customization' && (draft.assigneeId || role === 'designer')) return '定制未指派任务没有设计师，请清除设计师条件或切换到全任务。'
+  if (role === 'designer' && draft.assigneeId && draft.assigneeId !== draft.personId) return '两个设计师条件不同，请保留一个。'
+  if (role === 'creator' && draft.creatorId && draft.creatorId !== draft.personId) return '两个创建人条件不同，请保留一个。'
+  if (role === 'handler' && reviewer.value && reviewer.value !== draft.personId) return '当前审核人就是当前处理人，请选择同一人。'
+  if (role === 'auditor' && reviewer.value && reviewer.value !== draft.personId) return '两个当前审核人条件不同，请保留一个。'
+  const keys = draft.nodes?.length ? draft.nodes : draft.status.map(status =>
+    status === 'PendingAudit' ? progress.value || 'claimed' : status)
+  if (role === 'auditor' && keys.some(k => k !== 'claimed')) return '当前审核人仅适用于审核中。跨节点可选当前待处理。'
+  if ((role === 'handler' || props.mine || draft.overdueOnly) && keys.some(k => terminalNodes.includes(k))) return '当前条件不含已结束任务，请移除终态节点或切换查询范围。'
+  if (role === 'handler' && keys.some(k => ['unclaimed', 'handover'].includes(k))) return '待领取和交班待接手暂无当前处理人，请改选关联人员或交班角色。'
+  if (draft.nodes?.some(node => (node === 'retouch' && draft.taskType && draft.taskType !== 'RETOUCH_TASK')
+    || (node === 'design' && draft.taskType && !['ORIGINAL_PRODUCT_DEV','NEW_PRODUCT_DEV'].includes(draft.taskType))
+    || (auditNodes.includes(node) && ['SKU_PLANNING','RETOUCH_TASK'].includes(draft.taskType)))) return '任务类型与已选节点冲突，请清除类型或调整节点。'
+  return ''
+})
+watch(() => props.countParams && !conflict.value
+  ? JSON.stringify(props.countParams(draft, draftKeyword.value.trim(), reviewer.value)) : '',
+  (key, _, cleanup) => {
+    counts.value = undefined
+    countsLoading.value = Boolean(key)
+    countsError.value = false
+    if (!key) return
+    const controller = new AbortController()
+    const timer = setTimeout(async () => {
+      try {
+        const response = await tasksApi.nodeCounts(JSON.parse(key), controller.signal)
+        if (!controller.signal.aborted) counts.value = response.data.data
+      } catch {
+        if (!controller.signal.aborted) countsError.value = true
+      } finally {
+        if (!controller.signal.aborted) countsLoading.value = false
+      }
+    }, 250)
+    cleanup(() => { clearTimeout(timer); controller.abort() })
+  }, { immediate: true })
 function apply() {
+  if (conflict.value) return
   emit('apply', cloneFilters(draft), draftKeyword.value.trim(), {
     stage: stage.value,
     progress: onlyAudit.value ? progress.value : '',
@@ -191,6 +333,8 @@ function reset() {
   clearNode()
   multi.value = false
   const next = emptyFilters()
+  draft.personId = ''
+  draft.personRole = 'related'
   Object.assign(draft, next)
   draftKeyword.value = ''
   emit('reset', next, '')
@@ -215,7 +359,14 @@ button { font: inherit; cursor: pointer; background: transparent; color: inherit
 button:focus-visible { outline: 2px solid rgb(var(--yb-brand)); outline-offset: 2px; }
 .filter-heading button { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 8px; color: rgb(var(--yb-text-secondary)); }
 .filter-heading button:hover { background: rgb(var(--yb-surface-muted)); }
-.filter-form { min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; }
+.filter-form { min-height: 0; display: flex; flex-direction: column; }
+.filter-scroll { flex: 1; }
+.help, .conflict { font-size: 12px; line-height: 1.5; color: rgb(var(--yb-text-muted)); margin: 8px 0 0; }
+.filter-section .help { margin: 0; }
+.conflict { color: rgb(var(--yb-danger-text)); padding: 0 var(--gutter) 8px; }
+.apply-filter:disabled { opacity: .5; cursor: not-allowed; }
+.status-option small { display: block; font-size: 12px; font-variant-numeric: tabular-nums; opacity: .86; }
+.status-option { padding-block: 6px; }
 .filter-scroll { min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .node-section, .filter-section { padding: 16px 0; margin-inline: var(--gutter); border-bottom: 1px solid rgb(var(--yb-border)); }
 .node-heading { gap: 12px; margin-bottom: 12px; }
@@ -224,7 +375,7 @@ button:focus-visible { outline: 2px solid rgb(var(--yb-brand)); outline-offset: 
 .node-heading button[aria-pressed="true"], .node-heading button:hover { color: rgb(var(--yb-brand)); font-weight: 600; }
 .multi-mode { gap: 4px; }
 .node-heading .any-node { padding-left: 12px; border-left: 1px solid rgb(var(--yb-border)); }
-.status-options { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+.status-options { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
 .status-option {
   min-height: 36px;
   border: 1px solid rgb(var(--yb-border));
@@ -256,7 +407,7 @@ button:focus-visible { outline: 2px solid rgb(var(--yb-brand)); outline-offset: 
 @media (max-width: 520px) {
   .filter-panel { --gutter: 16px; }
   .filter-heading { padding-block: 12px; }
-  .status-options { gap: 6px; }
+  .status-options { gap: 6px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .filter-section { gap: 12px 10px; }
   .filter-actions .apply-filter { flex: 1; }
 }

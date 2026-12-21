@@ -99,7 +99,7 @@ func TestBuildTaskListQuerySpecOperationalBucketsMatchDashboardPredicates(t *tes
 		{
 			name:   "handover",
 			bucket: domain.TaskOperationalBucketHandover,
-			wants:  []string{"t.task_status = 'PendingAudit'", "t.current_handler_id IS NULL", "t.task_type <> 'retouch_task'"},
+			wants:  []string{"t.task_status = 'PendingAudit'", "COALESCE(t.current_handler_id, 0) = 0", "ah_pending.status = 'pending_takeover'"},
 		},
 		{
 			name:   "customization in progress",
@@ -685,5 +685,47 @@ func TestAuditStateFiltersSeparatePendingHandoverAndCurrentReviewer(t *testing.T
 		if tc.state != domain.TaskAuditClaimed && !strings.Contains(spec.whereSQL, "ah_pending.status = 'pending_takeover'") {
 			t.Errorf("state %s lost pending handover check: %s", tc.state, spec.whereSQL)
 		}
+	}
+}
+
+func TestTaskSelectionIntersectsMineCreatorAndVisibility(t *testing.T) {
+	id, creator, dept, team := int64(12), int64(14), int64(2), int64(5)
+	f := repo.TaskListFilter{MineActorID: &id, CreatorID: &creator, ScopeTeamIDs: []int64{17},
+		TaskListSelection: domain.TaskListSelection{PersonID: &id, PersonRole: "related", Nodes: []string{"design", "claimed"}, OwnerDepartmentID: &dept, OwnerTeamID: &team}}
+	spec, err := buildTaskListQuerySpec(f, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range []string{"t.owner_department_id = ?", "t.owner_team_id = ?", "t.owner_team_id IN (?)", "AND t.creator_id = ?", taskNodeSQL, "$.previous_designer_id", "task.design_submitted", "design_audit", "task.closed", "audit_records", "task.audit.released", "a.to_auditor_id"} {
+		if !strings.Contains(spec.whereSQL, part) {
+			t.Errorf("missing %s: %s", part, spec.whereSQL)
+		}
+	}
+	if strings.Count(spec.whereSQL, "?") != len(spec.args) || strings.Contains(spec.fromSQL, "audit_records") {
+		t.Fatal("query must not multiply rows or lose arguments")
+	}
+}
+
+func TestTaskSelectionPersonRoles(t *testing.T) {
+	id := int64(4)
+	for role, fragment := range map[string]string{"creator": "t.creator_id = ?", "designer": "t.designer_id = ?", "handler": handlerFallbackSQL, "auditor": "t.task_status = 'PendingAudit'", "audit_history": "audit_records", "approved": "a.action='approve'", "returned": "a.action='reject'", "released": "task.audit.released", "handover_from": "a.from_auditor_id", "handover_to": "a.to_auditor_id"} {
+		spec, err := buildTaskListQuerySpec(repo.TaskListFilter{TaskListSelection: domain.TaskListSelection{PersonID: &id, PersonRole: role}}, nil)
+		if err != nil || !strings.Contains(spec.whereSQL, fragment) || strings.Count(spec.whereSQL, "?") != len(spec.args) {
+			t.Errorf("%s: %s %v", role, spec.whereSQL, err)
+		}
+	}
+}
+
+func TestTaskNodeCountsUseScopedUnpaginatedSelection(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	mock.ExpectQuery("SELECT CASE.*t.owner_team_id IN.*GROUP BY task_node").WithArgs(int64(12)).WillReturnRows(sqlmock.NewRows([]string{"task_node", "count"}).AddRow("claimed", 2).AddRow("retouch", 5))
+	r := &taskRepo{db: New(db)}
+	got, err := r.TaskNodeCounts(context.Background(), repo.TaskListFilter{ScopeTeamIDs: []int64{12}, Page: 2, PageSize: 1})
+	if err != nil || got["total"] != 7 || got["claimed"] != 2 || got["retouch"] != 5 {
+		t.Fatalf("%v %v", got, err)
 	}
 }

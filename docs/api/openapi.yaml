@@ -2963,8 +2963,13 @@ components:
           nullable: true
     TaskFilterOptions:
       type: object
-      required: [creators, designers, auditors, owner_departments, owner_teams]
+      required: [creators, designers, auditors, owner_departments, owner_teams, participants]
       properties:
+        participants:
+          type: array
+          description: People linked to visible tasks by current fields or recorded business history.
+          items:
+            $ref: '#/components/schemas/TaskFilterActorOption'
         creators:
           type: array
           items:
@@ -12347,6 +12352,23 @@ paths:
       x-api-readiness: ready_for_frontend
       x-permissions: [task.view]
       parameters:
+        - { in: query, name: person_id, schema: { type: integer, format: int64, minimum: 1 } }
+        - in: query
+          name: person_role
+          description: Requires person_id. Defaults to related (union of current roles, requester, recorded assignment, submission, audit and handover history). Handler is active responsibility with designer fallback. On pending takeover tasks the handover roles refer to the outstanding transfer. Independent creator, designer and auditor constraints intersect with this filter.
+          schema: { type: string, enum: [related, handler, creator, designer, auditor, audit_history, approved, returned, released, handover_from, handover_to] }
+        - in: query
+          name: nodes
+          description: Union of exact workflow nodes. Other covers remaining legacy states. Mutually exclusive with status, audit_state and auditor_id.
+          style: form
+          explode: false
+          schema:
+            type: array
+            items: { type: string, enum: [Draft, PendingAssign, Assigned, design, retouch, unclaimed, claimed, handover, Completed, Archived, Cancelled, Blocked, other] }
+        - { in: query, name: business_lane, schema: { type: string, enum: [normal, customization] } }
+        - { in: query, name: designer_empty, schema: { type: boolean } }
+        - { in: query, name: owner_department, description: Legacy name filter. Prefer owner_department_id., schema: { type: string } }
+        - { in: query, name: owner_org_team, description: Legacy name filter. Prefer owner_team_id., schema: { type: string } }
         - in: query
           name: status
           schema:
@@ -12358,7 +12380,7 @@ paths:
           name: task_type
           schema:
             type: array
-            items: { type: string, enum: [original_product_development, new_product_development, retouch_task, sku_planning] }
+            items: { type: string, enum: [original_product_development, new_product_development, retouch_task, sku_planning, customer_customization, regular_customization, purchase_task] }
           style: form
           explode: false
         - { in: query, name: creator_id, schema: { type: integer, format: int64 } }
@@ -12467,10 +12489,98 @@ paths:
         '403': { description: Creator/catalog scope or task state does not permit correction. }
         '404': { description: Task or SKU not found. }
         '409': { description: Geometry or task changed; refresh before saving. }
+  /v1/tasks/node-counts:
+    get:
+      operationId: taskNodeCounts
+      summary: Count visible tasks by precise workflow node
+      description: Same constraints and task-view scope as GET /v1/tasks. Each task contributes to exactly one node and total. Missing keys are zero. Omit node constraints to preview all available nodes.
+      tags: [Tasks, ReadyForFrontend]
+      x-api-readiness: ready_for_frontend
+      x-permissions: [task.view]
+      parameters:
+        - { in: query, name: person_id, schema: { type: integer, format: int64, minimum: 1 } }
+        - in: query
+          name: person_role
+          description: Requires person_id. Defaults to related (union of current roles, requester, recorded assignment, submission, audit and handover history). Handler is active responsibility with designer fallback. On pending takeover tasks the handover roles refer to the outstanding transfer. Independent creator, designer and auditor constraints intersect with this filter.
+          schema: { type: string, enum: [related, handler, creator, designer, auditor, audit_history, approved, returned, released, handover_from, handover_to] }
+        - in: query
+          name: nodes
+          description: Union of exact workflow nodes. Other covers remaining legacy states. Mutually exclusive with status, audit_state and auditor_id.
+          style: form
+          explode: false
+          schema:
+            type: array
+            items: { type: string, enum: [Draft, PendingAssign, Assigned, design, retouch, unclaimed, claimed, handover, Completed, Archived, Cancelled, Blocked, other] }
+        - { in: query, name: business_lane, schema: { type: string, enum: [normal, customization] } }
+        - { in: query, name: designer_empty, schema: { type: boolean } }
+        - { in: query, name: owner_department, description: Legacy name filter. Prefer owner_department_id., schema: { type: string } }
+        - { in: query, name: owner_org_team, description: Legacy name filter. Prefer owner_team_id., schema: { type: string } }
+        - in: query
+          name: status
+          schema:
+            type: array
+            items: { type: string, enum: [Draft, PendingAssign, Assigned, InProgress, PendingAudit, Completed, Archived, Cancelled, Blocked] }
+          style: form
+          explode: false
+        - in: query
+          name: task_type
+          schema:
+            type: array
+            items: { type: string, enum: [original_product_development, new_product_development, retouch_task, sku_planning, customer_customization, regular_customization, purchase_task] }
+          style: form
+          explode: false
+        - { in: query, name: creator_id, schema: { type: integer, format: int64 } }
+        - in: query
+          name: audit_state
+          description: Restrict to PendingAudit tasks without a reviewer or pending handover (unclaimed), with a current reviewer (claimed), or awaiting takeover (handover).
+          schema: { type: string, enum: [unclaimed, claimed, handover] }
+        - in: query
+          name: auditor_id
+          description: Current reviewer user ID. Implies PendingAudit and claimed. Incompatible with unclaimed, handover or a status filter excluding PendingAudit.
+          schema: { type: integer, format: int64, minimum: 1 }
+        - { in: query, name: designer_id, schema: { type: integer, format: int64 } }
+        - { in: query, name: owner_department_id, schema: { type: integer, format: int64 } }
+        - { in: query, name: owner_team_id, schema: { type: integer, format: int64 } }
+        - { in: query, name: priority, schema: { type: string, enum: [normal, high, drawing] } }
+        - in: query
+          name: filter
+          description: '`mine` returns non-terminal work created by the actor or currently requiring the actor as handler/designer. The active queue starts at the 2026-06-30 business cutover so pre-cutover legacy backlog remains available through advanced filters without polluting personal work. Historical designer participation and terminal records remain searchable from the full or archived task lists.'
+          schema: { type: string, enum: [mine] }
+        - { in: query, name: overdue, schema: { type: boolean } }
+        - in: query
+          name: operational_bucket
+          description: Applies the exact task predicate used by the matching operations-dashboard count. Date buckets use Asia/Shanghai day boundaries and still respect the caller's task data scope.
+          schema:
+            type: string
+            enum: [active_tasks, design_pending, pending_audit, handover, customization_in_progress, overdue, due_today, today_created]
+        - { in: query, name: date_from, schema: { type: string } }
+        - { in: query, name: date_to, schema: { type: string } }
+        - in: query
+          name: keyword
+          description: Searches task number, task title, every child SKU code/name, task participants and indexed resource text. Multiple task/SKU codes separated by whitespace (including newlines), commas (English or Chinese), semicolons (English or Chinese), or Chinese enumeration commas match any listed code exactly, including child SKUs; duplicate codes and matching tasks are deduplicated, and data scope, filters and pagination still apply. List mode requires every token to contain ASCII letters and digits with optional hyphens, underscores or dots; other input retains phrase search. Single full child codes use indexed exact/prefix recall; numeric fragments of at least two characters are constrained to child SKU codes, while text fragments, including Chinese product names containing digits, use the ngram search document.
+          schema: { type: string }
+        - in: query
+          name: name_only
+          description: Restrict keyword to the task product name or any one child SKU full or short name. All whitespace-separated terms must occur literally in the same name in any order. With no keyword this filter has no effect.
+          schema: { type: boolean, default: false }
+      responses:
+        '200':
+          description: Counts keyed by node and total
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    additionalProperties: { type: integer, format: int64, minimum: 0 }
+        '400': { $ref: '#/components/responses/V8BadRequest' }
+        '403': { $ref: '#/components/responses/V8Forbidden' }
   /v1/tasks/filter-options:
     get:
       summary: Get task center filter options
-      description: Returns task-derived creator, designer, current auditor, owner-department, and owner-team options within the caller's explicit task-view scope. It does not expose the global organization master.
+      description: Returns task-derived participant, creator, designer, current auditor, owner-department, and owner-team options within the caller's explicit task-view scope. It does not expose the global organization master.
       tags: [Tasks, ReadyForFrontend]
       x-api-readiness: ready_for_frontend
       x-permissions: [task.view]

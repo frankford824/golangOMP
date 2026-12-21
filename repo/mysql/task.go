@@ -695,6 +695,10 @@ func taskActorNameJoins() string {
 }
 
 func (r *taskRepo) ListFilterOptions(ctx context.Context, filter repo.TaskListFilter) (*domain.TaskFilterOptions, error) {
+	participants, err := r.listTaskActorFilterOptions(ctx, "participants", filter)
+	if err != nil {
+		return nil, fmt.Errorf("list task participants: %w", err)
+	}
 	creators, err := r.listTaskActorFilterOptions(ctx, "creator_id", filter)
 	if err != nil {
 		return nil, fmt.Errorf("list task creator filter options: %w", err)
@@ -716,6 +720,7 @@ func (r *taskRepo) ListFilterOptions(ctx context.Context, filter repo.TaskListFi
 		return nil, fmt.Errorf("list task team filter options: %w", err)
 	}
 	return &domain.TaskFilterOptions{
+		Participants:     participants,
 		Creators:         creators,
 		Auditors:         auditors,
 		Designers:        designers,
@@ -726,7 +731,7 @@ func (r *taskRepo) ListFilterOptions(ctx context.Context, filter repo.TaskListFi
 
 func (r *taskRepo) listTaskActorFilterOptions(ctx context.Context, actorColumn string, filter repo.TaskListFilter) ([]domain.TaskFilterActorOption, error) {
 	switch actorColumn {
-	case "creator_id", "designer_id", "current_handler_id":
+	case "creator_id", "designer_id", "current_handler_id", "participants":
 	default:
 		return nil, fmt.Errorf("unsupported task actor filter column %q", actorColumn)
 	}
@@ -734,24 +739,26 @@ func (r *taskRepo) listTaskActorFilterOptions(ctx context.Context, actorColumn s
 	if actorColumn == "current_handler_id" {
 		whereSQL += " AND t.task_status = 'PendingAudit'"
 	}
+	var source string
+	if actorColumn == "participants" {
+		source = participantSourceSQL(whereSQL)
+	} else {
+		source = "SELECT t.id,t.updated_at,t." + actorColumn + " AS actor_id FROM tasks t WHERE " + whereSQL
+	}
 	query := fmt.Sprintf(`
-		SELECT actor_id,
+        SELECT actor_id,
 		       COALESCE(NULLIF(u.display_name, ''), NULLIF(u.username, ''), CAST(actor_id AS CHAR)) AS name,
 		       COALESCE(u.username, '') AS username,
 		       COALESCE(u.display_name, '') AS display_name,
 		       COALESCE(u.department, '') AS department,
 		       COALESCE(u.team, '') AS team,
-		       COUNT(*) AS task_count,
-		       MAX(actor_tasks.updated_at) AS last_used_at
-		  FROM (
-		        SELECT t.%s AS actor_id, t.updated_at
-		          FROM tasks t
-		         WHERE t.%s IS NOT NULL AND t.%s > 0 AND %s
-		       ) actor_tasks
-		  LEFT JOIN users u ON u.id = actor_tasks.actor_id
+		       COUNT(DISTINCT actor_tasks.id) AS task_count,
+               MAX(actor_tasks.updated_at) AS last_used_at
+          FROM (%s) actor_tasks
+          LEFT JOIN users u ON u.id = actor_tasks.actor_id
+         WHERE actor_tasks.actor_id > 0
 		 GROUP BY actor_id, u.username, u.display_name, u.department, u.team
-		 ORDER BY last_used_at DESC, task_count DESC, actor_id DESC
-		 LIMIT 500`, actorColumn, actorColumn, actorColumn, whereSQL)
+		 ORDER BY last_used_at DESC, task_count DESC, actor_id DESC`, source)
 	rows, err := r.db.db.QueryContext(ctx, query, scopeArgs...)
 	if err != nil {
 		return nil, err
@@ -806,8 +813,7 @@ func (r *taskRepo) listTaskDepartmentFilterOptions(ctx context.Context, filter r
 		  LEFT JOIN org_departments d ON d.id = t.owner_department_id
 		 WHERE t.owner_department_id IS NOT NULL AND t.owner_department_id > 0 AND `+whereSQL+`
 		 GROUP BY t.owner_department_id, d.name
-		 ORDER BY last_used_at DESC, task_count DESC, t.owner_department_id DESC
-		 LIMIT 500`, scopeArgs...)
+		 ORDER BY last_used_at DESC, task_count DESC, t.owner_department_id DESC`, scopeArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -839,8 +845,7 @@ func (r *taskRepo) listTaskTeamFilterOptions(ctx context.Context, filter repo.Ta
 		  LEFT JOIN org_departments department ON department.id = team.department_id
 		 WHERE t.owner_team_id IS NOT NULL AND t.owner_team_id > 0 AND `+whereSQL+`
 		 GROUP BY t.owner_team_id, team.name, team.department_id, department.name
-		 ORDER BY last_used_at DESC, task_count DESC, t.owner_team_id DESC
-		 LIMIT 500`, scopeArgs...)
+		 ORDER BY last_used_at DESC, task_count DESC, t.owner_team_id DESC`, scopeArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -1782,7 +1787,7 @@ func buildTaskListQuerySpecWithOptions(filter repo.TaskListFilter, candidateFilt
 			AND (
 				t.creator_id = ?
 				OR t.current_handler_id = ?
-				OR (t.current_handler_id IS NULL AND t.designer_id = ? AND t.task_status IN (?, ?, ?))
+				OR (COALESCE(t.current_handler_id,0)=0 AND t.designer_id = ? AND t.task_status IN (?, ?, ?))
 			)
 		)`)
 		args = append(args,
@@ -1793,7 +1798,11 @@ func buildTaskListQuerySpecWithOptions(filter repo.TaskListFilter, candidateFilt
 		)
 		where = append(where, "t.task_status NOT IN (?, ?, ?)")
 		args = append(args, string(domain.TaskStatusCompleted), string(domain.TaskStatusArchived), string(domain.TaskStatusCancelled))
-	} else if filter.CreatorID != nil {
+	}
+	if err := appendTaskSelection(&where, &args, filter); err != nil {
+		return taskListQuerySpec{}, err
+	}
+	if filter.CreatorID != nil {
 		where = append(where, "t.creator_id = ?")
 		args = append(args, *filter.CreatorID)
 	}
@@ -1980,7 +1989,7 @@ func appendTaskOperationalBucketWhere(
 	case domain.TaskOperationalBucketPendingAudit:
 		*where = append(*where, "t.task_status = 'PendingAudit'", "t.task_type <> 'retouch_task'")
 	case domain.TaskOperationalBucketHandover:
-		*where = append(*where, "t.task_status = 'PendingAudit'", "t.current_handler_id IS NULL", "t.task_type <> 'retouch_task'")
+		*where = append(*where, "t.task_status = 'PendingAudit'", "COALESCE(t.current_handler_id, 0) = 0", taskPendingHandoverSQL)
 	case domain.TaskOperationalBucketCustomizationInProgress:
 		*where = append(*where,
 			"t.task_status NOT IN ('Completed', 'Archived', 'Cancelled')",
@@ -2107,9 +2116,9 @@ func appendTaskDataScopeWhere(where *[]string, args *[]interface{}, filter repo.
 func businessLaneConditionSQL(lane domain.TaskBusinessLane) string {
 	switch lane {
 	case domain.TaskBusinessLaneCustomization:
-		return "COALESCE(t.business_lane, '') = 'customization'"
+		return "(COALESCE(t.business_lane, '') = 'customization' OR (COALESCE(t.business_lane,'') NOT IN ('normal','customization') AND t.customization_required = 1))"
 	case domain.TaskBusinessLaneNormal:
-		return "(COALESCE(t.business_lane, '') = '' OR t.business_lane = 'normal')"
+		return "(t.business_lane = 'normal' OR (COALESCE(t.business_lane,'') NOT IN ('normal','customization') AND COALESCE(t.customization_required,0) = 0))"
 	default:
 		return ""
 	}

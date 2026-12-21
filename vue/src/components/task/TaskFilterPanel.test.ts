@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { NCheckbox, NDatePicker, NSelect } from 'naive-ui'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { tasksApi } from '@/services/api/tasksApi'
 import TaskFilterPanel, { type TaskListFilters } from './TaskFilterPanel.vue'
+
+vi.mock('@/services/api/tasksApi', () => ({ tasksApi: { nodeCounts: vi.fn() } }))
 
 const optionsState = vi.hoisted(() => ({
   loadError: '',
@@ -14,6 +17,7 @@ vi.mock('@/composables/useTaskFilterOptions', async () => {
   const { computed, ref } = await import('vue')
   return {
     useTaskFilterOptions: () => ({
+      participantOptions: ref([]),
       creatorOptions: ref([]),
       auditorOptions: ref([]),
       assigneeOptions: ref([]),
@@ -85,7 +89,7 @@ describe('TaskFilterPanel', () => {
 
   it('groups business filters in a drawer-friendly layout and exposes an explicit close action', async () => {
     const wrapper = mount(TaskFilterPanel, { props: { filters: filters(), keyword: '' } })
-    expect(wrapper.findAll('.filter-section h3').map((item) => item.text())).toEqual(['任务属性', '组织与人员', '创建时间'])
+    expect(wrapper.findAll('.filter-section h3').map((item) => item.text())).toEqual(['按人员查任务', '任务属性', '组织与精确条件', '创建时间'])
     await wrapper.get('.filter-heading button').trigger('click')
     expect(wrapper.emitted('close')).toHaveLength(1)
   })
@@ -121,13 +125,64 @@ describe('TaskFilterPanel', () => {
     expect(original.status).toEqual(['PendingAudit'])
   })
 
-  it('keeps multiple lifecycle states without leaking a single audit filter', async () => {
+  it('keeps the precise handover node when adding a second status', async () => {
     const wrapper = mount(TaskFilterPanel, { props: { filters: filters() } })
     for (const label of ['审核', '交班待接手', '多选', '已指派', '应用筛选']) {
       await buttonByText(wrapper, label).trigger('click')
     }
-    expect(wrapper.emitted('apply')?.[0]?.[0]).toMatchObject({ status: ['PendingAudit', 'Assigned'] })
+    expect(wrapper.emitted('apply')?.[0]?.[0]).toMatchObject({ status: [], nodes: ['handover', 'Assigned'] })
     expect(wrapper.emitted('apply')?.[0]?.[2]).toMatchObject({ progress: '', reviewer: '' })
+  })
+
+  it('preserves the selected reviewer as the current handler across multiple nodes', async () => {
+    const wrapper = mount(TaskFilterPanel, { props: { filters: { ...filters(), status: ['PendingAudit'] }, node: { stage: '', progress: 'claimed', reviewer: '12' } } })
+    for (const name of ['多选', '设计中', '应用筛选']) await buttonByText(wrapper, name).trigger('click')
+    expect(wrapper.emitted('apply')?.[0]?.[0]).toMatchObject({ personId: '12', personRole: 'handler', nodes: ['claimed', 'design'] })
+  })
+
+  it('keeps design and retouch separate when switching modes and hides all terminal mine nodes', async () => {
+    const wrapper = mount(TaskFilterPanel, { props: { filters: filters(), mine: true } })
+    for (const label of ['设计中', '多选', '审核待领取', '应用筛选']) await buttonByText(wrapper, label).trigger('click')
+    expect(wrapper.emitted('apply')?.[0]?.[0]).toMatchObject({ nodes: ['design', 'unclaimed'] })
+    for (const label of ['已归档','已结单','已终止']) expect(wrapper.text()).not.toContain(label)
+  })
+
+  it('prevents contradictory designer filters and reversed dates', async () => {
+    const wrapper = mount(TaskFilterPanel, { props: { pool: true, filters: { ...filters(), taskCategory: 'customization', assigneeId: '12' } } })
+    expect(wrapper.get('[role="alert"]').text()).toContain('没有设计师')
+    await buttonByText(wrapper, '应用筛选').trigger('click')
+    expect(wrapper.emitted('apply')).toBeUndefined()
+    const dates = mount(TaskFilterPanel, { props: { filters: { ...filters(), dateFrom: '2026-12-21', dateTo: '2026-12-20' } } })
+    expect(dates.get('[role="alert"]').text()).toContain('结束日期')
+  })
+
+  it('debounces counts, aborts superseded previews and ignores stale responses', async () => {
+    vi.useFakeTimers()
+    const mock = vi.mocked(tasksApi.nodeCounts)
+    let finish!: (value: never) => void
+    mock.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    mock.mockResolvedValueOnce({ data: { data: { total: 7, claimed: 4, handover: 3 } } } as never)
+    const wrapper = mount(TaskFilterPanel, { props: {
+      filters: filters(), countParams: (_, keyword) => ({ keyword }),
+    } })
+    try {
+      await vi.advanceTimersByTimeAsync(251)
+      const firstSignal = mock.mock.calls[0][1]
+      await wrapper.get('.keyword-section input').setValue('A')
+      await wrapper.get('.keyword-section input').setValue('AB')
+      expect(firstSignal?.aborted).toBe(true)
+      await vi.advanceTimersByTimeAsync(251)
+      expect(mock).toHaveBeenCalledTimes(2)
+      expect(mock.mock.calls[1][0]).toEqual({ keyword: 'AB' })
+      finish({ data: { data: { total: 99 } } } as never)
+      await flushPromises()
+      expect(wrapper.get('.any-node').text()).toContain('7')
+      expect(wrapper.get('.any-node').text()).not.toContain('99')
+      expect(wrapper.findAll('.status-option').find(b => b.text().startsWith('审核'))?.text()).toContain('7')
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
   })
 
   it('uses named node buttons for accessible status filtering', async () => {

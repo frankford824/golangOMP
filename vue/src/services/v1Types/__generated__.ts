@@ -7885,6 +7885,26 @@ export interface paths {
         };
         trace?: never;
     };
+    "/v1/tasks/node-counts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Count visible tasks by precise workflow node
+         * @description Same constraints and task-view scope as GET /v1/tasks. Each task contributes to exactly one node and total. Missing keys are zero. Omit node constraints to preview all available nodes.
+         */
+        get: operations["taskNodeCounts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/tasks/filter-options": {
         parameters: {
             query?: never;
@@ -7894,7 +7914,7 @@ export interface paths {
         };
         /**
          * Get task center filter options
-         * @description Returns task-derived creator, designer, current auditor, owner-department, and owner-team options within the caller's explicit task-view scope. It does not expose the global organization master.
+         * @description Returns task-derived participant, creator, designer, current auditor, owner-department, and owner-team options within the caller's explicit task-view scope. It does not expose the global organization master.
          */
         get: {
             parameters: {
@@ -24375,6 +24395,8 @@ export interface components {
             last_used_at?: string | null;
         };
         TaskFilterOptions: {
+            /** @description People linked to visible tasks by current fields or recorded business history. */
+            participants: components["schemas"]["TaskFilterActorOption"][];
             creators: components["schemas"]["TaskFilterActorOption"][];
             designers: components["schemas"]["TaskFilterActorOption"][];
             /** @description Current handlers of visible PendingAudit tasks, grouped by user ID. */
@@ -29354,8 +29376,19 @@ export interface operations {
     listTasksV8: {
         parameters: {
             query?: {
+                person_id?: number;
+                /** @description Requires person_id. Defaults to related (union of current roles, requester, recorded assignment, submission, audit and handover history). Handler is active responsibility with designer fallback. On pending takeover tasks the handover roles refer to the outstanding transfer. Independent creator, designer and auditor constraints intersect with this filter. */
+                person_role?: "related" | "handler" | "creator" | "designer" | "auditor" | "audit_history" | "approved" | "returned" | "released" | "handover_from" | "handover_to";
+                /** @description Union of exact workflow nodes. Other covers remaining legacy states. Mutually exclusive with status, audit_state and auditor_id. */
+                nodes?: ("Draft" | "PendingAssign" | "Assigned" | "design" | "retouch" | "unclaimed" | "claimed" | "handover" | "Completed" | "Archived" | "Cancelled" | "Blocked" | "other")[];
+                business_lane?: "normal" | "customization";
+                designer_empty?: boolean;
+                /** @description Legacy name filter. Prefer owner_department_id. */
+                owner_department?: string;
+                /** @description Legacy name filter. Prefer owner_team_id. */
+                owner_org_team?: string;
                 status?: ("Draft" | "PendingAssign" | "Assigned" | "InProgress" | "PendingAudit" | "Completed" | "Archived" | "Cancelled" | "Blocked")[];
-                task_type?: ("original_product_development" | "new_product_development" | "retouch_task" | "sku_planning")[];
+                task_type?: ("original_product_development" | "new_product_development" | "retouch_task" | "sku_planning" | "customer_customization" | "regular_customization" | "purchase_task")[];
                 creator_id?: number;
                 /** @description Restrict to PendingAudit tasks without a reviewer or pending handover (unclaimed), with a current reviewer (claimed), or awaiting takeover (handover). */
                 audit_state?: "unclaimed" | "claimed" | "handover";
@@ -29396,6 +29429,66 @@ export interface operations {
                     "application/json": components["schemas"]["TaskListResponse"];
                 };
             };
+            403: components["responses"]["V8Forbidden"];
+        };
+    };
+    taskNodeCounts: {
+        parameters: {
+            query?: {
+                person_id?: number;
+                /** @description Requires person_id. Defaults to related (union of current roles, requester, recorded assignment, submission, audit and handover history). Handler is active responsibility with designer fallback. On pending takeover tasks the handover roles refer to the outstanding transfer. Independent creator, designer and auditor constraints intersect with this filter. */
+                person_role?: "related" | "handler" | "creator" | "designer" | "auditor" | "audit_history" | "approved" | "returned" | "released" | "handover_from" | "handover_to";
+                /** @description Union of exact workflow nodes. Other covers remaining legacy states. Mutually exclusive with status, audit_state and auditor_id. */
+                nodes?: ("Draft" | "PendingAssign" | "Assigned" | "design" | "retouch" | "unclaimed" | "claimed" | "handover" | "Completed" | "Archived" | "Cancelled" | "Blocked" | "other")[];
+                business_lane?: "normal" | "customization";
+                designer_empty?: boolean;
+                /** @description Legacy name filter. Prefer owner_department_id. */
+                owner_department?: string;
+                /** @description Legacy name filter. Prefer owner_team_id. */
+                owner_org_team?: string;
+                status?: ("Draft" | "PendingAssign" | "Assigned" | "InProgress" | "PendingAudit" | "Completed" | "Archived" | "Cancelled" | "Blocked")[];
+                task_type?: ("original_product_development" | "new_product_development" | "retouch_task" | "sku_planning" | "customer_customization" | "regular_customization" | "purchase_task")[];
+                creator_id?: number;
+                /** @description Restrict to PendingAudit tasks without a reviewer or pending handover (unclaimed), with a current reviewer (claimed), or awaiting takeover (handover). */
+                audit_state?: "unclaimed" | "claimed" | "handover";
+                /** @description Current reviewer user ID. Implies PendingAudit and claimed. Incompatible with unclaimed, handover or a status filter excluding PendingAudit. */
+                auditor_id?: number;
+                designer_id?: number;
+                owner_department_id?: number;
+                owner_team_id?: number;
+                priority?: "normal" | "high" | "drawing";
+                /** @description `mine` returns non-terminal work created by the actor or currently requiring the actor as handler/designer. The active queue starts at the 2026-06-30 business cutover so pre-cutover legacy backlog remains available through advanced filters without polluting personal work. Historical designer participation and terminal records remain searchable from the full or archived task lists. */
+                filter?: "mine";
+                overdue?: boolean;
+                /** @description Applies the exact task predicate used by the matching operations-dashboard count. Date buckets use Asia/Shanghai day boundaries and still respect the caller's task data scope. */
+                operational_bucket?: "active_tasks" | "design_pending" | "pending_audit" | "handover" | "customization_in_progress" | "overdue" | "due_today" | "today_created";
+                date_from?: string;
+                date_to?: string;
+                /** @description Searches task number, task title, every child SKU code/name, task participants and indexed resource text. Multiple task/SKU codes separated by whitespace (including newlines), commas (English or Chinese), semicolons (English or Chinese), or Chinese enumeration commas match any listed code exactly, including child SKUs; duplicate codes and matching tasks are deduplicated, and data scope, filters and pagination still apply. List mode requires every token to contain ASCII letters and digits with optional hyphens, underscores or dots; other input retains phrase search. Single full child codes use indexed exact/prefix recall; numeric fragments of at least two characters are constrained to child SKU codes, while text fragments, including Chinese product names containing digits, use the ngram search document. */
+                keyword?: string;
+                /** @description Restrict keyword to the task product name or any one child SKU full or short name. All whitespace-separated terms must occur literally in the same name in any order. With no keyword this filter has no effect. */
+                name_only?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Counts keyed by node and total */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: {
+                            [key: string]: number;
+                        };
+                    };
+                };
+            };
+            400: components["responses"]["V8BadRequest"];
             403: components["responses"]["V8Forbidden"];
         };
     };

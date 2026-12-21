@@ -19,6 +19,7 @@ export const taskTypeOptions = [
   { label: '修图任务', value: 'RETOUCH_TASK' },
   { label: '客户定制', value: 'CUSTOMER_CUSTOMIZATION' },
   { label: '常规定制', value: 'REGULAR_CUSTOMIZATION' },
+  { label: '历史采购任务', value: 'purchase_task' },
 ]
 
 export type ProcessingStage = 'design' | 'retouch' | ''
@@ -28,3 +29,26 @@ export const taskNodeLabels: Record<ActiveTaskStatus | Exclude<ProcessingStage, 
   PendingAudit: '审核', Completed: '已结单', Archived: '已归档',
   Cancelled: '已终止', Blocked: '阻塞',
 }
+
+export const personRoles = [
+  { value: 'related', label: '全部关联' },
+  { value: 'handler', label: '当前待处理' },
+  { value: 'creator', label: '创建人' },
+  { value: 'designer', label: '设计师 / 修图人' },
+  { value: 'auditor', label: '当前审核人' },
+  { value: 'audit_history', label: '历史审核人' },
+  { value: 'approved', label: '审核通过人' },
+  { value: 'returned', label: '审核打回人' },
+  { value: 'released', label: '释放审核人' },
+  { value: 'handover_from', label: '交班人' },
+  { value: 'handover_to', label: '指定接手人' },
+]
+
+export const preciseNodeLabels: Record<string, string> = {
+  Draft: '草稿', PendingAssign: '待指派', Assigned: '已指派', design: '设计中', retouch: '修图中',
+  unclaimed: '审核待领取', claimed: '审核中', handover: '交班待接手', Blocked: '阻塞',
+  Completed: '已结单', Archived: '已归档', Cancelled: '已终止', other: '其他历史节点',
+}
+
+export const auditNodes = ['unclaimed', 'claimed', 'handover']
+export const terminalNodes = ['Completed', 'Archived', 'Cancelled']
