@@ -156,8 +156,14 @@ const (
 	TaskAuditHandover  TaskAuditState = "handover"
 )
 
-// TaskListItem is the frontend-oriented task list projection for STEP_05.
+// TaskPersonMatch describes why a selected person matched this list row.
+type TaskPersonMatch struct {
+	PersonID int64    `json:"person_id"`
+	Reasons  []string `json:"reasons"`
+}
+
 type TaskListItem struct {
+	PersonMatches                []TaskPersonMatch            `json:"person_matches,omitempty"`
 	AuditState                   TaskAuditState               `json:"audit_state,omitempty"`
 	ID                           int64                        `json:"id"`
 	TaskNo                       string                       `json:"task_no"`

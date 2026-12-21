@@ -33,7 +33,7 @@ func historySources(role string) []taskActorSource {
 		return []taskActorSource{{"audit_records", "a.auditor_id", "a.action='approve'"}}
 	case "returned":
 		return []taskActorSource{{"audit_records", "a.auditor_id", "a.action='reject'"}}
-	case "released":
+	case "released", "custom_review", "submitted", "uploaded", "post_close", "reopened", "assigned", "updated", "warehouse", "procurement", "cancelled", "restored":
 		return nil
 	case "handover_from", "handover_to":
 		col := "a.from_auditor_id"
@@ -83,7 +83,7 @@ func appendTaskSelection(where *[]string, args *[]interface{}, filter repo.TaskL
 		add("t.task_status NOT IN ('Completed','Archived','Cancelled') AND (t.current_handler_id = ? OR " + handlerFallbackSQL + ")")
 	case "auditor":
 		add("t.task_status = 'PendingAudit' AND t.current_handler_id = ?")
-	case "related", "audit_history", "approved", "returned", "released", "handover_from", "handover_to":
+	case "related", "audit_history", "approved", "returned", "released", "handover_from", "handover_to", "custom_review", "submitted", "uploaded", "post_close", "reopened", "assigned", "updated", "warehouse", "procurement", "cancelled", "restored":
 		if filter.PersonRole == "related" {
 			add("? IN (t.creator_id,t.requester_id,t.designer_id,t.current_handler_id)")
 		}
@@ -122,7 +122,7 @@ func (r *taskRepo) TaskNodeCounts(ctx context.Context, filter repo.TaskListFilte
 	if err != nil {
 		return nil, err
 	}
-	opts := taskListQueryBuildOptions{EventTaskIDs: ids, UseSearchDocumentKeyword: !filter.NameOnly && taskListSearchDocumentKeywordSupported(filter.Keyword) && taskSearchDocumentsTableExists(ctx, r.db.db)}
+	opts := taskListQueryBuildOptions{EventTaskIDs: ids.ids, UseSearchDocumentKeyword: !filter.NameOnly && taskListSearchDocumentKeywordSupported(filter.Keyword) && taskSearchDocumentsTableExists(ctx, r.db.db)}
 	for {
 		spec, err := buildTaskListQuerySpecWithOptions(filter, nil, opts)
 		if err != nil {

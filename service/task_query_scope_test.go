@@ -148,3 +148,17 @@ func TestTaskSelectionRejectsAmbiguousFilters(t *testing.T) {
 		}
 	}
 }
+
+func TestPersonActionFiltersKeepTaskScope(t *testing.T) {
+	id := int64(7)
+	for _, role := range []string{"custom_review", "submitted", "uploaded", "post_close", "reopened", "assigned", "updated", "warehouse", "procurement", "cancelled", "restored"} {
+		f, err := normalizeTaskFilter(TaskFilter{TaskListSelection: domain.TaskListSelection{PersonID: &id, PersonRole: role, Nodes: []string{"design", "claimed"}}})
+		if err != nil {
+			t.Fatal(role, err)
+		}
+		rf := taskFilterToRepoTaskListFilter(f, 2, 20, &DataScope{UserIDs: []int64{17}})
+		if rf.PersonRole != role || rf.ScopeViewAll || !reflect.DeepEqual(rf.ScopeUserIDs, []int64{17}) || rf.PersonID == nil || *rf.PersonID != 7 || len(rf.Nodes) != 2 {
+			t.Fatal(role, rf)
+		}
+	}
+}
