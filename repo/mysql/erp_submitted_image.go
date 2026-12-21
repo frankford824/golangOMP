@@ -4,21 +4,23 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
 
 	"workflow/repo"
 )
 
-// Enqueue only this submission. No scan or replay of old pending tasks.
+// Enqueue only this submission. Use a bound time like ClaimTaskERPOutbox:
+// the driver location for DATETIME may differ from the MySQL server clock.
 func (r *TaskResourceGroupRepo) EnqueueSubmittedERPImages(ctx context.Context, tx repo.Tx, taskID int64) error {
 	_, err := Unwrap(tx).ExecContext(ctx, `
  INSERT INTO task_erp_outbox(task_id,task_sku_item_id,job_type,dedupe_key,payload_json,next_retry_at)
  SELECT g.task_id,g.task_sku_item_id,'task_image_sync',CONCAT('submitted_image:',g.id,':',v.id),
  JSON_OBJECT('stage','submitted','task_id',g.task_id,'group_id',g.id,'revision_id',v.id),
- TIMESTAMPADD(SECOND,3*(ROW_NUMBER() OVER (ORDER BY g.id)-1),UTC_TIMESTAMP())
+ TIMESTAMPADD(SECOND,3*(ROW_NUMBER() OVER (ORDER BY g.id)-1),CAST(? AS DATETIME))
  FROM task_asset_groups g JOIN task_asset_group_revisions v ON v.id=g.working_revision_id AND v.group_id=g.id
  WHERE g.task_id=? AND g.scope_kind IN ('sku','task') AND g.migration_incomplete=0
  AND v.status='submitted' AND v.source_stage='design' AND v.source_task_asset_id IS NOT NULL
- ON DUPLICATE KEY UPDATE dedupe_key=task_erp_outbox.dedupe_key`, taskID)
+ ON DUPLICATE KEY UPDATE dedupe_key=task_erp_outbox.dedupe_key`, time.Now().UTC(), taskID)
 	return err
 }
 
