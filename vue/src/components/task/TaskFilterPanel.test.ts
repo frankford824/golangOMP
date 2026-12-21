@@ -89,9 +89,24 @@ describe('TaskFilterPanel', () => {
 
   it('groups business filters in a drawer-friendly layout and exposes an explicit close action', async () => {
     const wrapper = mount(TaskFilterPanel, { props: { filters: filters(), keyword: '' } })
-    expect(wrapper.findAll('.filter-section h3').map((item) => item.text())).toEqual(['按人员查任务', '任务属性', '组织与精确条件', '创建时间'])
+    expect(wrapper.findAll('.filter-section h3').map((item) => item.text())).toEqual(['按人员查任务', '任务属性', '部门与人员', '创建时间'])
     await wrapper.get('.filter-heading button').trigger('click')
     expect(wrapper.emitted('close')).toHaveLength(1)
+  })
+
+  it('offers searchable action groups and preserves previously selected roles', async () => {
+    const wrapper = mount(TaskFilterPanel, { props: { filters: { ...filters(), personId: '7', personRole: 'post_close' } } })
+    const scope = wrapper.findAllComponents(NSelect).find(s => s.attributes('aria-label') === '参与方式')!
+    const groups = scope.props('options') as Array<{ children: { label: string; value: string }[] }>
+    const options = groups.flatMap(group => group.children)
+    expect(scope.props('filterable')).toBe(true)
+    expect(scope.props('value')).toBe('post_close')
+    expect(options.map(x => x.label)).toEqual(expect.arrayContaining(['提交过设计','上传过文件','审核过定制','结单后改过文件','重开过任务']))
+    expect(new Set(options.map(x => x.value)).size).toBe(options.length)
+    expect(options.some(x => /执行人|替换人/.test(x.label))).toBe(false)
+    scope.vm.$emit('update:value', 'submitted')
+    await buttonByText(wrapper, '应用筛选').trigger('click')
+    expect(wrapper.emitted('apply')?.[0]?.[0]).toMatchObject({ personId: '7', personRole: 'submitted' })
   })
 
   it('offers ten single nodes and applies audit progress and reviewer as one draft', async () => {

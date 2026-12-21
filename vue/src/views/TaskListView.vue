@@ -247,7 +247,7 @@
                 <span :title="taskCardTitle(task)">{{ taskCardTitle(task) }}</span>
               </RouterLink>
               <button type="button" class="task-row-action task-preview-link" :aria-label="`速览 ${task.taskNo}`" @click.stop="openPeek(task)">速览</button>
-            </div></td>
+            </div><TaskParticipation :task="task" :person-name="actorLabel" /></td>
             <td><span class="oa-task-number task-sku-text" :title="displaySku(task)">{{ displaySku(task) }}</span><button v-if="canCopyTaskField(displaySku(task))" type="button" class="oa-task-copy" :aria-label="`复制 SKU ${displaySku(task)}`" @click="copyTaskCardText(displaySku(task), 'SKU')"><Copy :size="14" /></button></td>
             <td><div class="task-type-priority"><TaskTypeBadge :type="task.businessType ?? task.taskType" /><span>{{ TASK_PRIORITY_OPTIONS.find((item) => item.value === task.priority)?.label ?? '—' }}</span></div></td>
             <td><button v-if="task.status === 'PendingAssign'" type="button" class="task-row-action" @click.stop="openPeek(task)">{{ getTaskCenterCardStatusLabel(task) ?? '待指派' }}</button><TaskMainStatusBadge v-else-if="task.mainStatus" :status="task.mainStatus" :label-override="getTaskCenterCardStatusLabel(task) ?? undefined" /><TaskStatusTag v-else :status="task.status" /></td>
@@ -260,6 +260,7 @@
             v-for="task in pagedList"
             :key="task.id"
             :task="task"
+            :person-name="actorLabel"
             :detail-to="detailLocation(task)"
             :selected="selectedIds.has(task.id)"
             :class="{ 'is-inspected': oaEnabled && peekId === task.id }"
@@ -314,6 +315,7 @@
           </header>
           <section class="oa-task-peek-body">
             <p>{{ peekTask.taskNo }}</p><h3>{{ taskCardTitle(peekTask) }}</h3>
+            <TaskParticipation :task="peekTask" :person-name="actorLabel" full />
             <dl>
               <dt>SKU</dt><dd>{{ displaySku(peekTask) }}</dd>
               <dt>状态</dt><dd><TaskMainStatusBadge v-if="peekTask.mainStatus" :status="peekTask.mainStatus" :label-override="getTaskCenterCardStatusLabel(peekTask) ?? undefined" /><TaskStatusTag v-else :status="peekTask.status" /></dd>
@@ -715,6 +717,7 @@ import { Copy } from 'lucide-vue-next'
 import TaskTypeBadge from '@/components/task/TaskTypeBadge.vue'
 import TaskMainStatusBadge from '@/components/business/TaskMainStatusBadge.vue'
 import TaskStatusTag from '@/components/task/TaskStatusTag.vue'
+import TaskParticipation from '@/components/task/TaskParticipation.vue'
 import TaskCard from '@/components/task/TaskCard.vue'
 import { useModalA11y } from '@/composables/useModalA11y'
 import AsyncStateWrapper from '@/components/base/AsyncStateWrapper.vue'
@@ -1139,10 +1142,10 @@ type ActiveFilterKey = 'keyword' | 'operationalBucket' | 'auditState' | 'auditor
 const activeFilterChips = computed(() => {
   const chips: Array<{ key: ActiveFilterKey; label: string }> = []
   const f = filters.value
-  if (operationalBucket.value) chips.push({ key: 'operationalBucket', label: `首页口径：${operationalBucketLabels[operationalBucket.value]}` })
+  if (operationalBucket.value) chips.push({ key: 'operationalBucket', label: `来自看板：${operationalBucketLabels[operationalBucket.value]}` })
   if (searchKeyword.value) chips.push({ key: 'keyword', label: `${nameOnly.value ? '名称' : '关键词'}：${searchKeyword.value}` })
   if (f.nodes?.length) chips.push({ key: 'status', label: '当前节点：' + f.nodes.map(k => preciseNodeLabels[k] || k).join('、') })
-  if (f.personId) chips.push({ key: 'personId', label: (personRoles.find(o => o.value === f.personRole)?.label || '全部关联') + '：' + actorLabel(f.personId) })
+  if (f.personId) chips.push({ key: 'personId', label: actorLabel(f.personId) + ' · ' + (personRoles.find(o => o.value === f.personRole)?.label || '全部关联') })
   if (f.status.length) {
     const label = currentNode.value === 'design' || currentNode.value === 'retouch'
       ? taskNodeLabels[currentNode.value] : f.status.map(item => taskNodeLabels[item] || item).join('、')
@@ -1293,7 +1296,7 @@ function openTaskCenterTab(tab: TaskCenterTab) {
 }
 
 const drawerScopeHint = computed(() => {
-  if (activeTab.value === 'mine') return '我的任务仅含 2026 年 6 月 30 日起本人创建或当前负责的未结束任务。查全部历史请切换全任务。'
+  if (activeTab.value === 'mine') return '我的任务仅显示 2026 年 6 月 30 日起我创建或负责的未结束任务。查历史请选「全任务」。'
   if (operationalBucket.value) return '当前来自看板「' + operationalBucketLabels[operationalBucket.value] + '」。手动更换节点将退出看板范围。'
   if (['archived', 'terminated', 'pool'].includes(activeTab.value)) return '不限时按当前页签查询，手动选节点将替换默认状态。'
   return ''

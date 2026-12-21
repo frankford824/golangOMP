@@ -1,3 +1,4 @@
+import type { components } from '@/services/v1Types/__generated__'
 import type { ReferenceFileRef } from '@/services/api/assetsApi'
 import type { RetouchRequirement } from '@/domain/types/retouch-requirement'
 import type { ModuleSummary } from '@/services/apiTypes'
@@ -216,6 +217,7 @@ export interface Task {
   /** 设计师（正式） */
   designerId: string | null
   designerName: string | null
+  personMatches?: components['schemas']['TaskPersonMatch'][]
   auditState?: TaskAuditState
   /** 当前处理人（后端投影，部分状态可为空） */
   currentHandlerId: string | null

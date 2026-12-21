@@ -73,7 +73,7 @@ func normalizeTaskFilter(filter TaskFilter) (TaskFilter, *domain.AppError) {
 		switch filter.PersonRole {
 		case "":
 			filter.PersonRole = "related"
-		case "related", "handler", "creator", "designer", "auditor", "audit_history", "approved", "returned", "released", "handover_from", "handover_to":
+		case "related", "handler", "creator", "designer", "auditor", "audit_history", "approved", "returned", "released", "handover_from", "handover_to", "custom_review", "submitted", "uploaded", "post_close", "reopened", "assigned", "updated", "warehouse", "procurement", "cancelled", "restored":
 		default:
 			return invalid("人员范围无效。")
 		}

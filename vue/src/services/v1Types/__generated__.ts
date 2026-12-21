@@ -24404,8 +24404,15 @@ export interface components {
             owner_departments: components["schemas"]["TaskFilterOrgOption"][];
             owner_teams: components["schemas"]["TaskFilterOrgOption"][];
         };
+        TaskPersonMatch: {
+            /** Format: int64 */
+            person_id: number;
+            reasons: ("creator" | "requester" | "designer" | "handler" | "auditor" | "past_handler" | "handover_from" | "handover_to" | "custom_review" | "approved" | "returned" | "submitted" | "post_close" | "uploaded" | "delivery" | "source" | "reference" | "style" | "product_image" | "reopened" | "restored" | "cancelled" | "released" | "taken_over" | "audit_transfer" | "assigned_audit" | "assigned" | "retouched" | "planned" | "warehouse" | "procurement" | "updated" | "changed_reference" | "cost_updated" | "deleted_asset" | "past_designer" | "claimed" | "audit_history")[];
+        };
         /** @description Task list projection. Organization names are display-only; stable IDs drive authorization. The retired owner_team compatibility field is intentionally absent. */
         TaskListItem: {
+            /** @description Matching actions for explicitly selected people on this visible task. Omitted without a person filter. One entry per selected user, with no event payload or other users' history. */
+            person_matches?: components["schemas"]["TaskPersonMatch"][];
             /** Format: int64 */
             id: number;
             task_no: string;
@@ -29377,8 +29384,8 @@ export interface operations {
         parameters: {
             query?: {
                 person_id?: number;
-                /** @description Requires person_id. Defaults to related (union of current roles, requester, recorded assignment, submission, audit and handover history). Handler is active responsibility with designer fallback. On pending takeover tasks the handover roles refer to the outstanding transfer. Independent creator, designer and auditor constraints intersect with this filter. */
-                person_role?: "related" | "handler" | "creator" | "designer" | "auditor" | "audit_history" | "approved" | "returned" | "released" | "handover_from" | "handover_to";
+                /** @description Requires person_id. Defaults to related, the union of current links and recorded business actions. Audit history includes legacy customization decisions. Submitted and uploaded use recorded actions, not current assignment. Automatic previews, maintenance, synchronization, and abandoned uploads do not count. Post_close includes recorded file changes after completion. Handler is active responsibility with designer fallback. On pending takeover tasks the handover roles refer to the outstanding transfer. Independent creator, designer and auditor constraints intersect with this filter. */
+                person_role?: "related" | "handler" | "creator" | "designer" | "auditor" | "audit_history" | "approved" | "returned" | "released" | "handover_from" | "handover_to" | "custom_review" | "submitted" | "uploaded" | "post_close" | "reopened" | "assigned" | "updated" | "warehouse" | "procurement" | "cancelled" | "restored";
                 /** @description Union of exact workflow nodes. Other covers remaining legacy states. Mutually exclusive with status, audit_state and auditor_id. */
                 nodes?: ("Draft" | "PendingAssign" | "Assigned" | "design" | "retouch" | "unclaimed" | "claimed" | "handover" | "Completed" | "Archived" | "Cancelled" | "Blocked" | "other")[];
                 business_lane?: "normal" | "customization";
@@ -29436,8 +29443,8 @@ export interface operations {
         parameters: {
             query?: {
                 person_id?: number;
-                /** @description Requires person_id. Defaults to related (union of current roles, requester, recorded assignment, submission, audit and handover history). Handler is active responsibility with designer fallback. On pending takeover tasks the handover roles refer to the outstanding transfer. Independent creator, designer and auditor constraints intersect with this filter. */
-                person_role?: "related" | "handler" | "creator" | "designer" | "auditor" | "audit_history" | "approved" | "returned" | "released" | "handover_from" | "handover_to";
+                /** @description Requires person_id. Defaults to related, the union of current links and recorded business actions. Audit history includes legacy customization decisions. Submitted and uploaded use recorded actions, not current assignment. Automatic previews, maintenance, synchronization, and abandoned uploads do not count. Post_close includes recorded file changes after completion. Handler is active responsibility with designer fallback. On pending takeover tasks the handover roles refer to the outstanding transfer. Independent creator, designer and auditor constraints intersect with this filter. */
+                person_role?: "related" | "handler" | "creator" | "designer" | "auditor" | "audit_history" | "approved" | "returned" | "released" | "handover_from" | "handover_to" | "custom_review" | "submitted" | "uploaded" | "post_close" | "reopened" | "assigned" | "updated" | "warehouse" | "procurement" | "cancelled" | "restored";
                 /** @description Union of exact workflow nodes. Other covers remaining legacy states. Mutually exclusive with status, audit_state and auditor_id. */
                 nodes?: ("Draft" | "PendingAssign" | "Assigned" | "design" | "retouch" | "unclaimed" | "claimed" | "handover" | "Completed" | "Archived" | "Cancelled" | "Blocked" | "other")[];
                 business_lane?: "normal" | "customization";

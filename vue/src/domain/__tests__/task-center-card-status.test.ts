@@ -26,6 +26,10 @@ describe('task-center-card-status v8 states', () => {
     expect(getTaskCenterCardStatusDisplayLabel({ ...task('Completed'), auditState: 'claimed' })).toBe('已结单')
   })
 
+  it('uses the same termination label as the task center filters', () => {
+    expect(getTaskCenterCardStatusDisplayLabel(task('Cancelled'))).toBe('已终止')
+  })
+
   it('uses the completed label without deriving removed workflow nodes', () => {
     expect(getTaskCenterCardStatusDisplayLabel(task('Completed'))).toBe('已结单')
   })

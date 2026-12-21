@@ -13,11 +13,11 @@
               :input-props="{ 'aria-label': '人员' }" placeholder="搜索姓名" :options="participantOptions"
               :loading="optionsLoading" @update:value="changePerson($event)" />
           </NFormItem>
-          <NFormItem label="人员范围">
-            <NSelect :to="false" :value="draft.personRole || 'related'" aria-label="人员范围"
-              :options="personRoles" @update:value="patch({ personRole: String($event) })" />
+          <NFormItem label="参与方式">
+            <NSelect :to="false" :value="draft.personRole || 'related'" aria-label="参与方式"
+              filterable :input-props="{ 'aria-label': '参与方式' }" :options="personRoleGroups" @update:value="patch({ personRole: String($event) })" />
           </NFormItem>
-          <p class="wide help">{{ roleHint }}</p>
+          <p v-if="roleHint" class="wide help">{{ roleHint }}</p>
         </section>
         <section class="node-section">
           <div class="node-heading">
@@ -36,8 +36,8 @@
           <TaskAuditFilters v-if="onlyAudit" :state="progress" :auditor-id="reviewer" :counts="counts"
             :options="reviewerOptions" :loading="optionsLoading" @change="selectAudit" />
           <p v-if="scopeHint" class="help">{{ scopeHint }}</p>
-          <p v-if="multi" class="help">选中任一节点即可命中，其他条件同时生效。</p>
-          <p v-if="reviewer" class="help">当前审核人仅适用于审核中。{{ draft.personId ? '跨节点查询请先清除当前审核人。' : '点击多选可改查该人的当前待处理任务。' }}</p>
+          <p v-if="multi" class="help">符合其中一个节点就会显示。</p>
+          <p v-if="reviewer" class="help">{{ draft.personId ? '跨节点查询请先清除当前审核人。' : '点击多选可改查该人的当前待处理任务。' }}</p>
           <p v-if="notice" class="help" role="status">{{ notice }}</p>
           <p v-if="countsError" class="help" role="status">节点数量暂不可用，仍可筛选。</p>
           <p v-else-if="countsLoading" class="help" role="status">正在统计各节点…</p>
@@ -60,12 +60,12 @@
         </section>
 
         <section class="filter-section">
-          <h3>组织与精确条件</h3>
-          <p class="wide help">以下各项与上方人员条件取交集。查同一人的不同角色，请用上方「全部关联」。</p>
+          <h3>部门与人员</h3>
+          <p class="wide help">只查某个人的所有任务，选上方的姓名即可。</p>
           <NFormItem label="归属部门"><NSelect :to="false" :value="draft.ownerDepartment || null" clearable filterable aria-label="归属部门" :input-props="{ 'aria-label': '归属部门' }" placeholder="全部部门" :options="departmentSelectOptions" @update:value="onOwnerDepartmentChange(String($event || ''))" /></NFormItem>
           <NFormItem label="归属团队"><NSelect :to="false" :value="draft.ownerOrgTeam || null" clearable filterable aria-label="归属团队" :input-props="{ 'aria-label': '归属团队' }" placeholder="全部团队" :options="teamSelectOptions" @update:value="patch({ ownerOrgTeam: String($event || '') })" /></NFormItem>
           <NFormItem label="创建人"><NSelect :to="false" :value="draft.creatorId || null" clearable filterable aria-label="创建人" :input-props="{ 'aria-label': '创建人' }" placeholder="选择创建人" :options="creatorSelectOptions" @update:value="patch({ creatorId: String($event || '') })" /></NFormItem>
-          <NFormItem label="设计师 / 修图人"><NSelect :to="false" :value="draft.assigneeId || null" clearable filterable aria-label="设计师或执行人" :input-props="{ 'aria-label': '设计师或执行人' }" placeholder="选择人员" :options="assigneeSelectOptions" @update:value="patch({ assigneeId: String($event || '') })" /></NFormItem>
+          <NFormItem label="设计或修图"><NSelect :to="false" :value="draft.assigneeId || null" clearable filterable aria-label="负责设计或修图" :input-props="{ 'aria-label': '负责设计或修图' }" placeholder="选择人员" :options="assigneeSelectOptions" @update:value="patch({ assigneeId: String($event || '') })" /></NFormItem>
         </section>
 
         <section class="filter-section">
@@ -89,7 +89,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { NCheckbox, NDatePicker, NForm, NFormItem, NInput, NSelect } from 'naive-ui'
 import { SlidersHorizontal, ListChecks, X } from 'lucide-vue-next'
 import TaskAuditFilters from './TaskAuditFilters.vue'
-import { taskNodeLabels, terminalNodes, preciseNodeLabels, auditNodes, personRoles, taskTypeOptions, type ProcessingStage } from '@/domain/task-list-status-filter'
+import { taskNodeLabels, terminalNodes, preciseNodeLabels, auditNodes, personRoleGroups, taskTypeOptions, type ProcessingStage } from '@/domain/task-list-status-filter'
 import type { ActiveTaskStatus as TaskStatus, TaskAuditState } from '@/domain/types/task'
 import { useTaskFilterOptions } from '@/composables/useTaskFilterOptions'
 import type { TaskListParams } from '@/services/apiTypes'
@@ -130,12 +130,18 @@ const countsError = ref(false)
 const countsLoading = ref(false)
 const roleHint = computed(() => {
   switch (draft.personRole) {
-    case 'handler': return '按当前处理人查询。已指派、进行中或阻塞的任务若没有处理人，则按设计师查。'
-    case 'auditor': return '仅匹配该人已领取且仍在审核的任务。'
-    case 'handover_from': case 'handover_to': return '交班待接手只匹配本次交班，其他节点可查过往交班。'
-    case 'creator': case 'designer': return '按任务当前保存的人员查询，历史改派可用「全部关联」。'
-    case undefined: case 'related': return '包括创建、需求、设计、提交、审核和交班等有记录的关联，每项任务只计一次。'
-    default: return '按留存的审核记录和事件查询，缺少历史记录的任务不会推测经办人。'
+    case 'handler': return '查看现在需要这个人处理的任务。'
+    case 'auditor': return '只看已领取且还在审核的任务。'
+    case 'audit_history': return '包括领过、审过或交接过的审核任务。'
+    case 'custom_review': return '包括旧版定制审核的通过和打回记录。'
+    case 'handover_from': case 'handover_to': return '待接手的任务只看这次交班。'
+    case 'designer': return '按任务上记录的设计师查，不包括代交文件。'
+    case 'submitted': return '按实际提交设计的账号查。'
+    case 'uploaded': return '只算上传成功的文件，不含自动生成的预览图。'
+    case 'post_close': return '包括结单后补传的文件。'
+    case 'updated': return '包括改资料、改参考图、删文件和维护成本。'
+    case undefined: case 'related': return '按姓名查看参与过的任务，同一条只算一次。'
+    default: return ''
   }
 })
 const nodes = computed(() => {
@@ -228,7 +234,7 @@ function selectNode(node: string) {
   draft.status = wasSelected ? [] : [processing ? 'InProgress' : node as TaskStatus]
   stage.value = processing && !wasSelected ? node : ''
   if (!onlyAudit.value) {
-    if (reviewer.value) notice.value = '离开审核节点，已清除当前审核人。跨节点查人请用上方人员范围。'
+    if (reviewer.value) notice.value = '离开审核节点，已清除当前审核人。跨节点查人请用上方参与方式。'
     selectAudit('', '')
   }
   if (draft.taskType && !availableTypes.value.some(item => item.value === draft.taskType)) {
@@ -283,18 +289,18 @@ const hasLoadedOptions = computed(() => Boolean(
 ))
 const conflict = computed(() => {
   if (draft.dateFrom && draft.dateTo && draft.dateFrom > draft.dateTo) return '结束日期不能早于开始日期。'
-  if (draft.personRole && draft.personRole !== 'related' && !draft.personId) return '请选择人员，或把人员范围改为全部关联。'
+  if (draft.personRole && draft.personRole !== 'related' && !draft.personId) return '请选择人员，或把参与方式改为全部关联。'
   const role = draft.personId && draft.personRole
   if (props.pool && draft.taskCategory === 'customization' && (draft.assigneeId || role === 'designer')) return '定制未指派任务没有设计师，请清除设计师条件或切换到全任务。'
-  if (role === 'designer' && draft.assigneeId && draft.assigneeId !== draft.personId) return '两个设计师条件不同，请保留一个。'
+  if (role === 'designer' && draft.assigneeId && draft.assigneeId !== draft.personId) return '两处选择的设计师不同，请保留一个。'
   if (role === 'creator' && draft.creatorId && draft.creatorId !== draft.personId) return '两个创建人条件不同，请保留一个。'
-  if (role === 'handler' && reviewer.value && reviewer.value !== draft.personId) return '当前审核人就是当前处理人，请选择同一人。'
+  if (role === 'handler' && reviewer.value && reviewer.value !== draft.personId) return '审核中的任务由审核人处理，请选择同一人。'
   if (role === 'auditor' && reviewer.value && reviewer.value !== draft.personId) return '两个当前审核人条件不同，请保留一个。'
   const keys = draft.nodes?.length ? draft.nodes : draft.status.map(status =>
     status === 'PendingAudit' ? progress.value || 'claimed' : status)
-  if (role === 'auditor' && keys.some(k => k !== 'claimed')) return '当前审核人仅适用于审核中。跨节点可选当前待处理。'
-  if ((role === 'handler' || props.mine || draft.overdueOnly) && keys.some(k => terminalNodes.includes(k))) return '当前条件不含已结束任务，请移除终态节点或切换查询范围。'
-  if (role === 'handler' && keys.some(k => ['unclaimed', 'handover'].includes(k))) return '待领取和交班待接手暂无当前处理人，请改选关联人员或交班角色。'
+  if (role === 'auditor' && keys.some(k => k !== 'claimed')) return '正在审核只适用于审核中，查其他节点请选「当前待处理」。'
+  if ((role === 'handler' || props.mine || draft.overdueOnly) && keys.some(k => terminalNodes.includes(k))) return '不能同时查看已结束的任务，请调整节点。'
+  if (role === 'handler' && keys.some(k => ['unclaimed', 'handover'].includes(k))) return '这些任务还没人接手，请改选「全部关联」。'
   if (draft.nodes?.some(node => (node === 'retouch' && draft.taskType && draft.taskType !== 'RETOUCH_TASK')
     || (node === 'design' && draft.taskType && !['ORIGINAL_PRODUCT_DEV','NEW_PRODUCT_DEV'].includes(draft.taskType))
     || (auditNodes.includes(node) && ['SKU_PLANNING','RETOUCH_TASK'].includes(draft.taskType)))) return '任务类型与已选节点冲突，请清除类型或调整节点。'

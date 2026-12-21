@@ -568,12 +568,12 @@ const taskPendingHandoverSQL = `EXISTS (
 )`
 
 func (r *taskRepo) List(ctx context.Context, filter repo.TaskListFilter) ([]*domain.TaskListItem, int64, error) {
-	ids, err := r.matchingEvents(ctx, filter)
+	matches, err := r.matchingEvents(ctx, filter)
 	if err != nil {
 		return nil, 0, err
 	}
 	opts := taskListQueryBuildOptions{
-		EventTaskIDs:             ids,
+		EventTaskIDs:             matches.ids,
 		UseSearchDocumentKeyword: !filter.NameOnly && taskListSearchDocumentKeywordSupported(filter.Keyword) && taskSearchDocumentsTableExists(ctx, r.db.db),
 	}
 	spec, err := buildTaskListQuerySpecWithOptions(filter, nil, opts)
@@ -593,6 +593,9 @@ func (r *taskRepo) List(ctx context.Context, filter repo.TaskListFilter) ([]*dom
 		items, total, err = r.queryTaskListPage(ctx, filter, spec)
 	}
 	if err != nil {
+		return nil, 0, err
+	}
+	if err := r.addTaskMatchReasons(ctx, filter, items, matches.reasons); err != nil {
 		return nil, 0, err
 	}
 	if err := r.hydrateTaskListSKUItems(ctx, items); err != nil {
