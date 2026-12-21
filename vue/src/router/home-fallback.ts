@@ -118,6 +118,12 @@ export function resolvePostLoginLandingRoute(
       if (isCreateRedirect && !hasDraftID) {
         return { name: 'TaskList' }
       }
+      // A shared advanced-query link is intentional. Keep the legacy bare
+      // landing for automatic tab/status redirects without explicit filters.
+      if (resolvedRedirect.name === 'TaskList' && [
+        'person_id', 'nodes', 'creator_id', 'designer_id', 'auditor_id', 'audit_state',
+        'owner_department_id', 'owner_team_id', 'node',
+      ].some(key => queryString(resolvedRedirect.query[key]).trim())) return redirect
       if (
         resolvedRedirect.name === 'TaskList' &&
         hasTaskListLandingScope(resolvedRedirect.query as Record<string, unknown>)

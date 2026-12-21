@@ -126,7 +126,7 @@ describe('DashboardView authoritative refresh', () => {
       全局进行中任务: '/tasks?operational_bucket=active_tasks',
       设计待办: '/tasks?operational_bucket=design_pending',
       待审核: '/tasks?operational_bucket=pending_audit',
-      需交班: '/tasks?operational_bucket=handover',
+      交班待接手: '/tasks?operational_bucket=handover',
       今日新建: '/tasks?operational_bucket=today_created',
     })
     const riskRoutes = Object.fromEntries(

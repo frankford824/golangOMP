@@ -142,6 +142,7 @@ export interface TaskFilterOrgOption {
 }
 
 export interface TaskFilterOptionsResponse {
+  participants?: TaskFilterActorOption[]
   creators?: TaskFilterActorOption[]
   designers?: TaskFilterActorOption[]
   auditors?: TaskFilterActorOption[]
@@ -152,11 +153,10 @@ export interface TaskFilterOptionsResponse {
 // ─── 任务列表 / 详情 ──────────────────────────────────────────────────────────
 
 export const tasksApi = {
-  /**
-   * 获取任务列表
-   * GET /v1/tasks
-   * 权限：已登录用户
-   */
+  /** 按任务列表的可见范围和筛选条件统计各节点。 */
+  nodeCounts: (params: TaskListParams, signal?: AbortSignal) =>
+    http.get<{ data: Record<string, number> }>('/v1/tasks/node-counts', { params, signal }),
+
   list: (params?: TaskListParams, signal?: AbortSignal) =>
     http.get('/v1/tasks', { params, signal }),
 

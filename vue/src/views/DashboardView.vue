@@ -151,9 +151,9 @@
             route="/tasks?operational_bucket=pending_audit"
           />
           <DashboardKpiCard
-            title="需交班"
+            title="交班待接手"
             :value="summary.handoverCount"
-            hint="审核交班任务"
+            hint="已交班且尚未接手的审核任务"
             route="/tasks?operational_bucket=handover"
           />
           <DashboardKpiCard

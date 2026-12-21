@@ -84,6 +84,15 @@ describe('home fallback', () => {
     expect(route).toEqual({ name: 'TaskList' })
   })
 
+  it('retains explicit task center people and node links after authentication', () => {
+    for (const query of [{ person_id: '12', nodes: 'design,claimed' }, { designer_id: '12', status: 'InProgress' }, { auditor_id: '12', status: 'PendingAudit' }]) {
+      const router = { resolve: () => ({ matched: [{}], meta: { requiresAuth: true, requiredMenuKey: 'task_list' }, name: 'TaskList', query }) } as unknown as Router
+      const target = '/tasks?' + new URLSearchParams(Object.entries(query)).toString()
+      expect(resolvePostLoginLandingRoute(router, makePermissionsStore({ menus: ['task_list'] }), target)).toBe(target)
+      expect(resolvePostLoginLandingRoute(router, makePermissionsStore({ menus: ['dashboard'] }), target)).toEqual({ name: 'Dashboard' })
+    }
+  })
+
   it('keeps draft restore redirects on the create-task route', () => {
     const router = {
       resolve: (path: string) => ({

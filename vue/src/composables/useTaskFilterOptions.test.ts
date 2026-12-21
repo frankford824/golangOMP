@@ -20,6 +20,7 @@ describe('useTaskFilterOptions', () => {
     vi.mocked(tasksApi.filterOptions).mockResolvedValue({
       data: {
         data: {
+          participants: [{ id: 7, name: '同名' }, { id: 8, name: '同名' }, { id: 11, name: '历史经办人' }],
           creators: [{ id: 7, name: '创建人甲' }],
           designers: [{ id: 8, name: '设计师乙' }],
           auditors: [{ id: 15, name: '同名' }, { id: 18, name: '同名' }, { id: 19, name: '审核丙' }],
@@ -41,6 +42,7 @@ describe('useTaskFilterOptions', () => {
     }))
 
     await flushPromises()
+    expect(result.participantOptions.value.map(item => item.label)).toEqual(['同名（7）','同名（8）','历史经办人'])
     expect(result.creatorOptions.value).toEqual([
       { value: '', label: '全部' },
       { value: '7', label: '创建人甲' },
@@ -55,17 +57,17 @@ describe('useTaskFilterOptions', () => {
       { value: '19', label: '审核丙' },
     ])
     expect(result.ownerDepartmentOptions.value).toEqual([
-      { value: '设计研发部', label: '设计研发部' },
+      { value: 'id:31', label: '设计研发部' },
     ])
     expect(result.ownerTeamOptions.value).toEqual([
-      { value: '设计一组', label: '设计一组' },
-      { value: '定制一组', label: '定制一组' },
+      { value: 'id:41', label: '设计一组' },
+      { value: 'id:42', label: '定制一组' },
     ])
 
-    selectedDepartment.value = '设计研发部'
+    selectedDepartment.value = 'id:31'
     await nextTick()
     expect(result.ownerTeamOptions.value).toEqual([
-      { value: '设计一组', label: '设计一组' },
+      { value: 'id:41', label: '设计一组' },
     ])
   })
 })
