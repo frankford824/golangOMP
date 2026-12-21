@@ -25,14 +25,15 @@ const erpImageRenewLead = 30 * 24 * time.Hour
 var errERPImageReadbackPending = errors.New("ERP 回读未确认两栏商品图")
 
 type ERPProductImages struct {
-	repo    repo.ERPProductImageRepo
-	tasks   repo.TaskRepo
-	signer  *ERPImageProxySigner
-	bridge  ERPBridgeService
-	client  *http.Client
-	oss     *OSSDirectService
-	ossHost string
-	hosts   map[string]bool
+	previewer submittedPreviewer
+	repo      repo.ERPProductImageRepo
+	tasks     repo.TaskRepo
+	signer    *ERPImageProxySigner
+	bridge    ERPBridgeService
+	client    *http.Client
+	oss       *OSSDirectService
+	ossHost   string
+	hosts     map[string]bool
 }
 
 func NewERPProductImages(r repo.ERPProductImageRepo, tasks repo.TaskRepo, signer *ERPImageProxySigner, bridge ERPBridgeService, oss *OSSDirectService) *ERPProductImages {
@@ -225,12 +226,36 @@ func (s *ERPProductImages) withLease(ctx context.Context, sku string, action fun
 // Publish is the write boundary. A failed or ambiguous write keeps both the
 // observed and proposed versions pinned until an exact pair is read back.
 func (s *ERPProductImages) Publish(ctx context.Context, sku, imageURL string) error {
+	return s.publishProduct(ctx, sku, imageURL, 0)
+}
+func (s *ERPProductImages) publishProduct(ctx context.Context, sku, imageURL string, automaticTaskID int64) error {
 	return s.withLease(ctx, sku, func(ctx context.Context, token string) error {
 		current, err := s.current(ctx, sku)
 		if err != nil {
 			return err
 		}
-		return s.publish(ctx, sku, token, current, s.signer.displayPair(imageURL))
+		pair := s.signer.displayPair(imageURL)
+		if automaticTaskID <= 0 {
+			return s.publish(ctx, sku, token, current, pair)
+		}
+		if allowed, err := s.allowFinalImage(ctx, automaticTaskID, sku, current); err != nil {
+			return err
+		} else if !allowed {
+			return errERPImageChanged
+		}
+		if samePublishedERPVersion(pair, *current.ImageFields) {
+			return nil
+		}
+		if err := s.preventSingleERPSetImage(ctx, sku, *current.ImageFields, pair); err != nil {
+			return err
+		}
+		return s.publishGuarded(ctx, sku, token, current, pair, func(ctx context.Context, write func(context.Context)) error {
+			if err := s.guardFinalWrite(ctx, automaticTaskID, sku, current); err != nil {
+				return err
+			}
+			write(ctx)
+			return nil
+		})
 	})
 }
 

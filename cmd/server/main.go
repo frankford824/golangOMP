@@ -446,6 +446,9 @@ func main() {
 		service.WithTaskAssetCenterRetouchRequirementRepo(taskRetouchRequirementRepo),
 		service.WithTaskAssetCenterReferenceFileRefFlatRepo(referenceFileRefFlatRepo),
 		service.WithTaskAssetCenterAuditRepo(auditV7Repo))
+	if erpProductImages != nil {
+		erpProductImages.SetSubmittedPreviewer(taskAssetCenterSvc)
+	}
 	globalAssetCenterSvc := assetcenter.NewService(taskAssetSearchRepo, ossDirectSvc, uploadClient,
 		assetcenter.WithRetouchInputDownloads(taskRetouchRequirementRepo),
 		assetcenter.WithAssetCenterRedis(rdb),
