@@ -696,7 +696,7 @@ func TestTaskSelectionIntersectsMineCreatorAndVisibility(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, part := range []string{"t.owner_department_id = ?", "t.owner_team_id = ?", "t.owner_team_id IN (?)", "AND t.creator_id = ?", taskNodeSQL, "$.previous_designer_id", "task.design_submitted", "design_audit", "task.closed", "audit_records", "task.audit.released", "a.to_auditor_id"} {
+	for _, part := range []string{"t.owner_department_id = ?", "t.owner_team_id = ?", "t.owner_team_id IN (?)", "AND t.creator_id = ?", taskNodeSQL, "audit_records", "a.to_auditor_id"} {
 		if !strings.Contains(spec.whereSQL, part) {
 			t.Errorf("missing %s: %s", part, spec.whereSQL)
 		}
@@ -708,7 +708,7 @@ func TestTaskSelectionIntersectsMineCreatorAndVisibility(t *testing.T) {
 
 func TestTaskSelectionPersonRoles(t *testing.T) {
 	id := int64(4)
-	for role, fragment := range map[string]string{"creator": "t.creator_id = ?", "designer": "t.designer_id = ?", "handler": handlerFallbackSQL, "auditor": "t.task_status = 'PendingAudit'", "audit_history": "audit_records", "approved": "a.action='approve'", "returned": "a.action='reject'", "released": "task.audit.released", "handover_from": "a.from_auditor_id", "handover_to": "a.to_auditor_id"} {
+	for role, fragment := range map[string]string{"creator": "t.creator_id = ?", "designer": "t.designer_id = ?", "handler": handlerFallbackSQL, "auditor": "t.task_status = 'PendingAudit'", "audit_history": "audit_records", "approved": "a.action='approve'", "returned": "a.action='reject'", "released": "1=0", "handover_from": "a.from_auditor_id", "handover_to": "a.to_auditor_id"} {
 		spec, err := buildTaskListQuerySpec(repo.TaskListFilter{TaskListSelection: domain.TaskListSelection{PersonID: &id, PersonRole: role}}, nil)
 		if err != nil || !strings.Contains(spec.whereSQL, fragment) || strings.Count(spec.whereSQL, "?") != len(spec.args) {
 			t.Errorf("%s: %s %v", role, spec.whereSQL, err)

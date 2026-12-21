@@ -21,20 +21,6 @@ const taskNodeSQL = `CASE
 
 const handlerFallbackSQL = `(COALESCE(t.current_handler_id,0)=0 AND t.designer_id = ? AND t.task_status IN ('Assigned','InProgress','Blocked'))`
 
-// Only business participants are included. Background syncs and administrators
-// performing a reassignment are not evidence of a reviewer or designer role.
-const auditActorEvents = `'task.audit.claimed','task.audit.approved','task.audit.returned_to_design','task.audit.handed_over','task.audit.taken_over'`
-const assignmentEvents = `'task.created','task.assigned','task.reassigned','task.batch_assigned'`
-
-// Modern approval closes the task directly. Retouch and planning also emit
-// task.closed, so a close alone does not identify an audit decision.
-const approvedClose = `(a.event_type='task.closed' AND JSON_VALUE(a.payload,'$.mode')='design_audit')`
-
-// A manager can release another reviewer. Only legacy events without a
-// from_handler_id key fall back to the operator who recorded the release.
-const releasedReviewer = `CASE WHEN JSON_CONTAINS_PATH(a.payload,'one','$.from_handler_id') THEN JSON_VALUE(a.payload,'$.from_handler_id' RETURNING SIGNED) ELSE a.operator_id END`
-const auditTransferEvents = `'task.audit.transferred','task.audit.reassigned'`
-
 // Each source is shared by the candidate picker and the per-task EXISTS test.
 // The SQL fragments are constants, never client-provided identifiers.
 type taskActorSource struct {
@@ -44,11 +30,11 @@ type taskActorSource struct {
 func historySources(role string) []taskActorSource {
 	switch role {
 	case "approved":
-		return []taskActorSource{{"audit_records", "a.auditor_id", "a.action='approve'"}, {"task_event_logs", "a.operator_id", "(a.event_type='task.audit.approved' OR " + approvedClose + ")"}}
+		return []taskActorSource{{"audit_records", "a.auditor_id", "a.action='approve'"}}
 	case "returned":
-		return []taskActorSource{{"audit_records", "a.auditor_id", "a.action='reject'"}, {"task_event_logs", "a.operator_id", "a.event_type='task.audit.returned_to_design'"}}
+		return []taskActorSource{{"audit_records", "a.auditor_id", "a.action='reject'"}}
 	case "released":
-		return []taskActorSource{{"task_event_logs", releasedReviewer, "a.event_type='task.audit.released'"}}
+		return nil
 	case "handover_from", "handover_to":
 		col := "a.from_auditor_id"
 		if role == "handover_to" {
@@ -61,25 +47,14 @@ func historySources(role string) []taskActorSource {
 	if role == "related" {
 		recipientCondition = "1=1"
 	}
-	sources := []taskActorSource{
+	return []taskActorSource{
 		{"audit_records", "a.auditor_id", "1=1"},
 		{"audit_handovers", "a.from_auditor_id", "1=1"},
 		{"audit_handovers", "a.to_auditor_id", recipientCondition},
-		{"task_event_logs", "a.operator_id", "(a.event_type IN (" + auditActorEvents + ") OR " + approvedClose + ")"},
-		{"task_event_logs", releasedReviewer, "a.event_type='task.audit.released'"},
-		{"task_event_logs", "JSON_VALUE(a.payload,'$.from_handler_id' RETURNING SIGNED)", "a.event_type IN (" + auditTransferEvents + ")"},
-		{"task_event_logs", "JSON_VALUE(a.payload,'$.to_handler_id' RETURNING SIGNED)", "a.event_type IN (" + auditTransferEvents + ")"},
 	}
-	if role == "related" {
-		sources = append(sources,
-			taskActorSource{"task_event_logs", "a.operator_id", "(a.event_type IN ('task.design.submitted','task.design_submitted','task.asset.version.created') OR (a.event_type='task.closed' AND JSON_VALUE(a.payload,'$.mode') IN ('retouch','sku_planning')))"},
-			taskActorSource{"task_event_logs", "JSON_VALUE(a.payload,'$.designer_id' RETURNING SIGNED)", "a.event_type IN (" + assignmentEvents + ")"},
-			taskActorSource{"task_event_logs", "JSON_VALUE(a.payload,'$.previous_designer_id' RETURNING SIGNED)", "a.event_type IN (" + assignmentEvents + ")"})
-	}
-	return sources
 }
 
-func appendTaskSelection(where *[]string, args *[]interface{}, filter repo.TaskListFilter) error {
+func appendTaskSelection(where *[]string, args *[]interface{}, filter repo.TaskListFilter, eventIDs []int64) error {
 	if filter.OwnerDepartmentID != nil {
 		*where = append(*where, "t.owner_department_id = ?")
 		*args = append(*args, *filter.OwnerDepartmentID)
@@ -112,17 +87,15 @@ func appendTaskSelection(where *[]string, args *[]interface{}, filter repo.TaskL
 		if filter.PersonRole == "related" {
 			add("? IN (t.creator_id,t.requester_id,t.designer_id,t.current_handler_id)")
 		}
-		// Probe each indexed task history only once even for the union of all roles.
-		byTable := make(map[string][]string)
-		var tables []string
 		for _, src := range historySources(filter.PersonRole) {
-			if len(byTable[src.table]) == 0 {
-				tables = append(tables, src.table)
-			}
-			byTable[src.table] = append(byTable[src.table], "("+src.condition+" AND "+src.column+" = ?)")
+			add("EXISTS (SELECT 1 FROM " + src.table + " a WHERE a.task_id=t.id AND " + src.condition + " AND " + src.column + " = ?)")
 		}
-		for _, table := range tables {
-			add("EXISTS (SELECT 1 FROM " + table + " a WHERE a.task_id=t.id AND (" + strings.Join(byTable[table], " OR ") + "))")
+		if len(eventIDs) > 0 {
+			clause, values := buildInt64InClause("t.id", eventIDs)
+			clauses = append(clauses, clause)
+			*args = append(*args, values...)
+		} else if len(clauses) == 0 {
+			clauses = append(clauses, "1=0")
 		}
 	default:
 		return fmt.Errorf("unsupported task person role")
@@ -140,11 +113,16 @@ func participantSourceSQL(scope string) string {
 	for _, src := range historySources("related") {
 		sources = append(sources, "SELECT t.id,t.updated_at,"+src.column+" AS actor_id FROM visible t JOIN "+src.table+" a ON a.task_id=t.id WHERE "+src.condition)
 	}
+	sources = append(sources, `SELECT t.id,t.updated_at,ev.person FROM JSON_TABLE(?, '$[*]' COLUMNS (task_id BIGINT PATH '$[0]',person BIGINT PATH '$[1]')) ev JOIN visible t ON t.id=ev.task_id`)
 	return "WITH visible AS (SELECT t.id,t.updated_at,t.creator_id,t.requester_id,t.designer_id,t.current_handler_id FROM tasks t WHERE " + scope + ") " + strings.Join(sources, " UNION ALL ")
 }
 
 func (r *taskRepo) TaskNodeCounts(ctx context.Context, filter repo.TaskListFilter) (map[string]int64, error) {
-	opts := taskListQueryBuildOptions{UseSearchDocumentKeyword: !filter.NameOnly && taskListSearchDocumentKeywordSupported(filter.Keyword) && taskSearchDocumentsTableExists(ctx, r.db.db)}
+	ids, err := r.matchingEvents(ctx, filter)
+	if err != nil {
+		return nil, err
+	}
+	opts := taskListQueryBuildOptions{EventTaskIDs: ids, UseSearchDocumentKeyword: !filter.NameOnly && taskListSearchDocumentKeywordSupported(filter.Keyword) && taskSearchDocumentsTableExists(ctx, r.db.db)}
 	for {
 		spec, err := buildTaskListQuerySpecWithOptions(filter, nil, opts)
 		if err != nil {
