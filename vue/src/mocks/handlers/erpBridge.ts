@@ -7,7 +7,7 @@ export const erpBridgeHandler: MockHandler = (request) => {
     const pageRaw = Number(request.query.page ?? 1)
     const pageSizeRaw = Number(request.query.page_size ?? 50)
     const page = Number.isFinite(pageRaw) && pageRaw > 0 ? Math.floor(pageRaw) : 1
-    const page_size = Number.isFinite(pageSizeRaw) && pageSizeRaw > 0 ? Math.min(200, Math.floor(pageSizeRaw)) : 50
+    const page_size = Number.isFinite(pageSizeRaw) && pageSizeRaw > 0 ? Math.floor(pageSizeRaw) : 50
     const filtered = ERP_IID_PRESETS.filter((item) => {
       if (!q) return true
       return (
@@ -17,7 +17,6 @@ export const erpBridgeHandler: MockHandler = (request) => {
         item.category_name.toLowerCase().includes(q)
       )
     })
-    if (q) filtered.sort((a, b) => Number(b.i_id.toLowerCase() === q) - Number(a.i_id.toLowerCase() === q))
     const start = (page - 1) * page_size
     const paged = filtered.slice(start, start + page_size).map((item, idx) => ({
       ...item,
