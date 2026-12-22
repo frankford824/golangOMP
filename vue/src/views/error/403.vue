@@ -1,5 +1,5 @@
 <template>
-  <div class="forbidden-page min-h-[100dvh] flex items-center justify-center bg-slate-50">
+  <div class="forbidden-page min-h-[100dvh] flex items-center justify-center bg-[rgb(var(--yb-surface-soft))]">
     <div class="forbidden-card">
       <div class="icon-wrap">
         <div class="icon-circle">
@@ -11,11 +11,12 @@
         您当前角色无权访问此页面，如需访问请联系管理员或尝试切换账号。
       </p>
       <div class="mt-4 flex items-center justify-center gap-3">
-        <BaseButton variant="secondary" size="sm" @click="goHome">
+        <OAPageReturn v-if="oaEnabled" :to="homeTarget || { name: 'Me' }">返回首页</OAPageReturn>
+        <BaseButton v-else variant="secondary" size="sm" @click="goHome">
           返回首页
         </BaseButton>
         <BaseButton variant="primary" size="sm" @click="goLogin">
-          返回登录
+          {{ oaEnabled ? '前往登录' : '返回登录' }}
         </BaseButton>
       </div>
     </div>
@@ -23,7 +24,11 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import { useRouter } from 'vue-router'
+import { oaEnabled } from '@/oa/access'
+import OAPageReturn from '@/oa/components/OAPageReturn.vue'
+import { goBackTo } from '@/oa/returnNavigation'
 import BaseButton from '@/components/base/BaseButton.vue'
 import { usePermissionsStore } from '@/stores/permissions'
 import { resolveFirstAccessibleHomeRoute } from '@/router/home-fallback'
@@ -31,22 +36,24 @@ import { resolveFirstAccessibleHomeRoute } from '@/router/home-fallback'
 const router = useRouter()
 const permissionsStore = usePermissionsStore()
 
+const homeTarget = computed(() => resolveFirstAccessibleHomeRoute(permissionsStore))
+
 function goHome() {
-  const fallback = resolveFirstAccessibleHomeRoute(permissionsStore)
-  router.push(fallback ?? { name: 'Forbidden' })
+  return router.push(homeTarget.value ?? { name: 'Forbidden' })
 }
 
 function goLogin() {
-  router.push({ name: 'Login' })
+  if (oaEnabled) return goBackTo(router, { name: 'Login' })
+  return router.push({ name: 'Login' })
 }
 </script>
 
 <style scoped>
 .forbidden-card {
   padding: 2rem;
-  background: #fff;
+  background: rgb(var(--yb-surface));
   border-radius: 0.75rem;
-  border: 1px solid #e2e8f0;
+  border: 1px solid rgb(var(--yb-border-slate));
   text-align: center;
   max-width: 360px;
 }
@@ -54,12 +61,12 @@ function goLogin() {
   margin: 0 0 0.75rem;
   font-size: 1.25rem;
   font-weight: 600;
-  color: #0f172a;
+  color: rgb(var(--yb-text-navy));
 }
 .desc {
   margin: 0;
   font-size: 0.875rem;
-  color: #64748b;
+  color: rgb(var(--yb-text-muted-strong));
 }
 
 .icon-wrap {
@@ -73,8 +80,8 @@ function goLogin() {
   width: 56px;
   height: 56px;
   border-radius: 9999px;
-  border: 2px solid #f97373;
-  background: #fef2f2;
+  border: 2px solid rgb(var(--yb-danger-coral));
+  background: rgb(var(--yb-danger-soft));
   display: flex;
   align-items: center;
   justify-content: center;
@@ -84,7 +91,7 @@ function goLogin() {
   position: absolute;
   width: 32px;
   height: 2px;
-  background-color: #ef4444;
+  background-color: rgb(var(--yb-red));
   transform: rotate(-45deg);
 }
 </style>

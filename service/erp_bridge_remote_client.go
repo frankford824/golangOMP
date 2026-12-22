@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"go.uber.org/zap"
@@ -35,7 +36,7 @@ type ERPRemoteClientConfig struct {
 	GetCompanyUsersPath      string
 	SkuQueryPath             string
 	CombineSKUQueryPath      string
-	OrderActionQueryPath     string
+	HistoryCostPath          string
 	OpenWebCharset           string
 	OpenWebVersion           string
 	Timeout                  time.Duration
@@ -66,7 +67,7 @@ type remoteERPBridgeClient struct {
 	getCompanyUsersPath      string
 	skuQueryPath             string
 	combineSKUQueryPath      string
-	orderActionQueryPath     string
+	historyCostPath          string
 	openWebCharset           string
 	openWebVersion           string
 	httpClient               *http.Client
@@ -84,7 +85,11 @@ type remoteERPBridgeClient struct {
 	headerSignature          string
 	signatureIncludeBodyHash bool
 	logger                   *zap.Logger
+	historyCostRateMu        sync.Mutex
+	historyCostNextRequest   time.Time
 }
+
+const erpHistoryCostMinInterval = 150 * time.Millisecond
 
 type hybridERPBridgeClient struct {
 	localFallback  ERPBridgeClient
@@ -247,7 +252,7 @@ func NewRemoteERPBridgeClient(cfg ERPRemoteClientConfig) (ERPBridgeClient, error
 		getCompanyUsersPath:      normalizeERPRemotePath(getCompanyUsersPath),
 		skuQueryPath:             normalizeERPRemotePath(firstNonEmptyString(strings.TrimSpace(cfg.SkuQueryPath), "/open/sku/query")),
 		combineSKUQueryPath:      normalizeERPRemotePath(firstNonEmptyString(strings.TrimSpace(cfg.CombineSKUQueryPath), "/open/combine/sku/query")),
-		orderActionQueryPath:     normalizeERPRemotePath(firstNonEmptyString(strings.TrimSpace(cfg.OrderActionQueryPath), "/open/order/action/query")),
+		historyCostPath:          normalizeERPRemotePath(firstNonEmptyString(strings.TrimSpace(cfg.HistoryCostPath), "/open/webapi/itemapi/itemsku/gethistorycostpricev2")),
 		openWebCharset:           firstNonEmptyString(strings.TrimSpace(cfg.OpenWebCharset), "utf-8"),
 		openWebVersion:           firstNonEmptyString(strings.TrimSpace(cfg.OpenWebVersion), "2"),
 		httpClient:               &http.Client{Timeout: timeout},
@@ -459,20 +464,6 @@ func (c *hybridERPBridgeClient) GetSyncLogByID(ctx context.Context, id string) (
 	}
 	c.logger.Warn("erp_remote_sync_log_detail_failed_fallback_local", zap.Error(err))
 	return c.localFallback.GetSyncLogByID(ctx, id)
-}
-
-func (c *hybridERPBridgeClient) QueryOrderActionLogs(ctx context.Context, filter domain.ERPOrderActionLogFilter) (*domain.ERPOrderActionLogListResponse, error) {
-	if c.remote != nil {
-		result, err := c.remote.QueryOrderActionLogs(ctx, filter)
-		if err == nil {
-			return result, nil
-		}
-		return nil, err
-	}
-	if c.localFallback == nil {
-		return nil, fmt.Errorf("local fallback erp bridge client is unavailable")
-	}
-	return c.localFallback.QueryOrderActionLogs(ctx, filter)
 }
 
 func (c *hybridERPBridgeClient) UpsertProduct(ctx context.Context, payload domain.ERPProductUpsertPayload) (*domain.ERPProductUpsertResult, error) {
@@ -693,6 +684,32 @@ func (c *remoteERPBridgeClient) GetProductByID(ctx context.Context, id string) (
 	return nil, &erpBridgeRemoteProductNotFoundError{QueryID: id}
 }
 
+func (c *remoteERPBridgeClient) BatchCostProducts(ctx context.Context, ids []string) ([]*domain.ERPProduct, error) {
+	return c.BatchProductsBySKU(ctx, ids)
+}
+
+// BatchProductsBySKU uses the official exact-SKU query for read-only inspection.
+func (c *remoteERPBridgeClient) BatchProductsBySKU(ctx context.Context, ids []string) ([]*domain.ERPProduct, error) {
+	if len(ids) == 0 || len(ids) > 50 {
+		return nil, fmt.Errorf("ERP batch must contain 1-50 SKUs")
+	}
+	for _, id := range ids {
+		if strings.TrimSpace(id) == "" || strings.Contains(id, ",") {
+			return nil, fmt.Errorf("invalid SKU in ERP batch")
+		}
+	}
+	raw, _ := json.Marshal(map[string]string{"id": strings.Join(ids, ",")})
+	body, err := c.doRequestWithRetry(ctx, http.MethodPost, c.skuQueryPath, nil, raw, "jst_sku_query_by_id")
+	if err != nil {
+		return nil, err
+	}
+	rows, _, err := jstExtractSkuRows(body)
+	if err != nil {
+		return nil, err
+	}
+	return jstMapsToERPProducts(rows, ""), nil
+}
+
 func (c *remoteERPBridgeClient) QueryCombineSKUs(ctx context.Context, filter domain.JSTCombineSKUFilter) (*domain.JSTCombineSKUListResponse, error) {
 	if !strings.EqualFold(strings.TrimSpace(c.authMode), "openweb") {
 		return nil, fmt.Errorf("%w: remote erp combine sku query requires ERP_REMOTE_AUTH_MODE=openweb", ErrERPRemoteOpenWebAuthRequired)
@@ -749,21 +766,6 @@ func (c *remoteERPBridgeClient) GetSyncLogByID(ctx context.Context, id string) (
 		return nil, err
 	}
 	return decodeERPSyncLog(respBody)
-}
-
-func (c *remoteERPBridgeClient) QueryOrderActionLogs(ctx context.Context, filter domain.ERPOrderActionLogFilter) (*domain.ERPOrderActionLogListResponse, error) {
-	if !strings.EqualFold(strings.TrimSpace(c.authMode), "openweb") {
-		return nil, fmt.Errorf("%w: remote erp order action query requires ERP_REMOTE_AUTH_MODE=openweb", ErrERPRemoteOpenWebAuthRequired)
-	}
-	raw, err := json.Marshal(filter)
-	if err != nil {
-		return nil, fmt.Errorf("marshal jst order action query filter: %w", err)
-	}
-	respBody, err := c.doRequestWithRetry(ctx, http.MethodPost, c.orderActionQueryPath, nil, raw, "jst_order_action_query")
-	if err != nil {
-		return nil, err
-	}
-	return decodeERPOrderActionLogList(respBody, filter.PageIndex, filter.PageSize)
 }
 
 func (c *remoteERPBridgeClient) UpsertProduct(ctx context.Context, payload domain.ERPProductUpsertPayload) (*domain.ERPProductUpsertResult, error) {
@@ -848,6 +850,9 @@ func (c *remoteERPBridgeClient) doRequestWithRetry(ctx context.Context, method, 
 		respBody, err := c.doRequestOnce(ctx, method, requestPath, query, body, attempt, operation)
 		if err == nil {
 			return respBody, nil
+		}
+		if operation == "jst_history_cost_query" && c.authMode == "openweb" {
+			c.deferThrottledHistoryCost(err, attempt)
 		}
 		lastErr = err
 		if !isRetryableERPBridgeError(err) || attempt >= attempts {
@@ -952,6 +957,11 @@ func (c *remoteERPBridgeClient) doOpenWebRequest(ctx context.Context, method, re
 	if !strings.EqualFold(strings.TrimSpace(method), http.MethodPost) {
 		return nil, fmt.Errorf("remote erp openweb mode only supports POST requests")
 	}
+	if strings.TrimSpace(operation) == "jst_history_cost_query" {
+		if err := c.waitForHistoryCostRateLimit(ctx); err != nil {
+			return nil, err
+		}
+	}
 	bizPayload, err := buildERPRemoteOpenWebBiz(operation, body)
 	if err != nil {
 		return nil, err
@@ -1051,7 +1061,7 @@ func (c *remoteERPBridgeClient) doOpenWebRequest(ctx context.Context, method, re
 			Body:      strings.TrimSpace(string(respBody)),
 			URL:       target.String(),
 			Duration:  duration,
-			Retryable: false,
+			Retryable: isERPRemoteOpenWebRateLimit(openWebCode, openWebMsg),
 		}
 		c.logger.Warn("remote_erp_openweb_business_error",
 			zap.Int("attempt", attempt),
@@ -1082,6 +1092,49 @@ func (c *remoteERPBridgeClient) doOpenWebRequest(ctx context.Context, method, re
 		zap.Duration("duration", duration),
 	)
 	return respBody, nil
+}
+
+// Cool down the entire history client, including queued calls and the next
+// caller after retries are exhausted. The regular per-attempt sleep overlaps
+// this deadline; the two delays are not added together.
+func (c *remoteERPBridgeClient) deferThrottledHistoryCost(err error, attempt int) {
+	var business *erpBridgeOpenWebError
+	var status *erpBridgeHTTPError
+	if !(errors.As(err, &business) && business.Retryable) &&
+		!(errors.As(err, &status) && status.StatusCode == http.StatusTooManyRequests) {
+		return
+	}
+	until := time.Now().Add(time.Second << min(attempt-1, 3))
+	c.historyCostRateMu.Lock()
+	if until.After(c.historyCostNextRequest) {
+		c.historyCostNextRequest = until
+	}
+	c.historyCostRateMu.Unlock()
+}
+
+// Recheck the deadline after waking so an in-flight 199/200 or HTTP 429
+// can postpone already waiting requests. Never hold the lock while sleeping.
+func (c *remoteERPBridgeClient) waitForHistoryCostRateLimit(ctx context.Context) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		c.historyCostRateMu.Lock()
+		wait := time.Until(c.historyCostNextRequest)
+		if wait <= 0 {
+			c.historyCostNextRequest = time.Now().Add(erpHistoryCostMinInterval)
+			c.historyCostRateMu.Unlock()
+			return nil
+		}
+		c.historyCostRateMu.Unlock()
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
 }
 
 func (c *remoteERPBridgeClient) applyAuthHeaders(ctx context.Context, req *http.Request, method string, body []byte, requestPath string) error {
@@ -1194,6 +1247,20 @@ func isRetryableERPBridgeError(err error) bool {
 	return false
 }
 
+func isERPRemoteOpenWebRateLimit(code int, message string) bool {
+	message = strings.ToLower(strings.TrimSpace(message))
+	if strings.Contains(message, "调用频次超过限制") ||
+		strings.Contains(message, "调用太频繁") ||
+		strings.Contains(message, "rate limit") ||
+		strings.Contains(message, "too many requests") {
+		return true
+	}
+	// JST currently uses both 199 and 200 for throttling, but only treat those
+	// codes as transient when the message also identifies a frequency limit.
+	return (code == 199 || code == 200) &&
+		(strings.Contains(message, "频次") || strings.Contains(message, "频繁"))
+}
+
 func signERPRemoteOpenWeb(appSecret string, params map[string]string) string {
 	keys := make([]string, 0, len(params))
 	for key := range params {
@@ -1275,6 +1342,25 @@ func buildERPRemoteOpenWebBiz(operation string, rawBody []byte) (map[string]inte
 		}
 		payload = normalizeERPProductUpsertPayload(payload)
 		skuID := firstNonEmptyString(payload.SKUID, payload.SKUCode)
+		if payload.Operation == "cost_sync" {
+			if payload.CostPrice == nil {
+				return nil, fmt.Errorf("cost-only update requires cost_price")
+			}
+			return map[string]interface{}{"items": []map[string]interface{}{{"sku_id": skuID, "c_price": *payload.CostPrice, "cost_price": *payload.CostPrice}}}, nil
+		}
+		if payload.Operation == "product_management_image_sync" {
+			if skuID == "" || (payload.Pic == "" && payload.PicBig == "") {
+				return nil, fmt.Errorf("image-only update requires a SKU and an image field")
+			}
+			item := map[string]interface{}{"sku_id": skuID}
+			if payload.Pic != "" {
+				item["pic"] = payload.Pic
+			}
+			if payload.PicBig != "" {
+				item["pic_big"] = payload.PicBig
+			}
+			return map[string]interface{}{"items": []map[string]interface{}{item}}, nil
+		}
 		item := map[string]interface{}{
 			"sku_id": skuID,
 			"name":   firstNonEmptyString(payload.Name, payload.ProductName, payload.ProductShortName, payload.SKUCode),
@@ -1556,31 +1642,6 @@ func buildERPRemoteOpenWebBiz(operation string, rawBody []byte) (map[string]inte
 			return nil, fmt.Errorf("decode jst combine sku query filter: %w", err)
 		}
 		return buildJSTCombineSKUQueryBizFilter(filter), nil
-	case "jst_order_action_query":
-		var filter domain.ERPOrderActionLogFilter
-		if err := json.Unmarshal(rawBody, &filter); err != nil {
-			return nil, fmt.Errorf("decode jst order action query filter: %w", err)
-		}
-		biz := map[string]interface{}{}
-		if filter.PageIndex > 0 {
-			biz["page_index"] = filter.PageIndex
-		}
-		if filter.PageSize > 0 {
-			biz["page_size"] = filter.PageSize
-		}
-		if value := strings.TrimSpace(filter.ModifiedBegin); value != "" {
-			biz["modified_begin"] = value
-		}
-		if value := strings.TrimSpace(filter.ModifiedEnd); value != "" {
-			biz["modified_end"] = value
-		}
-		if value := strings.TrimSpace(filter.InternalOID); value != "" {
-			biz["o_id"] = value
-		}
-		if value := strings.TrimSpace(filter.ActionName); value != "" {
-			biz["action_name"] = value
-		}
-		return biz, nil
 	default:
 		trimmed := strings.TrimSpace(string(rawBody))
 		if trimmed == "" {

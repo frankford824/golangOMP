@@ -8,12 +8,20 @@
  */
 
 import http from '@/services/http'
+import type { CostSyncState } from '@/services/api/costManagementApi'
+export interface TaskCostSyncView {
+  state: CostSyncState | null
+  baseline: { revision: number; erp_cost: number | null } | null
+  erp_available: boolean
+  message: string
+}
 import type {
   TaskListParams,
   AssignTaskPayload,
   BusinessInfoPatch,
   SubmitDesignPayload,
 } from '@/services/apiTypes'
+import type { DesignDepartmentDashboard, DesignDepartmentDashboardParams, TaskOperationalOverview } from '@/types/dashboard'
 
 export interface TaskReferenceBatchDownloadItem {
   key: string
@@ -49,66 +57,68 @@ export interface TaskReferenceBatchDownloadResponse {
   data?: TaskReferenceBatchDownloadManifest
 }
 
-export interface TaskAiSummaryPerson {
-  role: string
-  name: string
-  id?: string
-  note?: string
+export interface AuditHandoverCandidateFilters {
+  keyword?: string
+  status?: 'PendingAudit' | ''
+  owner_org_team?: string
+  page?: number
+  page_size?: number
 }
 
-export interface TaskAiSummaryBlocker {
-  title: string
-  owner?: string
-  reason?: string
+export interface AuditHandoverCandidateItem {
+  task_id: number
+  task_no: string
+  sku_code?: string
+  primary_sku_code?: string
+  product_name?: string
+  task_status: 'PendingAudit' | string
+  owner_org_team?: string
+  current_handler_id?: number | null
+  current_handler_name?: string
+  updated_at: string
 }
 
-export interface TaskAiSummaryAction {
-  role: string
-  action: string
-  timing?: string
+export interface AuditHandoverCandidateListData {
+  items: AuditHandoverCandidateItem[]
+  pagination: {
+    page: number
+    page_size: number
+    total: number
+  }
+  eligible_count: number
+  selected_limit: number
 }
 
-export interface TaskAiSummaryTimelineItem {
-  time?: string
-  stage: string
-  actor?: string
-  summary: string
+export interface AuditHandoverCandidateListResponse {
+  data?: AuditHandoverCandidateListData
 }
 
-export interface TaskAiSummaryStuckPoint {
-  level: 'high' | 'medium' | 'low' | string
-  title: string
+export interface BatchAuditHandoverPayload {
+  mode: 'explicit' | 'all_matching'
+  task_ids?: number[]
+  filters?: AuditHandoverCandidateFilters
+  to_auditor_id: number
   reason: string
-  owner?: string
-  next_action?: string
+  current_judgement?: string
+  risk_remark?: string
 }
 
-export interface TaskAiSummarySkuAssetCost {
-  sku: string
-  asset_status?: string
-  erp_status?: string
-  cost_status?: string
-  note?: string
+export interface BatchAuditHandoverResultItem {
+  task_id: number
+  task_no?: string
+  status: 'success' | 'failed'
+  message?: string
+  handover_id?: number | null
 }
 
-export interface TaskAiSummaryResponse {
-  decision?: string
-  impact?: string
-  primary_blocker?: TaskAiSummaryBlocker | null
-  actions?: TaskAiSummaryAction[]
-  evidence?: string[]
-  headline?: string
-  current_status?: string
-  people?: TaskAiSummaryPerson[]
-  timeline?: TaskAiSummaryTimelineItem[]
-  stuck_points?: TaskAiSummaryStuckPoint[]
-  sku_asset_erp_cost?: TaskAiSummarySkuAssetCost[]
-  next_actions?: string[]
-  confidence?: 'high' | 'medium' | 'low' | string
-  raw_text?: string
-  generated_at?: string
-  model?: string
-  provider?: string
+export interface BatchAuditHandoverData {
+  success_count: number
+  failure_count: number
+  results: BatchAuditHandoverResultItem[]
+}
+
+export interface BatchAuditHandoverResponse {
+  data?: BatchAuditHandoverData
 }
 
 export interface TaskFilterActorOption {
@@ -122,19 +132,31 @@ export interface TaskFilterActorOption {
   last_used_at?: string | null
 }
 
+export interface TaskFilterOrgOption {
+  id: number
+  name: string
+  department_id?: number
+  department_name?: string
+  task_count?: number
+  last_used_at?: string | null
+}
+
 export interface TaskFilterOptionsResponse {
+  participants?: TaskFilterActorOption[]
   creators?: TaskFilterActorOption[]
   designers?: TaskFilterActorOption[]
+  auditors?: TaskFilterActorOption[]
+  owner_departments?: TaskFilterOrgOption[]
+  owner_teams?: TaskFilterOrgOption[]
 }
 
 // ─── 任务列表 / 详情 ──────────────────────────────────────────────────────────
 
 export const tasksApi = {
-  /**
-   * 获取任务列表
-   * GET /v1/tasks
-   * 权限：已登录用户
-   */
+  /** 按任务列表的可见范围和筛选条件统计各节点。 */
+  nodeCounts: (params: TaskListParams, signal?: AbortSignal) =>
+    http.get<{ data: Record<string, number> }>('/v1/tasks/node-counts', { params, signal }),
+
   list: (params?: TaskListParams, signal?: AbortSignal) =>
     http.get('/v1/tasks', { params, signal }),
 
@@ -147,27 +169,14 @@ export const tasksApi = {
     http.get<{ data?: TaskFilterOptionsResponse }>('/v1/tasks/filter-options', { signal }),
 
   /**
-   * 任务池列表（按模块领取）
-   * GET /v1/tasks/pool
+   * 获取运营主页权威全量统计快照。
+   * GET /v1/task-board/overview
    */
-  pool: (params?: TaskListParams, signal?: AbortSignal) =>
-    http.get('/v1/tasks/pool', { params, signal }),
+  operationalOverview: (signal?: AbortSignal) =>
+    http.get<{ data: TaskOperationalOverview }>('/v1/task-board/overview', { signal }),
 
-  /**
-   * 获取任务看板摘要（今日待办等汇总）
-   * GET /v1/task-board/summary
-   * 权限：已登录用户
-   */
-  boardSummary: (signal?: AbortSignal) =>
-    http.get('/v1/task-board/summary', { signal }),
-
-  /**
-   * 获取任务看板各队列明细
-   * GET /v1/task-board/queues
-   * 权限：已登录用户
-   */
-  boardQueues: (signal?: AbortSignal) =>
-    http.get('/v1/task-board/queues', { signal }),
+  designDepartmentDashboard: (params?: DesignDepartmentDashboardParams, signal?: AbortSignal) =>
+    http.get<{ data: DesignDepartmentDashboard }>('/v1/task-board/design-department', { params, signal }),
 
   /**
    * 获取单个任务详情（主读模型）
@@ -197,13 +206,6 @@ export const tasksApi = {
   getDetail: (id: string, signal?: AbortSignal) =>
     http.get(`/v1/tasks/${id}/detail`, { signal }),
 
-  generateAiSummary: (id: string, signal?: AbortSignal) =>
-    http.post<{ data?: TaskAiSummaryResponse }>(
-      `/v1/tasks/${encodeURIComponent(id)}/ai-summary`,
-      {},
-      { signal },
-    ),
-
   batchDownloadTaskReferences: (id: string, signal?: AbortSignal) =>
     http.post<TaskReferenceBatchDownloadResponse>(
       `/v1/tasks/${encodeURIComponent(id)}/reference-assets/batch-download`,
@@ -225,8 +227,11 @@ export const tasksApi = {
    * POST /v1/tasks
    * 权限：运营、管理员
    */
-  create: (payload: Record<string, unknown>, signal?: AbortSignal) =>
-    http.post('/v1/tasks', payload, { signal }),
+  create: (payload: Record<string, unknown>, signal?: AbortSignal, idempotencyKey?: string) =>
+    http.post('/v1/tasks', payload, {
+      signal,
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+    }),
 
   /**
    * 可选预展示：根据当前表单信息，向后端请求一组“将要使用”的 SKU 码。
@@ -251,6 +256,11 @@ export const tasksApi = {
    */
   cancel: (id: string, payload: Record<string, unknown>, signal?: AbortSignal) =>
     http.post(`/v1/tasks/${encodeURIComponent(id)}/cancel`, payload, { signal }),
+
+  restore: (id: string, payload: { reason: string; expected_workflow_revision: number }) =>
+    http.post<{ data: { task_status: 'InProgress' | 'PendingAssign'; workflow_revision: number } }>(
+      `/v1/tasks/${encodeURIComponent(id)}/restore`, payload,
+    ),
 
   /**
    * v0.6 对齐：2026-03-18 批量提醒
@@ -303,56 +313,8 @@ export const tasksApi = {
   submitRetouchModule: (id: string, signal?: AbortSignal) =>
     http.post(`/v1/tasks/${encodeURIComponent(id)}/modules/retouch/actions/submit`, {}, { signal }),
 
-  reassignModule: (
-    id: string,
-    moduleKey: string,
-    payload: Record<string, unknown>,
-    signal?: AbortSignal,
-  ) =>
-    http.post(
-      `/v1/tasks/${encodeURIComponent(id)}/modules/${encodeURIComponent(moduleKey)}/reassign`,
-      payload,
-      { signal },
-    ),
-
-  poolReassignModule: (
-    id: string,
-    moduleKey: string,
-    payload: Record<string, unknown>,
-    signal?: AbortSignal,
-  ) =>
-    http.post(
-      `/v1/tasks/${encodeURIComponent(id)}/modules/${encodeURIComponent(moduleKey)}/pool-reassign`,
-      payload,
-      { signal },
-    ),
-
   getCostOverrides: (id: string, signal?: AbortSignal) =>
     http.get(`/v1/tasks/${encodeURIComponent(id)}/cost-overrides`, { signal }),
-
-  reviewCostOverride: (
-    id: string,
-    eventId: string,
-    payload: Record<string, unknown>,
-    signal?: AbortSignal,
-  ) =>
-    http.post(
-      `/v1/tasks/${encodeURIComponent(id)}/cost-overrides/${encodeURIComponent(eventId)}/review`,
-      payload,
-      { signal },
-    ),
-
-  financeMarkCostOverride: (
-    id: string,
-    eventId: string,
-    payload: Record<string, unknown>,
-    signal?: AbortSignal,
-  ) =>
-    http.post(
-      `/v1/tasks/${encodeURIComponent(id)}/cost-overrides/${encodeURIComponent(eventId)}/finance-mark`,
-      payload,
-      { signal },
-    ),
 
   // ─── 设计提交 ──────────────────────────────────────────────────────────────
 
@@ -367,44 +329,20 @@ export const tasksApi = {
   submitDesign: (id: string, payload: SubmitDesignPayload, signal?: AbortSignal) =>
     http.post(`/v1/tasks/${id}/submit-design`, payload, { signal }),
 
-  /**
-   * 定制审核入口
-   * POST /v1/tasks/{id}/customization/review
-   */
-  submitCustomizationReview: (id: string, payload: Record<string, unknown>, signal?: AbortSignal) =>
-    http.post(`/v1/tasks/${id}/customization/review`, payload, { signal }),
+  replaceReference: (
+    id: string,
+    payload: { old_ref_id: string; new_asset_id: number },
+    signal?: AbortSignal,
+  ) => http.post(`/v1/tasks/${encodeURIComponent(id)}/references/replace`, payload, { signal }),
 
   // ─── 审核流程 ──────────────────────────────────────────────────────────────
 
-  /**
-   * 审核员领取审核任务
-   * POST /v1/tasks/{id}/audit/claim
-   * 权限：审核员
-   * 后端要求 stage 必填，与 openapi 一致：A=初审 / B=复审 / outsource_review=定制复核
-   */
-  auditClaim: (id: string, payload: { stage: string }, signal?: AbortSignal) =>
-    http.post(`/v1/tasks/${id}/audit/claim`, payload, { signal }),
-
-  /**
-   * 审核通过
-   * POST /v1/tasks/{id}/audit/approve
-   * 权限：审核员（已领取该任务）
-   * 后端要求 stage、next_status 必填（openapi required）
-   */
-  auditApprove: (
-    id: string,
-    payload: { stage: string; next_status: string; comment?: string },
-    signal?: AbortSignal,
-  ) => http.post(`/v1/tasks/${id}/audit/approve`, payload, { signal }),
-
-  /**
-   * 审核驳回
-   * POST /v1/tasks/{id}/audit/reject
-   * 权限：审核员（已领取该任务）
-   * 后端要求 stage（问题分类）、comment（审核说明）必填
-   */
-  auditReject: (id: string, payload: { stage: string; comment: string }, signal?: AbortSignal) =>
-    http.post(`/v1/tasks/${id}/audit/reject`, payload, { signal }),
+  changeAuditOwner: (id: string, payload: {
+    action: 'release' | 'reassign'
+    expected_workflow_revision: number
+    to_auditor_id?: number
+    reason?: string
+  }) => http.post('/v1/tasks/' + encodeURIComponent(id) + '/audit/ownership', payload),
 
   /**
    * 审核交班
@@ -422,6 +360,23 @@ export const tasksApi = {
   ) => http.post(`/v1/tasks/${id}/audit/handover`, payload, { signal }),
 
   /**
+   * 统一审核交班候选列表
+   * GET /v1/tasks/audit/handover-candidates
+   */
+  listAuditHandoverCandidates: (params?: AuditHandoverCandidateFilters, signal?: AbortSignal) =>
+    http.get<AuditHandoverCandidateListResponse>('/v1/tasks/audit/handover-candidates', {
+      params,
+      signal,
+    }),
+
+  /**
+   * 统一审核交班批量提交
+   * POST /v1/tasks/audit/handover-batch
+   */
+  batchAuditHandover: (payload: BatchAuditHandoverPayload, signal?: AbortSignal) =>
+    http.post<BatchAuditHandoverResponse>('/v1/tasks/audit/handover-batch', payload, { signal }),
+
+  /**
    * 任务交班记录列表
    * GET /v1/tasks/{id}/audit/handovers
    */
@@ -434,81 +389,6 @@ export const tasksApi = {
    */
   auditTakeover: (id: string, payload: { handover_id: number }, signal?: AbortSignal) =>
     http.post(`/v1/tasks/${id}/audit/takeover`, payload, { signal }),
-
-  /**
-   * 审核转交
-   * POST /v1/tasks/{id}/audit/transfer
-   */
-  auditTransfer: (
-    id: string,
-    payload: { to_auditor_id: number; reason?: string },
-    signal?: AbortSignal,
-  ) => http.post(`/v1/tasks/${id}/audit/transfer`, payload, { signal }),
-
-  /**
-   * @deprecated 新逻辑请改用 /v1/customization-jobs*。
-   * 任务下创建定制单（任务需处于 PendingOutsource，API 路径仍为 outsource）
-   * POST /v1/tasks/{id}/outsource
-   */
-  createTaskOutsource: (
-    id: string,
-    payload: {
-      operator_id: number
-      vendor_name: string
-      outsource_type: string
-      delivery_requirement?: string
-      settlement_note?: string
-    },
-    signal?: AbortSignal,
-  ) => http.post(`/v1/tasks/${id}/outsource`, payload, { signal }),
-
-  // ─── 仓库流程 ──────────────────────────────────────────────────────────────
-
-  /**
-   * 仓库准备（将任务推进到待仓库接收队列）
-   * POST /v1/tasks/{id}/warehouse/prepare
-   */
-  warehousePrepare: (id: string, payload: Record<string, unknown> = {}, signal?: AbortSignal) =>
-    http.post(`/v1/tasks/${id}/warehouse/prepare`, payload, { signal }),
-
-  /**
-   * 仓库接收（标记已收到实物）
-   * POST /v1/tasks/{id}/warehouse/receive
-   * 权限：仓库员
-   */
-  warehouseReceive: (id: string, payload: Record<string, unknown> = {}, signal?: AbortSignal) =>
-    http.post(`/v1/tasks/${id}/warehouse/receive`, payload, { signal }),
-
-  /**
-   * 仓库驳回
-   * POST /v1/tasks/{id}/warehouse/reject
-   */
-  warehouseReject: (
-    id: string,
-    payload: {
-      reject_reason?: string
-      reject_category?: string
-      remark?: string
-      receiver_id?: number
-    },
-    signal?: AbortSignal,
-  ) => http.post(`/v1/tasks/${id}/warehouse/reject`, payload, { signal }),
-
-  /**
-   * 仓库完成（确认入库完成）
-   * POST /v1/tasks/{id}/warehouse/complete
-   * 权限：仓库员
-   */
-  warehouseComplete: (id: string, payload: Record<string, unknown> = {}, signal?: AbortSignal) =>
-    http.post(`/v1/tasks/${id}/warehouse/complete`, payload, { signal }),
-
-  /**
-   * 正式关单（仓库完成后的 PendingClose → Closed/Completed）
-   * POST /v1/tasks/{id}/close
-   * 要求任务处于 PendingClose；readiness 失败时 409 + cannot_close_reasons
-   */
-  closeTask: (id: string, payload: Record<string, unknown> = {}, signal?: AbortSignal) =>
-    http.post(`/v1/tasks/${id}/close`, payload, { signal }),
 
   // ─── 业务信息 ──────────────────────────────────────────────────────────────
 
@@ -532,14 +412,14 @@ export const tasksApi = {
 
   /**
    * GET /v1/tasks/{id}/product-info
-   * 权限：Ops/Designer/Audit_A/Audit_B/Warehouse/Outsource/Admin
+   * 权限由后端显式 capability 与稳定组织范围决定。
    */
   getProductInfo: (id: string, signal?: AbortSignal) =>
     http.get(`/v1/tasks/${id}/product-info`, { signal }),
 
   /**
    * PATCH /v1/tasks/{id}/product-info
-   * 权限：Ops/Warehouse/Admin；设计/审核/外协仅可读
+   * 权限由后端显式 capability 与稳定组织范围决定。
    * 局部编辑仅提交变更字段
    */
   patchProductInfo: (id: string, patch: Record<string, unknown>, signal?: AbortSignal) =>
@@ -547,14 +427,14 @@ export const tasksApi = {
 
   /**
    * GET /v1/tasks/{id}/cost-info
-   * 权限：Ops/Designer/Audit_A/Audit_B/Warehouse/Outsource/Admin
+   * 权限由后端显式 capability 与稳定组织范围决定。
    */
   getCostInfo: (id: string, signal?: AbortSignal) =>
     http.get(`/v1/tasks/${id}/cost-info`, { signal }),
 
   /**
    * PATCH /v1/tasks/{id}/cost-info
-   * 权限：Ops/Warehouse/Admin；设计/审核/外协仅可读
+   * 权限由后端显式 capability 与稳定组织范围决定。
    * 局部编辑仅提交变更字段
    */
   patchCostInfo: (id: string, patch: Record<string, unknown>, signal?: AbortSignal) =>
@@ -567,28 +447,15 @@ export const tasksApi = {
   patchSkuItemCostInfo: (id: string, skuItemId: number | string, patch: Record<string, unknown>, signal?: AbortSignal) =>
     http.patch(`/v1/tasks/${id}/sku-items/${skuItemId}/cost-info`, patch, { signal }),
 
+  getSkuItemCostSync: (id: string, skuItemId: number | string, refresh = false) =>
+    http.get<{ data: TaskCostSyncView }>(`/v1/tasks/${id}/sku-items/${skuItemId}/cost-sync`, { params: { refresh } }),
+
   /**
    * POST /v1/tasks/{id}/cost-quote/preview
-   * 权限：Ops/Warehouse/Admin；设计/审核/外协不可调用
+   * 权限由后端显式 capability 与稳定组织范围决定。
    */
   costQuotePreview: (id: string, payload: Record<string, unknown>, signal?: AbortSignal) =>
     http.post(`/v1/tasks/${id}/cost-quote/preview`, payload, { signal }),
-
-  // ─── 采购任务 procurement 记录（OpenAPI: PATCH + advance）──────────────────
-
-  /**
-   * 创建/更新采购任务 procurement 草稿
-   * PATCH /v1/tasks/{id}/procurement
-   */
-  patchTaskProcurement: (id: string, payload: Record<string, unknown>, signal?: AbortSignal) =>
-    http.patch(`/v1/tasks/${id}/procurement`, payload, { signal }),
-
-  /**
-   * 采购生命周期推进：prepare | start | complete | reopen
-   * POST /v1/tasks/{id}/procurement/advance
-   */
-  advanceTaskProcurement: (id: string, payload: Record<string, unknown>, signal?: AbortSignal) =>
-    http.post(`/v1/tasks/${id}/procurement/advance`, payload, { signal }),
 
   /**
    * 批量 SKU 子项编辑（后端待补充正式契约）
@@ -622,31 +489,4 @@ export const tasksApi = {
    */
   retryFiling: (id: string, signal?: AbortSignal) =>
     http.post(`/v1/tasks/${id}/filing/retry`, {}, { signal }),
-}
-
-// ─── 向后兼容：保留旧的函数式导出（供 Pinia store 直接调用）──────────────────
-// 这些函数在后续重构 store 时可逐步移除
-
-/** @deprecated 请使用 tasksApi.list */
-export async function fetchTaskList(params?: TaskListParams) {
-  const res = await tasksApi.list(params)
-  return res.data
-}
-
-/** @deprecated 请使用 tasksApi.getById */
-export async function fetchTaskById(id: string) {
-  const res = await tasksApi.getById(id)
-  return res.data
-}
-
-/** @deprecated 请使用 tasksApi.create */
-export async function createTask(payload: Record<string, unknown>) {
-  const res = await tasksApi.create(payload)
-  return res.data
-}
-
-/** @deprecated 请使用 tasksApi.patchBusinessInfo */
-export async function updateTask(id: string, patch: BusinessInfoPatch) {
-  const res = await tasksApi.patchBusinessInfo(id, patch)
-  return res.data
 }

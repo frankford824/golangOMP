@@ -151,6 +151,9 @@ func (s *taskService) TriggerFiling(ctx context.Context, p TriggerTaskFilingPara
 	}
 	payloadHash := sha256Hex(hashPayloadJSON)
 	previousHash := strings.TrimSpace(detail.LastFilingPayloadHash)
+	if s.costSyncNotify != nil && sameFilingBusinessIgnoringCost(detail.LastFilingPayloadJSON, payloads) {
+		previousHash = payloadHash
+	}
 	detail.FilingTriggerSource = string(p.Source)
 	detail.LastFilingPayloadHash = payloadHash
 	detail.LastFilingPayloadJSON = string(payloadJSON)
@@ -221,6 +224,7 @@ func (s *taskService) TriggerFiling(ctx context.Context, p TriggerTaskFilingPara
 	if err := s.persistTaskFilingState(ctx, task, detail, p.OperatorID, p.Source, summary.LastResult, summary.LastCallLog, summary.ItemResults, attempted, ""); err != nil {
 		return nil, infraError("persist filing attempt result", err)
 	}
+	s.afterTaskFilingPersisted(task, detail, summary.ItemResults)
 	return s.buildTaskFilingStatusView(ctx, task, detail)
 }
 
@@ -231,6 +235,14 @@ func (s *taskService) triggerFilingBestEffort(ctx context.Context, p TriggerTask
 		}
 		log.Printf("task_filing_trigger_skipped reason=%s task_id=%d source=%s force=%t err=%s", strings.TrimSpace(reason), p.TaskID, p.Source, p.Force, appErr.Message)
 	}
+}
+
+func (s *taskService) triggerFilingBestEffortAsync(p TriggerTaskFilingParams, reason string) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		s.triggerFilingBestEffort(ctx, p, reason)
+	}()
 }
 
 func (s *taskService) buildTaskERPBridgeFilingPayloads(ctx context.Context, task *domain.Task, detail *domain.TaskDetail, operatorID int64, remark, source string, force bool, targetSKUItemIDs []int64) ([]taskFilingPayload, []string, string, *domain.AppError) {
@@ -350,6 +362,11 @@ func (s *taskService) performERPBridgeFilingPayload(ctx context.Context, taskID,
 	if s.erpBridgeSvc == nil {
 		return nil, nil, "", domain.NewAppError(domain.ErrCodeInternalError, "erp bridge filing is not configured", nil)
 	}
+	if s.erpProductImages != nil {
+		// Product filing may be retried independently. It must never overwrite
+		// a published SKU image with a transient upload link or a task cover.
+		payload.Pic, payload.PicBig, payload.SKUPic = "", "", ""
+	}
 	requestPayload, err := json.Marshal(payload)
 	if err != nil {
 		return nil, nil, "", infraError("marshal erp bridge filing payload", err)
@@ -378,6 +395,12 @@ func (s *taskService) performERPBridgeFilingPayload(ctx context.Context, taskID,
 		return nil, callLogID, "", infraError("update erp bridge filing call log", err)
 	}
 	s.traceERPProductUpsertBestEffort(ctx, taskID, skuItemID, payload, callLogID, result, domain.IntegrationCallStatusSucceeded, "")
+	if s.erpProductImages != nil {
+		sku := firstNonEmptyString(payload.SKUID, payload.SKUCode)
+		if err := s.erpProductImages.Schedule(ctx, sku); err != nil {
+			log.Printf("erp_product_image_schedule_failed sku=%s error=%v", sku, err)
+		}
+	}
 	return result, callLogID, "", nil
 }
 
@@ -443,7 +466,7 @@ func buildTaskERPBridgeProductUpsertPayload(task *domain.Task, detail *domain.Ta
 		CategoryName:     categoryName,
 		SPrice:           sPrice,
 		Remark:           strings.TrimSpace(remark),
-		CostPrice:        erpCostPriceForFiling(detail.CostPrice),
+		CostPrice:        confirmedERPCostPrice(detail.CostPrice, detail.RequiresManualReview, detail.ManualCostOverride),
 		Operation:        "product_profile_upsert",
 		SKUImmutable:     &skuImmutable,
 		Source:           strings.TrimSpace(source),
@@ -469,7 +492,7 @@ func buildTaskERPBridgeProductUpsertPayload(task *domain.Task, detail *domain.Ta
 			Height:       cloneFloat64Ptr(detail.Height),
 			Area:         cloneFloat64Ptr(detail.Area),
 			Quantity:     cloneInt64Ptr(detail.Quantity),
-			CostPrice:    erpCostPriceForFiling(detail.CostPrice),
+			CostPrice:    confirmedERPCostPrice(detail.CostPrice, detail.RequiresManualReview, detail.ManualCostOverride),
 		},
 	}
 	if task.TaskType == domain.TaskTypeOriginalProductDevelopment {
@@ -488,6 +511,27 @@ func buildBatchSKUItemERPBridgeProductUpsertPayload(task *domain.Task, detail *d
 	if task == nil || detail == nil || item == nil {
 		return domain.ERPProductUpsertPayload{}, domain.NewAppError(domain.ErrCodeInvalidRequest, "task, task_detail, and sku item are required", nil)
 	}
+	// A maintained SKU's specifications take precedence over the shared task
+	// header. Never resend another batch member's dimensions after a correction.
+	shadow := *detail
+	if w, h, a := taskSKUItemVariantDimensions(item); w != nil || h != nil || a != nil {
+		if w != nil {
+			shadow.Width = w
+		}
+		if h != nil {
+			shadow.Height = h
+		}
+		if a != nil {
+			shadow.Area = a
+		}
+	}
+	if text := taskSKUItemVariantString(item, "size_text"); text != "" {
+		shadow.SizeText = text
+	}
+	if text := taskSKUItemVariantString(item, "spec_text"); text != "" {
+		shadow.SpecText = text
+	}
+	detail = &shadow
 	skuCode := strings.TrimSpace(item.SKUCode)
 	if skuCode == "" {
 		return domain.ERPProductUpsertPayload{}, domain.NewAppError(domain.ErrCodeInvalidRequest, "batch filing requires sku_code", map[string]interface{}{"task_id": task.ID, "sequence_no": item.SequenceNo})
@@ -521,7 +565,7 @@ func buildBatchSKUItemERPBridgeProductUpsertPayload(task *domain.Task, detail *d
 		CategoryCode:     categoryCode,
 		CategoryName:     categoryName,
 		SPrice:           sPrice,
-		CostPrice:        erpCostPriceForFiling(item.CostPrice),
+		CostPrice:        confirmedERPCostPrice(item.CostPrice, item.RequiresManualReview, item.ManualCostOverride),
 		Remark:           strings.TrimSpace(remark),
 		Operation:        "product_profile_upsert",
 		Source:           strings.TrimSpace(source),
@@ -547,7 +591,7 @@ func buildBatchSKUItemERPBridgeProductUpsertPayload(task *domain.Task, detail *d
 			Height:       cloneFloat64Ptr(detail.Height),
 			Area:         cloneFloat64Ptr(detail.Area),
 			Quantity:     cloneInt64Ptr(item.Quantity),
-			CostPrice:    erpCostPriceForFiling(item.CostPrice),
+			CostPrice:    confirmedERPCostPrice(item.CostPrice, item.RequiresManualReview, item.ManualCostOverride),
 		},
 	}
 	return normalizeERPProductUpsertPayload(payload), nil
@@ -759,11 +803,19 @@ func (s *taskService) persistTaskFilingState(
 	skippedReason string,
 ) error {
 	if err := s.txRunner.RunInTx(ctx, func(tx repo.Tx) error {
-		if err := s.taskRepo.UpdateDetailBusinessInfo(ctx, tx, detail); err != nil {
-			return err
-		}
-		if err := s.syncSingleSKUItemCostProjectionFromDetail(ctx, tx, task, detail); err != nil {
-			return err
+		if writer, ok := s.taskRepo.(interface {
+			UpdateDetailFilingOnly(context.Context, repo.Tx, *domain.TaskDetail) error
+		}); ok {
+			if err := writer.UpdateDetailFilingOnly(ctx, tx, detail); err != nil {
+				return err
+			}
+		} else {
+			if err := s.taskRepo.UpdateDetailBusinessInfo(ctx, tx, detail); err != nil {
+				return err
+			}
+			if err := s.syncSingleSKUItemCostProjectionFromDetail(ctx, tx, task, detail); err != nil {
+				return err
+			}
 		}
 		if len(itemResults) > 0 && isBatchNewProductTask(task) {
 			if updater, ok := s.taskRepo.(taskSKUItemSingleFilingProjectionUpdater); ok {
@@ -841,6 +893,73 @@ func (s *taskService) refreshProductManagementReadModelAfterFiling(ctx context.C
 	if appErr := s.productManagementCloseSyncer.RefreshReadModelNow(ctx); appErr != nil {
 		log.Printf("product_management_read_model_refresh_after_filing_failed task_id=%d err=%s", task.ID, appErr.Message)
 	}
+}
+
+func (s *taskService) afterTaskFilingPersisted(task *domain.Task, detail *domain.TaskDetail, itemResults []taskFilingItemResult) {
+	if s == nil || task == nil || detail == nil || s.notifications == nil {
+		return
+	}
+	notifier, ok := s.notifications.(taskSKUSyncFailureNotificationService)
+	if !ok {
+		return
+	}
+	scope := fmt.Sprintf("task_sku_sync_failed:v1:filing:%d", task.ID)
+	if detail.FilingStatus == domain.FilingStatusFiled {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if err := notifier.ClearNotificationDedupeScope(ctx, scope); err != nil {
+				log.Printf("task_filing_notification_dedupe_clear_failed task_id=%d err=%v", task.ID, err)
+			}
+		}()
+		return
+	}
+	if detail.FilingStatus != domain.FilingStatusFilingFailed {
+		return
+	}
+	if !detail.ERPSyncRequired {
+		return
+	}
+	req := domain.SKUSyncFailureNotificationRequest{
+		Source:         domain.SKUSyncFailureSourceTaskFiling,
+		TaskID:         task.ID,
+		TaskNo:         task.TaskNo,
+		ERPSyncVersion: detail.ERPSyncVersion,
+		Summary:        detail.FilingErrorMessage,
+		FailureItems:   taskFilingFailureItems(task, detail, itemResults),
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := notifier.NotifyTaskSKUSyncFailure(ctx, req); err != nil {
+			log.Printf("task_filing_failure_notification_failed task_id=%d err=%v", req.TaskID, err)
+		}
+	}()
+}
+
+func taskFilingFailureItems(task *domain.Task, detail *domain.TaskDetail, itemResults []taskFilingItemResult) []domain.SKUSyncFailureItem {
+	items := make([]domain.SKUSyncFailureItem, 0, len(itemResults))
+	for _, result := range itemResults {
+		if result.Succeeded || result.Pending {
+			continue
+		}
+		if strings.TrimSpace(result.Failure) == "" {
+			continue
+		}
+		items = append(items, domain.SKUSyncFailureItem{
+			SKUItemID: result.SKUItemID,
+			SKUCode:   result.SKUCode,
+			Error:     result.Failure,
+		})
+	}
+	if len(items) > 0 {
+		return items
+	}
+	return []domain.SKUSyncFailureItem{{
+		SKUCode:     task.SKUCode,
+		ProductName: task.ProductNameSnapshot,
+		Error:       detail.FilingErrorMessage,
+	}}
 }
 
 func (s *taskService) syncSingleSKUItemCostProjectionFromDetail(ctx context.Context, tx repo.Tx, task *domain.Task, detail *domain.TaskDetail) error {
@@ -968,6 +1087,36 @@ func normalizeTaskFilingPayloadForHash(payload taskFilingPayload) domain.ERPProd
 		normalized.TaskContext = &ctxCopy
 	}
 	return normalized
+}
+func sameFilingBusinessIgnoringCost(previous string, current []taskFilingPayload) bool {
+	if strings.TrimSpace(previous) == "" {
+		return false
+	}
+	var envelope struct {
+		Items []domain.ERPProductUpsertPayload `json:"items"`
+	}
+	if json.Unmarshal([]byte(previous), &envelope) != nil {
+		return false
+	}
+	old := envelope.Items
+	if old == nil {
+		var item domain.ERPProductUpsertPayload
+		if json.Unmarshal([]byte(previous), &item) != nil {
+			return false
+		}
+		old = []domain.ERPProductUpsertPayload{item}
+	}
+	if len(old) != len(current) {
+		return false
+	}
+	for i, p := range current {
+		a, _ := json.Marshal(omitCost(normalizeTaskFilingPayloadForHash(taskFilingPayload{Payload: old[i]})))
+		b, _ := json.Marshal(omitCost(normalizeTaskFilingPayloadForHash(p)))
+		if !bytes.Equal(a, b) {
+			return false
+		}
+	}
+	return true
 }
 
 func normalizeTaskFilingPayloadsForHash(payloads []taskFilingPayload) interface{} {

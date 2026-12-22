@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
@@ -46,10 +47,12 @@ type CompleteTaskAssetUploadSessionParams struct {
 }
 
 type CancelTaskAssetUploadSessionParams struct {
-	TaskID      int64
-	SessionID   string
-	CancelledBy int64
-	Remark      string
+	TaskID       int64
+	SessionID    string
+	CancelledBy  int64
+	Remark       string
+	OSSUploadID  string
+	OSSObjectKey string
 }
 
 type ListAssetResourcesParams struct {
@@ -73,6 +76,20 @@ type CompleteTaskAssetUploadSessionResult struct {
 	Version *domain.DesignAssetVersion `json:"version"`
 }
 
+type ReplaceTaskReferenceParams struct {
+	TaskID     int64
+	OldRefID   string
+	NewAssetID int64
+	ReplacedBy int64
+}
+
+type ReplaceTaskReferenceResult struct {
+	TaskID     int64  `json:"task_id"`
+	OldRefID   string `json:"old_ref_id"`
+	NewRefID   string `json:"new_ref_id"`
+	NewAssetID int64  `json:"new_asset_id"`
+}
+
 type TaskAssetCenterService interface {
 	ListAssetResources(ctx context.Context, params ListAssetResourcesParams) ([]*domain.DesignAsset, *domain.AppError)
 	GetAsset(ctx context.Context, assetID int64) (*domain.DesignAsset, *domain.AppError)
@@ -80,6 +97,8 @@ type TaskAssetCenterService interface {
 	ListVersions(ctx context.Context, taskID, assetID int64) ([]*domain.DesignAssetVersion, *domain.AppError)
 	GetAssetDownloadInfoByID(ctx context.Context, assetID int64) (*domain.AssetDownloadInfo, *domain.AppError)
 	GetAssetPreviewInfoByID(ctx context.Context, assetID int64) (*domain.AssetDownloadInfo, *domain.AppError)
+	GetTaskAssetDownloadInfoByID(ctx context.Context, taskAssetID int64) (*domain.AssetDownloadInfo, *domain.AppError)
+	GetTaskAssetPreviewInfoByID(ctx context.Context, taskAssetID int64) (*domain.AssetDownloadInfo, *domain.AppError)
 	GetAssetDownloadInfo(ctx context.Context, taskID, assetID int64) (*domain.AssetDownloadInfo, *domain.AppError)
 	GetVersionDownloadInfo(ctx context.Context, taskID, assetID, versionID int64) (*domain.AssetDownloadInfo, *domain.AppError)
 	GetUploadSessionByID(ctx context.Context, sessionID string) (*domain.UploadSession, *domain.AppError)
@@ -91,6 +110,7 @@ type TaskAssetCenterService interface {
 	CompleteUploadSession(ctx context.Context, params CompleteTaskAssetUploadSessionParams) (*CompleteTaskAssetUploadSessionResult, *domain.AppError)
 	CancelUploadSessionByID(ctx context.Context, params CancelTaskAssetUploadSessionParams) (*domain.UploadSession, *domain.AppError)
 	CancelUploadSession(ctx context.Context, params CancelTaskAssetUploadSessionParams) (*domain.UploadSession, *domain.AppError)
+	ReplaceTaskReference(ctx context.Context, params ReplaceTaskReferenceParams) (*ReplaceTaskReferenceResult, *domain.AppError)
 	BuildTaskReferenceBatchDownloadManifest(ctx context.Context, taskID int64, actorID int64) (*TaskReferenceBatchDownloadManifest, *domain.AppError)
 	EnsureDerivedPreviewAssets(ctx context.Context, taskID, sourceAssetID, actorID int64) *domain.AppError
 }
@@ -102,6 +122,7 @@ type taskAssetCenterService struct {
 	uploadRequestRepo         repo.UploadRequestRepo
 	assetStorageRefRepo       repo.AssetStorageRefRepo
 	taskEventRepo             repo.TaskEventRepo
+	auditV7Repo               repo.AuditV7Repo
 	taskModuleRepo            repo.TaskModuleRepo
 	customizationJobRepo      repo.CustomizationJobRepo
 	txRunner                  repo.TxRunner
@@ -111,25 +132,71 @@ type taskAssetCenterService struct {
 	runAsyncFn                func(func())
 	derivedPreviewGracePeriod time.Duration
 	previewRenderer           AssetPreviewRenderer
-	dataScopeResolver         DataScopeResolver
-	scopeUserRepo             repo.UserRepo
+	derivedPreviewSlots       chan struct{}
+	derivedPreviewMu          sync.Mutex
+	derivedPreviewInflight    map[string]struct{}
 	userDisplayNameResolver   UserDisplayNameResolver
-	workflowRules             designSubmissionWorkflowEngine
 	retouchRequirementRepo    repo.TaskRetouchRequirementRepo
 	referenceFileRefFlatRepo  repo.ReferenceFileRefFlatRepo
+	mediaJobs                 repo.AssetMediaJobRepo
+	strictMediaPreviews       bool
 }
 
 const (
 	taskAssetVersionUniqueKey        = "uq_task_assets_task_version"
 	assetVersionRaceRetryDenyCode    = "asset_version_race_retry"
 	assetVersionReplacementRetention = 15 * 24 * time.Hour
+	taskAssetStagingRetention        = 7 * 24 * time.Hour
+	taskAssetUploadMaxFileSizeBytes  = int64(10 * 1024 * 1024 * 1024)
+	taskAssetUploadMaxFileSizeLabel  = "10GB"
+	taskAssetSinglePartThreshold     = int64(10 * 1024 * 1024)
 )
 
 type taskAssetVersionSupersedeRepo interface {
 	MarkAssetVersionSuperseded(ctx context.Context, tx repo.Tx, versionID, supersededByVersionID int64, supersededAt, cleanupAfterAt time.Time) error
 }
 
+type taskAssetBindingStagingRepo interface {
+	MarkBindingStaged(ctx context.Context, tx repo.Tx, taskAssetID, taskID, actorID int64, scopeSKUCode string, retouchRequirementID *int64, role, uploadSessionID string, expiresAt time.Time) error
+}
+
+type stagedTaskAssetPreviewAccessRepo interface {
+	GetStagedPreviewAccessByDesignAssetID(ctx context.Context, assetID int64) (*domain.StagedTaskAssetPreviewAccess, error)
+}
+
+type boundRevisionTaskAssetRepo interface {
+	GetBoundRevisionTaskAssetByID(ctx context.Context, taskAssetID int64) (*domain.TaskAsset, error)
+}
+
+type uploadRequestForUpdateRepo interface {
+	GetByRequestIDForUpdate(ctx context.Context, tx repo.Tx, requestID string) (*domain.UploadRequest, error)
+}
+
+type designAssetForUpdateRepo interface {
+	GetByIDForUpdate(ctx context.Context, tx repo.Tx, id int64) (*domain.DesignAsset, error)
+}
+
+type taskAssetForUpdateRepo interface {
+	GetByIDForUpdate(ctx context.Context, tx repo.Tx, id int64) (*domain.TaskAsset, error)
+}
+
+type taskLevelReferenceReplaceRepo interface {
+	ReplaceTaskLevelReference(ctx context.Context, tx repo.Tx, taskID int64, oldRefID, newRefID string) error
+}
+
+type taskForUpdateRepo interface {
+	GetByIDForUpdate(ctx context.Context, tx repo.Tx, id int64) (*domain.Task, error)
+}
+
+type taskModuleForUpdateRepo interface {
+	GetByTaskAndKeyForUpdate(ctx context.Context, tx repo.Tx, taskID int64, moduleKey string) (*domain.TaskModule, error)
+}
+
 type TaskAssetCenterServiceOption func(*taskAssetCenterService)
+
+func WithTaskAssetMediaJobs(jobs repo.AssetMediaJobRepo, strict bool) TaskAssetCenterServiceOption {
+	return func(s *taskAssetCenterService) { s.mediaJobs = jobs; s.strictMediaPreviews = strict }
+}
 
 func NewTaskAssetCenterService(
 	taskRepo repo.TaskRepo,
@@ -157,6 +224,8 @@ func NewTaskAssetCenterService(
 		},
 		derivedPreviewGracePeriod: 3 * time.Second,
 		previewRenderer:           NewExternalAssetPreviewRenderer(),
+		derivedPreviewSlots:       make(chan struct{}, 2),
+		derivedPreviewInflight:    make(map[string]struct{}),
 	}
 	for _, opt := range options {
 		opt(svc)
@@ -188,27 +257,9 @@ func WithTaskAssetCenterCustomizationJobRepo(customizationJobRepo repo.Customiza
 	}
 }
 
-func WithTaskAssetCenterDataScopeResolver(resolver DataScopeResolver) TaskAssetCenterServiceOption {
-	return func(s *taskAssetCenterService) {
-		s.dataScopeResolver = resolver
-	}
-}
-
-func WithTaskAssetCenterScopeUserRepo(userRepo repo.UserRepo) TaskAssetCenterServiceOption {
-	return func(s *taskAssetCenterService) {
-		s.scopeUserRepo = userRepo
-	}
-}
-
 func WithTaskAssetCenterUserDisplayNameResolver(resolver UserDisplayNameResolver) TaskAssetCenterServiceOption {
 	return func(s *taskAssetCenterService) {
 		s.userDisplayNameResolver = resolver
-	}
-}
-
-func WithTaskAssetCenterBlueprintRuleEngine(rules designSubmissionWorkflowEngine) TaskAssetCenterServiceOption {
-	return func(s *taskAssetCenterService) {
-		s.workflowRules = rules
 	}
 }
 
@@ -224,8 +275,14 @@ func WithTaskAssetCenterReferenceFileRefFlatRepo(referenceFileRefFlatRepo repo.R
 	}
 }
 
+func WithTaskAssetCenterAuditRepo(auditV7Repo repo.AuditV7Repo) TaskAssetCenterServiceOption {
+	return func(s *taskAssetCenterService) {
+		s.auditV7Repo = auditV7Repo
+	}
+}
+
 func (s *taskAssetCenterService) taskActionAuthorizer() *taskActionAuthorizer {
-	return newTaskActionAuthorizer(s.dataScopeResolver, s.scopeUserRepo)
+	return newTaskActionAuthorizer()
 }
 
 func isTaskAssetVersionConflict(err error) bool {
@@ -283,7 +340,11 @@ func (s *taskAssetCenterService) ListAssetResources(ctx context.Context, params 
 		filter.AssetType = &normalized
 	}
 	if params.TaskID != nil {
-		if _, appErr := s.requireTask(ctx, *params.TaskID); appErr != nil {
+		task, appErr := s.requireTask(ctx, *params.TaskID)
+		if appErr != nil {
+			return nil, appErr
+		}
+		if appErr := authorizeTaskAssetList(ctx, task); appErr != nil {
 			return nil, appErr
 		}
 	}
@@ -352,15 +413,71 @@ func (s *taskAssetCenterService) GetAssetDownloadInfoByID(ctx context.Context, a
 }
 
 func (s *taskAssetCenterService) GetAssetPreviewInfoByID(ctx context.Context, assetID int64) (*domain.AssetDownloadInfo, *domain.AppError) {
-	asset, appErr := s.GetAsset(ctx, assetID)
+	return s.getAssetPreviewInfoByID(ctx, assetID, false)
+}
+
+func (s *taskAssetCenterService) GetAssetThumbnailInfoByID(ctx context.Context, assetID int64) (*domain.AssetDownloadInfo, *domain.AppError) {
+	return s.getAssetPreviewInfoByID(ctx, assetID, true)
+}
+
+func (s *taskAssetCenterService) getAssetPreviewInfoByID(ctx context.Context, assetID int64, thumbnail bool) (*domain.AssetDownloadInfo, *domain.AppError) {
+	asset, appErr := s.requireDesignAssetByID(ctx, assetID)
 	if appErr != nil {
 		return nil, appErr
+	}
+	if asset.AssetType == domain.TaskAssetTypeDefaultStyle {
+		return nil, domain.ErrNotFound
+	}
+	task, appErr := s.requireTask(ctx, asset.TaskID)
+	if appErr != nil {
+		return nil, appErr
+	}
+
+	var stagedAccess *domain.StagedTaskAssetPreviewAccess
+	if accessRepo, ok := s.taskAssetRepo.(stagedTaskAssetPreviewAccessRepo); ok {
+		var err error
+		stagedAccess, err = accessRepo.GetStagedPreviewAccessByDesignAssetID(ctx, assetID)
+		if err != nil {
+			return nil, infraError("load staged asset preview access", err)
+		}
+	}
+	if appErr := authorizeV8TaskAssetPreview(ctx, task, stagedAccess); appErr != nil {
+		return nil, appErr
+	}
+	if stagedAccess != nil {
+		record, err := s.taskAssetRepo.GetByID(ctx, stagedAccess.TaskAssetID)
+		if err != nil {
+			return nil, infraError("load staged asset preview version", err)
+		}
+		if record == nil || record.TaskID != task.ID || record.AssetID == nil || *record.AssetID != asset.ID {
+			return nil, domain.ErrNotFound
+		}
+		asset.CurrentVersionID = &record.ID
+		asset.CurrentVersion = domain.BuildDesignAssetVersion(record)
+		if asset.CurrentVersion != nil {
+			s.applyDesignAssetVersionDerivedFields(task, asset, asset.CurrentVersion)
+		}
+		s.applyDesignAssetResourceSummary(asset)
+	} else {
+		asset, appErr = s.loadAssetResource(ctx, asset)
+		if appErr != nil {
+			return nil, appErr
+		}
 	}
 	if asset.CurrentVersion == nil {
 		return nil, domain.ErrNotFound
 	}
-	if !asset.CurrentVersion.PreviewAvailable {
-		info, resolveErr := s.resolveDerivedPreviewInfo(ctx, asset)
+	if appErr := validateAssetVersionObjectAvailable(asset.CurrentVersion); appErr != nil {
+		return nil, appErr
+	}
+	if !asset.AssetType.IsPreview() && !asset.AssetType.IsDesignThumb() {
+		var info *domain.AssetDownloadInfo
+		var resolveErr *domain.AppError
+		if thumbnail {
+			info, resolveErr = s.resolveDerivedThumbnailInfo(ctx, asset)
+		} else {
+			info, resolveErr = s.resolveDerivedPreviewInfo(ctx, asset)
+		}
 		if resolveErr != nil {
 			return nil, resolveErr
 		}
@@ -368,22 +485,17 @@ func (s *taskAssetCenterService) GetAssetPreviewInfoByID(ctx context.Context, as
 			return info, nil
 		}
 		if isDerivedPreviewGenerationCandidate(asset.CurrentVersion) {
+			if s.strictMediaPreviews {
+				return s.pendingMediaPreview(ctx, asset.TaskID, asset.ID, asset.CurrentVersion, thumbnail)
+			}
 			actorID := asset.CurrentVersion.UploadedBy
 			if actorID <= 0 {
 				actorID = asset.CreatedBy
 			}
-			if err := s.ensureDerivedPreviewAssets(ctx, asset.TaskID, asset.ID, actorID); err != nil {
-				log.Printf("source_preview_derive_on_demand_failed task_id=%d source_asset_id=%d error=%v", asset.TaskID, asset.ID, err)
-			} else {
-				info, resolveErr = s.resolveDerivedPreviewInfo(ctx, asset)
-				if resolveErr != nil {
-					return nil, resolveErr
-				}
-				if info != nil {
-					return info, nil
-				}
-			}
+			s.scheduleDerivedPreviewGeneration(asset.TaskID, asset.ID, actorID, asset.CurrentVersion)
 		}
+	}
+	if !asset.CurrentVersion.PreviewAvailable {
 		return nil, domain.NewAppError(domain.ErrCodeInvalidStateTransition, "asset preview is not available", map[string]interface{}{
 			"asset_id": asset.ID,
 		})
@@ -391,7 +503,294 @@ func (s *taskAssetCenterService) GetAssetPreviewInfoByID(ctx context.Context, as
 	if appErr := validateAssetVersionObjectAvailable(asset.CurrentVersion); appErr != nil {
 		return nil, appErr
 	}
+	if thumbnail {
+		return buildAssetThumbnailInfoWithOSS(asset.CurrentVersion, s.uploadClient, s.ossDirectService), nil
+	}
 	return buildAssetPreviewInfoWithOSS(asset.CurrentVersion, s.uploadClient, s.ossDirectService), nil
+}
+
+func (s *taskAssetCenterService) GetTaskAssetDownloadInfoByID(ctx context.Context, taskAssetID int64) (*domain.AssetDownloadInfo, *domain.AppError) {
+	record, task, appErr := s.requireBoundRevisionTaskAsset(ctx, taskAssetID)
+	if appErr != nil {
+		return nil, appErr
+	}
+	actor, ok := domain.RequestActorFromContext(ctx)
+	if !ok || actor.ID <= 0 || !domain.EffectiveAccessAllowsTask(actor, domain.PermissionAssetDownload, task.AccessSubject()) {
+		return nil, domain.NewAppError(domain.ErrCodePermissionDenied, "task asset download is outside the actor's explicit data scope", map[string]interface{}{
+			"deny_code": "task_asset_download_scope_denied",
+		})
+	}
+	version := s.buildBoundTaskAssetVersion(record, task)
+	if version == nil {
+		return nil, domain.NewAppError(domain.ErrCodeInvalidStateTransition, "task asset version identity is incomplete", map[string]interface{}{
+			"task_asset_id": taskAssetID,
+		})
+	}
+	if appErr := validateAssetVersionObjectAvailable(version); appErr != nil {
+		return nil, appErr
+	}
+	return buildAssetDownloadInfoWithOSS(version, s.uploadClient, s.ossDirectService), nil
+}
+
+func (s *taskAssetCenterService) GetTaskAssetPreviewInfoByID(ctx context.Context, taskAssetID int64) (*domain.AssetDownloadInfo, *domain.AppError) {
+	return s.getTaskAssetPreviewInfoByID(ctx, taskAssetID, false)
+}
+
+func (s *taskAssetCenterService) GetTaskAssetThumbnailInfoByID(ctx context.Context, taskAssetID int64) (*domain.AssetDownloadInfo, *domain.AppError) {
+	return s.getTaskAssetPreviewInfoByID(ctx, taskAssetID, true)
+}
+
+func (s *taskAssetCenterService) getTaskAssetPreviewInfoByID(ctx context.Context, taskAssetID int64, thumbnail bool) (*domain.AssetDownloadInfo, *domain.AppError) {
+	record, task, appErr := s.requireBoundRevisionTaskAsset(ctx, taskAssetID)
+	if appErr != nil {
+		return nil, appErr
+	}
+	publicationID, _ := ctx.Value(publicationPreviewContextKey{}).(int64)
+	if appErr := authorizeV8TaskAssetPreview(ctx, task, nil); appErr != nil && publicationID != taskAssetID {
+		return nil, appErr
+	}
+	version := s.buildBoundTaskAssetVersion(record, task)
+	if version == nil {
+		return nil, domain.NewAppError(domain.ErrCodeInvalidStateTransition, "task asset version identity is incomplete", map[string]interface{}{
+			"task_asset_id": taskAssetID,
+		})
+	}
+	// The original revision member is authoritative. A derived preview must
+	// never mask a tombstoned original object.
+	if appErr := validateAssetVersionObjectAvailable(version); appErr != nil {
+		return nil, appErr
+	}
+	if record.AssetType == domain.TaskAssetTypeDefaultStyle {
+		if !isOSSIMGDirectPreviewSupported(version.FileName, version.MimeType) {
+			return nil, domain.NewAppError(domain.ErrCodeInvalidStateTransition, "default style preview is not available", nil)
+		}
+		version.PreviewAvailable = true
+		if thumbnail {
+			return buildAssetThumbnailInfoWithOSS(version, s.uploadClient, s.ossDirectService), nil
+		}
+		return buildAssetPreviewInfoWithOSS(version, s.uploadClient, s.ossDirectService), nil
+	}
+	if s.strictMediaPreviews && !version.IsPreviewFile && !version.IsDesignThumb {
+		info, resolveErr := s.resolveTaskAssetDerivedRenditionInfo(ctx, record, task, thumbnail)
+		if resolveErr != nil {
+			return nil, resolveErr
+		}
+		if info != nil {
+			return info, nil
+		}
+		return s.pendingMediaPreview(ctx, task.ID, version.AssetID, version, thumbnail)
+	}
+	if version.PreviewAvailable {
+		if thumbnail {
+			return buildAssetThumbnailInfoWithOSS(version, s.uploadClient, s.ossDirectService), nil
+		}
+		return buildAssetPreviewInfoWithOSS(version, s.uploadClient, s.ossDirectService), nil
+	}
+	info, resolveErr := s.resolveTaskAssetDerivedPreviewInfo(ctx, record, task)
+	if resolveErr != nil {
+		return nil, resolveErr
+	}
+	if info != nil {
+		return info, nil
+	}
+	return nil, domain.NewAppError(domain.ErrCodeInvalidStateTransition, "task asset preview is not available", map[string]interface{}{
+		"task_asset_id": taskAssetID,
+	})
+}
+
+func (s *taskAssetCenterService) requireBoundRevisionTaskAsset(ctx context.Context, taskAssetID int64) (*domain.TaskAsset, *domain.Task, *domain.AppError) {
+	if taskAssetID <= 0 {
+		return nil, nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "task_asset_id must be positive", nil)
+	}
+	accessRepo, ok := s.taskAssetRepo.(boundRevisionTaskAssetRepo)
+	if !ok {
+		return nil, nil, domain.NewAppError(domain.ErrCodeInternalError, "task asset revision access repository is not configured", nil)
+	}
+	record, err := accessRepo.GetBoundRevisionTaskAssetByID(ctx, taskAssetID)
+	if err != nil {
+		return nil, nil, infraError("load bound revision task asset", err)
+	}
+	if record == nil {
+		return nil, nil, domain.ErrNotFound
+	}
+	task, appErr := s.requireTask(ctx, record.TaskID)
+	if appErr != nil {
+		return nil, nil, appErr
+	}
+	if record.AssetType == domain.TaskAssetTypeDefaultStyle {
+		actor, _ := domain.RequestActorFromContext(ctx)
+		if !domain.EffectiveAccessAllowsTask(actor, domain.PermissionTaskAuditDecision, task.AccessSubject()) {
+			currentRepo, ok := s.taskAssetRepo.(interface {
+				IsCurrentDefaultStyle(context.Context, int64) (bool, error)
+			})
+			if !ok {
+				return nil, nil, domain.ErrNotFound
+			}
+			current, err := currentRepo.IsCurrentDefaultStyle(ctx, taskAssetID)
+			if err != nil {
+				return nil, nil, infraError("check current default style", err)
+			}
+			if !current {
+				return nil, nil, domain.ErrNotFound
+			}
+		}
+	}
+	return record, task, nil
+}
+
+func (s *taskAssetCenterService) buildBoundTaskAssetVersion(record *domain.TaskAsset, task *domain.Task) *domain.DesignAssetVersion {
+	if record == nil {
+		return nil
+	}
+	version := domain.BuildDesignAssetVersion(record)
+	if version == nil {
+		// Legacy task_assets rows may predate design_assets identity/version
+		// backfill. The controlled route is keyed by task_assets.id and must not
+		// accidentally make design_assets identity a prerequisite.
+		assetID := int64(0)
+		if record.AssetID != nil {
+			assetID = *record.AssetID
+		}
+		assetVersionNo := record.VersionNo
+		if record.AssetVersionNo != nil {
+			assetVersionNo = *record.AssetVersionNo
+		}
+		originalFilename := strings.TrimSpace(record.FileName)
+		originalNameExplicit := false
+		if record.OriginalName != nil && strings.TrimSpace(*record.OriginalName) != "" {
+			originalFilename = strings.TrimSpace(*record.OriginalName)
+			originalNameExplicit = true
+		}
+		storageKey := strings.TrimSpace(valueOrEmpty(record.StorageKey))
+		storageRefStatus := domain.AssetStorageRefStatus("")
+		if record.StorageRef != nil {
+			storageRefStatus = record.StorageRef.Status
+			if storageKey == "" {
+				storageKey = strings.TrimSpace(record.StorageRef.RefKey)
+			}
+		}
+		if storageRefStatus == domain.AssetStorageRefStatusArchived ||
+			storageRefStatus == domain.AssetStorageRefStatusHistoricalUnavailable {
+			storageKey = ""
+		}
+		uploadStatus := domain.DesignAssetUploadStatusPending
+		if record.UploadStatus != nil && domain.DesignAssetUploadStatus(*record.UploadStatus).Valid() {
+			uploadStatus = domain.DesignAssetUploadStatus(*record.UploadStatus)
+		}
+		previewStatus := domain.DesignAssetPreviewStatusPending
+		if record.PreviewStatus != nil && domain.DesignAssetPreviewStatus(*record.PreviewStatus).Valid() {
+			previewStatus = domain.DesignAssetPreviewStatus(*record.PreviewStatus)
+		}
+		uploadMode := domain.DesignAssetUploadModeSmall
+		if record.UploadMode != nil && domain.DesignAssetUploadMode(*record.UploadMode).Valid() {
+			uploadMode = domain.DesignAssetUploadMode(*record.UploadMode)
+		}
+		version = &domain.DesignAssetVersion{
+			ID:                   record.ID,
+			TaskID:               record.TaskID,
+			AssetID:              assetID,
+			AssetType:            domain.NormalizeTaskAssetType(record.AssetType),
+			VersionNo:            assetVersionNo,
+			TimelineVersionNo:    record.VersionNo,
+			UploadMode:           uploadMode,
+			FileName:             record.FileName,
+			OriginalFilename:     originalFilename,
+			OriginalNameExplicit: originalNameExplicit,
+			HasOriginalFilename:  originalNameExplicit,
+			RemoteFileID:         record.RemoteFileID,
+			StorageKey:           storageKey,
+			FileSize:             record.FileSize,
+			FileHash:             record.WholeHash,
+			MimeType:             strings.TrimSpace(valueOrEmpty(record.MimeType)),
+			UploadStatus:         uploadStatus,
+			PreviewStatus:        previewStatus,
+			UploadedBy:           record.UploadedBy,
+			UploadedAt:           record.UploadedAt,
+			Remark:               record.Remark,
+			UploadSessionID:      record.UploadRequestID,
+			StorageRefStatus:     storageRefStatus,
+			FlowReviewStatus:     domain.NormalizeTaskAssetFlowReviewStatus(record.FlowReviewStatus, record.AssetType),
+			UsableState:          domain.DeriveTaskAssetUsableState(*record),
+			SourceAssetVersionID: record.SourceAssetVersionID,
+		}
+		if record.ScopeSKUCode != nil {
+			version.ScopeSKUCode = strings.TrimSpace(*record.ScopeSKUCode)
+		}
+		version.RetouchRequirementID = record.RetouchRequirementID
+	}
+	asset := &domain.DesignAsset{
+		ID:        version.AssetID,
+		TaskID:    record.TaskID,
+		AssetType: record.AssetType,
+	}
+	// This mirrors the stable read-model derivation without consulting or
+	// mutating design_assets.current_version_id.
+	s.applyDesignAssetVersionDerivedFields(task, asset, version)
+	return version
+}
+
+func (s *taskAssetCenterService) resolveTaskAssetDerivedPreviewInfo(ctx context.Context, source *domain.TaskAsset, task *domain.Task) (*domain.AssetDownloadInfo, *domain.AppError) {
+	return s.resolveTaskAssetDerivedRenditionInfo(ctx, source, task, false)
+}
+
+func (s *taskAssetCenterService) resolveTaskAssetDerivedRenditionInfo(ctx context.Context, source *domain.TaskAsset, task *domain.Task, thumbnail bool) (*domain.AssetDownloadInfo, *domain.AppError) {
+	if source == nil {
+		return nil, nil
+	}
+	records, err := s.taskAssetRepo.ListByTaskID(ctx, source.TaskID)
+	if err != nil {
+		return nil, infraError("list task asset derived previews", err)
+	}
+	types := []domain.TaskAssetType{domain.TaskAssetTypePreview, domain.TaskAssetTypeDesignThumb}
+	if thumbnail {
+		types = []domain.TaskAssetType{domain.TaskAssetTypeDesignThumb}
+	}
+	for _, candidateType := range types {
+		for _, candidate := range records {
+			if candidate == nil || candidate.SourceAssetVersionID == nil || *candidate.SourceAssetVersionID != source.ID ||
+				domain.NormalizeTaskAssetType(candidate.AssetType) != candidateType ||
+				candidate.DeletedAt != nil || candidate.CleanedAt != nil {
+				continue
+			}
+			version := s.buildBoundTaskAssetVersion(candidate, task)
+			if version == nil || !version.PreviewAvailable {
+				continue
+			}
+			if appErr := validateAssetVersionObjectAvailable(version); appErr != nil {
+				continue
+			}
+			if thumbnail {
+				return buildAssetThumbnailInfoWithOSS(version, s.uploadClient, s.ossDirectService), nil
+			}
+			return buildAssetPreviewInfoWithOSS(version, s.uploadClient, s.ossDirectService), nil
+		}
+	}
+	return nil, nil
+}
+
+func authorizeV8TaskAssetPreview(ctx context.Context, task *domain.Task, staged *domain.StagedTaskAssetPreviewAccess) *domain.AppError {
+	actor, ok := domain.RequestActorFromContext(ctx)
+	if !ok || actor.ID <= 0 || actor.EffectiveAccess == nil {
+		return domain.NewAppError(domain.ErrCodePermissionDenied, "asset preview requires explicit access", nil)
+	}
+	if task == nil || (staged != nil && staged.TaskID != task.ID) {
+		return domain.ErrNotFound
+	}
+	if staged != nil {
+		if (staged.StagedBy == actor.ID && actor.EffectiveAccess.Has(domain.PermissionAssetView)) ||
+			domain.EffectiveAccessAllowsTask(actor, domain.PermissionTaskAuditDecision, task.AccessSubject()) {
+			return nil
+		}
+		return domain.NewAppError(domain.ErrCodePermissionDenied, "staged asset preview is limited to its uploader or an authorized auditor", map[string]interface{}{
+			"deny_code": "staged_preview_scope_denied",
+		})
+	}
+	if domain.EffectiveAccessAllowsTask(actor, domain.PermissionAssetView, task.AccessSubject()) {
+		return nil
+	}
+	return domain.NewAppError(domain.ErrCodePermissionDenied, "asset preview is outside the actor's explicit data scope", map[string]interface{}{
+		"deny_code": "asset_preview_scope_denied",
+	})
 }
 
 func (s *taskAssetCenterService) GetUploadSessionByID(ctx context.Context, sessionID string) (*domain.UploadSession, *domain.AppError) {
@@ -403,7 +802,7 @@ func (s *taskAssetCenterService) GetUploadSessionByID(ctx context.Context, sessi
 }
 
 func (s *taskAssetCenterService) CreateUploadSession(ctx context.Context, params CreateTaskAssetUploadSessionParams) (*CreateTaskAssetUploadSessionResult, *domain.AppError) {
-	mode, appErr := inferTaskAssetUploadMode(params.AssetType)
+	mode, appErr := s.inferTaskAssetUploadMode(params.AssetType, params.ExpectedSize)
 	if appErr != nil {
 		return nil, appErr
 	}
@@ -444,12 +843,9 @@ func (s *taskAssetCenterService) ListVersions(ctx context.Context, taskID, asset
 	if err != nil {
 		return nil, infraError("list design asset versions", err)
 	}
-	versions := make([]*domain.DesignAssetVersion, 0, len(records))
-	for _, record := range records {
-		if version := domain.BuildDesignAssetVersion(record); version != nil {
-			s.applyDesignAssetVersionDerivedFields(task, asset, version)
-			versions = append(versions, version)
-		}
+	versions, err := s.buildLegacyDesignAssetVersions(task, asset, records)
+	if err != nil {
+		return nil, infraError("list design asset versions", err)
 	}
 	enrichDesignAssetVersionUploaderNames(ctx, s.userDisplayNameResolver, versions)
 	s.applyDesignAssetVersionRoles(task, asset, versions)
@@ -488,7 +884,12 @@ func (s *taskAssetCenterService) GetVersionDownloadInfo(ctx context.Context, tas
 }
 
 func (s *taskAssetCenterService) GetUploadSession(ctx context.Context, taskID int64, sessionID string) (*domain.UploadSession, *domain.AppError) {
-	if _, appErr := s.requireTask(ctx, taskID); appErr != nil {
+	task, appErr := s.requireTask(ctx, taskID)
+	if appErr != nil {
+		return nil, appErr
+	}
+
+	if appErr := authorizeV8TaskAssetSessionRead(ctx, task); appErr != nil {
 		return nil, appErr
 	}
 	request, err := s.uploadRequestRepo.GetByRequestID(ctx, strings.TrimSpace(sessionID))
@@ -501,8 +902,18 @@ func (s *taskAssetCenterService) GetUploadSession(ctx context.Context, taskID in
 	if request.TaskID != taskID && !(request.OwnerType == domain.AssetOwnerTypeTask && request.OwnerID == taskID) {
 		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "upload_session does not belong to current task", nil)
 	}
+	if request.TaskAssetType != nil && *request.TaskAssetType == domain.TaskAssetTypeDefaultStyle {
+		if appErr := authorizeDefaultStyleUpload(ctx, task, request.CreatedBy); appErr != nil {
+			return nil, appErr
+		}
+	} else if appErr := rejectCompletedTaskAssetMutation(task); appErr != nil {
+		return nil, appErr
+	}
 	if request.RemoteUploadID != "" && request.SessionStatus == domain.DesignAssetSessionStatusCreated {
 		if request, err = s.syncUploadRequestFromRemote(ctx, request); err != nil {
+			if appErr, ok := err.(*domain.AppError); ok {
+				return nil, appErr
+			}
 			return nil, infraError("sync upload session from upload service", err)
 		}
 	}
@@ -526,23 +937,28 @@ func (s *taskAssetCenterService) CompleteUploadSession(ctx context.Context, para
 	if appErr != nil {
 		return nil, appErr
 	}
-	authz := s.taskActionAuthorizer()
-	decision := authz.EvaluateTaskActionPolicy(ctx, TaskActionAssetUploadSessionComplete, task, "", "")
-	if !decision.Allowed {
-		if !allowPostTransitionUploadSessionComplete(ctx, authz, decision, task, request) {
-			authz.logDecision(TaskActionAssetUploadSessionComplete, decision)
-			return nil, taskActionDecisionAppError(TaskActionAssetUploadSessionComplete, decision)
-		}
+	if appErr := authorizeUploadSessionMutation(ctx, task, request); appErr != nil {
+		return nil, appErr
 	}
-	authz.logDecision(TaskActionAssetUploadSessionComplete, decision)
+	if request.TaskAssetType == nil {
+		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "upload_session asset_type is required", nil)
+	}
+	if appErr := authorizeV8TaskAssetMutation(ctx, task, *request.TaskAssetType); appErr != nil {
+		return nil, appErr
+	}
 	if request.Status == domain.UploadRequestStatusBound || (request.SessionStatus == domain.DesignAssetSessionStatusCompleted && request.BoundAssetID != nil) {
 		return s.buildCompletedUploadSessionResult(ctx, params.TaskID, request)
 	}
 	if request.SessionStatus == domain.DesignAssetSessionStatusCancelled || request.SessionStatus == domain.DesignAssetSessionStatusExpired {
 		return nil, domain.NewAppError(domain.ErrCodeInvalidStateTransition, "upload_session is already terminal", nil)
 	}
-	if request.TaskAssetType == nil {
-		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "upload_session asset_type is required", nil)
+	if appErr := validateTaskStageUploadAssetType(task, *request.TaskAssetType, "", request.AssetID); appErr != nil {
+		return nil, appErr
+	}
+	if request.ExpectedSize == nil || *request.ExpectedSize <= 0 || *request.ExpectedSize > taskAssetUploadMaxFileSizeBytes {
+		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "upload_session expected_size is outside the allowed range", map[string]interface{}{
+			"max_bytes": taskAssetUploadMaxFileSizeBytes,
+		})
 	}
 	if appErr := validateUploadContentTypeContract(request, params.UploadContentType); appErr != nil {
 		return nil, appErr
@@ -553,12 +969,23 @@ func (s *taskAssetCenterService) CompleteUploadSession(ctx context.Context, para
 	requestAssetType := domain.NormalizeTaskAssetType(*request.TaskAssetType)
 	scopeSKUCode := strings.TrimSpace(request.TargetSKUCode)
 	retouchRequirementID := domain.CloneInt64Ptr(request.RetouchRequirementID)
+	referenceSKUItemID, appErr := s.resolveReferenceSKUItemID(ctx, params.TaskID, requestAssetType, scopeSKUCode)
+	if appErr != nil {
+		return nil, appErr
+	}
 
 	checksumHint := firstNonEmpty(strings.TrimSpace(params.FileHash), strings.TrimSpace(request.ChecksumHint))
 	var err error
 	ossDirectReady := s.canFinalizeOSSDirectUpload(params)
+	isOSSDirectSession := strings.TrimSpace(request.RemoteUploadID) == "" && s.ossDirectService != nil && s.ossDirectService.Enabled()
+	if isOSSDirectSession && !ossDirectReady {
+		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "oss_object_key is required for OSS direct upload_session completion", nil)
+	}
 	if request.RemoteUploadID != "" && request.SessionStatus == domain.DesignAssetSessionStatusCreated && !ossDirectReady {
 		if request, err = s.syncUploadRequestFromRemote(ctx, request); err != nil {
+			if appErr, ok := err.(*domain.AppError); ok {
+				return nil, appErr
+			}
 			return nil, infraError("sync upload session before completion", err)
 		}
 	}
@@ -567,9 +994,46 @@ func (s *taskAssetCenterService) CompleteUploadSession(ctx context.Context, para
 	ossDirectObjectKey := ""
 	if ossDirectReady {
 		ossObjectKey := strings.TrimSpace(params.OSSObjectKey)
-		ossUploadID := strings.TrimSpace(params.OSSUploadID)
-		if err := s.ossDirectService.CompleteMultipartUpload(ctx, ossObjectKey, ossUploadID, params.OSSParts); err != nil {
-			return nil, infraError("complete oss direct multipart upload", err)
+		expectedObjectKey := s.ossDirectService.BuildUploadSessionObjectKey(task.TaskNo, request.RequestID, request.FileName)
+		legacyTaskPrefix := "tasks/" + strings.Trim(strings.TrimSpace(task.TaskNo), "/") + "/assets/"
+		isExpectedObjectKey := ossObjectKey == expectedObjectKey
+		if request.UploadMode == domain.DesignAssetUploadModeMultipart && strings.HasPrefix(ossObjectKey, legacyTaskPrefix) {
+			isExpectedObjectKey = true
+		}
+		if !isExpectedObjectKey {
+			return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "oss_object_key does not belong to upload_session", map[string]interface{}{
+				"upload_session_id": request.RequestID,
+			})
+		}
+		hasMultipartParts := len(params.OSSParts) > 0 && strings.TrimSpace(params.OSSUploadID) != ""
+		if request.UploadMode == domain.DesignAssetUploadModeMultipart && !hasMultipartParts {
+			return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "multipart upload_session requires oss_parts and oss_upload_id", nil)
+		}
+		if request.UploadMode == domain.DesignAssetUploadModeSmall && hasMultipartParts {
+			return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "single-part upload_session cannot complete multipart parts", nil)
+		}
+		var multipartCompleteErr error
+		if hasMultipartParts {
+			multipartCompleteErr = s.ossDirectService.CompleteMultipartUpload(ctx, ossObjectKey, strings.TrimSpace(params.OSSUploadID), params.OSSParts)
+		}
+		info, exists, statErr := s.ossDirectService.StatObject(ctx, ossObjectKey)
+		if statErr != nil {
+			return nil, infraError("verify completed oss direct object", statErr)
+		}
+		if !exists || info == nil {
+			if multipartCompleteErr != nil {
+				return nil, infraError("complete oss direct multipart upload", multipartCompleteErr)
+			}
+			return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "completed OSS direct object is missing", nil)
+		}
+		if info.ContentLength < 0 || info.ContentLength != *request.ExpectedSize {
+			return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "completed OSS direct object size does not match upload_session", map[string]interface{}{
+				"expected_size": *request.ExpectedSize,
+				"actual_size":   info.ContentLength,
+			})
+		}
+		if multipartCompleteErr != nil {
+			log.Printf("oss_direct_complete_recovered_from_existing_object session=%s object_key=%s error=%v", request.RequestID, ossObjectKey, multipartCompleteErr)
 		}
 		ossDirectFinalized = true
 		ossDirectObjectKey = ossObjectKey
@@ -589,12 +1053,56 @@ func (s *taskAssetCenterService) CompleteUploadSession(ctx context.Context, para
 	var asset *domain.DesignAsset
 	attemptedTimelineVersionNo := 0
 	var previousCurrentVersionID *int64
+	alreadyCompleted := false
 
-	txErr := s.txRunner.RunInTx(ctx, func(tx repo.Tx) error {
+	txErr := s.runAssetTransaction(ctx, params.TaskID, "complete_upload", func(tx repo.Tx) error {
+		// A deadlock rolls back the entire attempt. Never carry tentative IDs or
+		// an idempotency decision from that attempt into the next transaction.
+		assetID, versionID, attemptedTimelineVersionNo = 0, 0, 0
+		asset, previousCurrentVersionID, alreadyCompleted = nil, nil, false
+		lockedRequest, err := s.getUploadRequestForUpdate(ctx, tx, request.RequestID)
+		if err != nil {
+			return fmt.Errorf("lock upload request before completion: %w", err)
+		}
+		if lockedRequest == nil || lockedRequest.TaskID != params.TaskID {
+			return domain.ErrNotFound
+		}
+		request = lockedRequest
+		lockedTask, err := s.getTaskForUpdate(ctx, tx, params.TaskID)
+		if err != nil {
+			return fmt.Errorf("lock task before upload completion: %w", err)
+		}
+		if lockedTask == nil {
+			return domain.ErrNotFound
+		}
+		task = lockedTask
+		if appErr := authorizeUploadSessionMutation(ctx, task, request); appErr != nil {
+			return appErr
+		}
+		if request.TaskAssetType == nil {
+			return domain.NewAppError(domain.ErrCodeInvalidRequest, "upload_session asset_type is required", nil)
+		}
+		if appErr := authorizeV8TaskAssetMutation(ctx, task, *request.TaskAssetType); appErr != nil {
+			return appErr
+		}
+		if appErr := validateTaskStageUploadAssetType(task, *request.TaskAssetType, "", request.AssetID); appErr != nil {
+			return appErr
+		}
+		if request.Status == domain.UploadRequestStatusBound || (request.SessionStatus == domain.DesignAssetSessionStatusCompleted && request.BoundAssetID != nil) {
+			alreadyCompleted = true
+			return nil
+		}
+		if request.Status == domain.UploadRequestStatusCancelled || request.Status == domain.UploadRequestStatusExpired ||
+			request.SessionStatus == domain.DesignAssetSessionStatusCancelled || request.SessionStatus == domain.DesignAssetSessionStatusExpired {
+			return domain.NewAppError(domain.ErrCodeConflict, "upload_session changed concurrently and is already terminal", map[string]interface{}{
+				"upload_session_id": request.RequestID,
+				"session_status":    request.SessionStatus,
+			})
+		}
 		if request.AssetID != nil {
-			existingAsset, err := s.designAssetRepo.GetByID(ctx, *request.AssetID)
+			existingAsset, err := s.getDesignAssetForUpdate(ctx, tx, *request.AssetID)
 			if err != nil {
-				return fmt.Errorf("get existing design asset: %w", err)
+				return fmt.Errorf("lock existing design asset: %w", err)
 			}
 			if existingAsset == nil || existingAsset.TaskID != params.TaskID {
 				return domain.ErrNotFound
@@ -656,8 +1164,18 @@ func (s *taskAssetCenterService) CompleteUploadSession(ctx context.Context, para
 		uploadStatus := string(domain.DesignAssetUploadStatusUploaded)
 		previewStatus := string(domain.DesignAssetPreviewStatusNotApplicable)
 		flowReviewStatus := domain.TaskAssetFlowReviewStatusNotApplicable
+		var approvedAt *time.Time
+		var approvedBy *int64
 		if requestAssetType.IsDelivery() {
 			flowReviewStatus = domain.TaskAssetFlowReviewStatusPendingReview
+		}
+		sourceModuleKey := designAssetSourceModuleKeyForTask(task, requestAssetType)
+		var sourceTaskModuleID *int64
+		if requestAssetType != domain.TaskAssetTypeDefaultStyle {
+			sourceTaskModuleID, err = s.resolveTaskAssetSourceModuleID(ctx, tx, task, sourceModuleKey)
+			if err != nil {
+				return fmt.Errorf("resolve task asset source module: %w", err)
+			}
 		}
 		taskAsset := &domain.TaskAsset{
 			TaskID:               params.TaskID,
@@ -682,8 +1200,11 @@ func (s *taskAssetCenterService) CompleteUploadSession(ctx context.Context, para
 			UploadedBy:           params.CompletedBy,
 			UploadedAt:           &now,
 			Remark:               firstNonEmpty(strings.TrimSpace(params.Remark), strings.TrimSpace(request.Remark)),
-			SourceModuleKey:      designAssetSourceModuleKeyForTask(task, requestAssetType),
+			SourceModuleKey:      sourceModuleKey,
+			SourceTaskModuleID:   sourceTaskModuleID,
 			FlowReviewStatus:     flowReviewStatus,
+			ApprovedAt:           approvedAt,
+			ApprovedBy:           approvedBy,
 		}
 		id, err := s.taskAssetRepo.Create(ctx, tx, taskAsset)
 		if err != nil {
@@ -711,14 +1232,30 @@ func (s *taskAssetCenterService) CompleteUploadSession(ctx context.Context, para
 			return fmt.Errorf("create asset storage ref: %w", err)
 		}
 		if requestAssetType.IsReference() {
-			if err := s.insertRetouchRequirementReferenceFlat(ctx, tx, params.TaskID, retouchRequirementID, storageRefID); err != nil {
+			if err := s.insertReferenceFileRefFlat(ctx, tx, params.TaskID, referenceSKUItemID, retouchRequirementID, storageRefID); err != nil {
 				return err
 			}
 		}
-		if err := s.designAssetRepo.UpdateCurrentVersionID(ctx, tx, assetID, &versionID); err != nil {
+		bindableResource := requestAssetType.IsSource() || requestAssetType.IsDelivery() || requestAssetType == domain.TaskAssetTypeDefaultStyle
+		if bindableResource {
+			stagingRepo, ok := s.taskAssetRepo.(taskAssetBindingStagingRepo)
+			if !ok {
+				return fmt.Errorf("task asset repository does not support staged resource binding")
+			}
+			bindingRole := "final"
+			switch requestAssetType {
+			case domain.TaskAssetTypeSource:
+				bindingRole = "source"
+			case domain.TaskAssetTypeDefaultStyle:
+				bindingRole = string(domain.TaskAssetTypeDefaultStyle)
+			}
+			if err := stagingRepo.MarkBindingStaged(ctx, tx, versionID, params.TaskID, params.CompletedBy, scopeSKUCode, retouchRequirementID, bindingRole, request.RequestID, now.Add(taskAssetStagingRetention)); err != nil {
+				return err
+			}
+		} else if err := s.designAssetRepo.UpdateCurrentVersionID(ctx, tx, assetID, &versionID); err != nil {
 			return fmt.Errorf("update design asset current version: %w", err)
 		}
-		if previousCurrentVersionID != nil && *previousCurrentVersionID > 0 && *previousCurrentVersionID != versionID {
+		if !bindableResource && previousCurrentVersionID != nil && *previousCurrentVersionID > 0 && *previousCurrentVersionID != versionID {
 			if supersedeRepo, ok := s.taskAssetRepo.(taskAssetVersionSupersedeRepo); ok {
 				cleanupAfter := now.Add(assetVersionReplacementRetention)
 				if err := supersedeRepo.MarkAssetVersionSuperseded(ctx, tx, *previousCurrentVersionID, versionID, now, cleanupAfter); err != nil {
@@ -740,43 +1277,9 @@ func (s *taskAssetCenterService) CompleteUploadSession(ctx context.Context, para
 		}); err != nil {
 			return fmt.Errorf("update upload request session: %w", err)
 		}
+		// Completing an upload only produces a staged file. Workflow state moves
+		// exclusively in submit-design/audit decision transactions.
 		shouldAppendDesignSubmitted := false
-		if requestAssetType.IsDelivery() {
-			if task.CustomizationRequired && task.TaskStatus == domain.TaskStatusPendingCustomizationProduction &&
-				!submitDesignActorCanUseCustomizationLane(ctx) {
-				return domain.NewAppError(domain.ErrCodePermissionDenied, "customization submit-design requires a customization operator, operation, or management role", map[string]interface{}{
-					"task_id":   task.ID,
-					"deny_code": "missing_customization_submit_role",
-					"action":    string(TaskActionSubmitDesign),
-				})
-			}
-			switch task.TaskStatus {
-			case domain.TaskStatusPendingAssign, domain.TaskStatusAssigned, domain.TaskStatusInProgress, domain.TaskStatusRejectedByAuditA, domain.TaskStatusRejectedByAuditB, domain.TaskStatusPendingCustomizationProduction:
-				advance, gateErr := s.shouldAdvanceTaskToPendingAuditA(ctx, task, scopeSKUCode, request)
-				if gateErr != nil {
-					return fmt.Errorf("check design submit gate: %w", gateErr)
-				}
-				if advance {
-					transition := designSubmissionTransitionForTask(task)
-					if err := s.taskRepo.UpdateStatus(ctx, tx, params.TaskID, transition.TaskStatus); err != nil {
-						return fmt.Errorf("advance task status after delivery upload: %w", err)
-					}
-					if err := s.taskRepo.UpdateHandler(ctx, tx, params.TaskID, nil); err != nil {
-						return fmt.Errorf("clear current handler after delivery upload: %w", err)
-					}
-					if err := s.markDesignSubmissionModuleState(ctx, tx, params.TaskID, transition); err != nil {
-						return fmt.Errorf("mark design module submitted after delivery upload: %w", err)
-					}
-					if err := applyDesignSubmissionWorkflow(ctx, tx, s.workflowRules, task, transition, params.CompletedBy); err != nil {
-						return fmt.Errorf("apply design submission workflow after delivery upload: %w", err)
-					}
-					if err := syncCustomizationDesignSubmission(ctx, tx, s.taskRepo, s.customizationJobRepo, task, params.CompletedBy); err != nil {
-						return fmt.Errorf("sync customization submission after delivery upload: %w", err)
-					}
-					shouldAppendDesignSubmitted = true
-				}
-			}
-		}
 		_, err = s.taskEventRepo.Append(ctx, tx, params.TaskID, domain.TaskEventAssetVersionCreated, &params.CompletedBy, map[string]interface{}{
 			"asset_id":          assetID,
 			"asset_type":        string(requestAssetType),
@@ -835,6 +1338,9 @@ func (s *taskAssetCenterService) CompleteUploadSession(ctx context.Context, para
 		}
 		return nil, infraError("complete upload session", txErr)
 	}
+	if alreadyCompleted {
+		return s.buildCompletedUploadSessionResult(ctx, params.TaskID, request)
+	}
 
 	request, appErr = s.requireUploadRequest(ctx, params.TaskID, request.RequestID)
 	if appErr != nil {
@@ -850,15 +1356,35 @@ func (s *taskAssetCenterService) CompleteUploadSession(ctx context.Context, para
 	return result, nil
 }
 
-func (s *taskAssetCenterService) markDesignModuleSubmitted(ctx context.Context, tx repo.Tx, taskID int64) error {
-	return s.markDesignSubmissionModuleState(ctx, tx, taskID, designSubmissionTransitionForTask(nil))
-}
-
-func (s *taskAssetCenterService) markDesignSubmissionModuleState(ctx context.Context, tx repo.Tx, taskID int64, transition designSubmissionTransition) error {
-	if s.taskModuleRepo == nil {
-		return nil
+func (s *taskAssetCenterService) resolveTaskAssetSourceModuleID(ctx context.Context, tx repo.Tx, task *domain.Task, moduleKey string) (*int64, error) {
+	moduleKey = strings.TrimSpace(moduleKey)
+	if s.taskModuleRepo == nil || task == nil || moduleKey == "" {
+		return nil, nil
 	}
-	return s.taskModuleRepo.UpdateState(ctx, tx, taskID, transition.ModuleKey, transition.ModuleState, transition.ModuleTerminal, nil)
+
+	var (
+		module *domain.TaskModule
+		err    error
+	)
+	if atomicRepo, ok := s.taskModuleRepo.(taskModuleForUpdateRepo); ok {
+		module, err = atomicRepo.GetByTaskAndKeyForUpdate(ctx, tx, task.ID, moduleKey)
+	} else {
+		module, err = s.taskModuleRepo.GetByTaskAndKey(ctx, task.ID, moduleKey)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if module == nil && task.TaskStatus == domain.TaskStatusCompleted {
+		module, err = s.taskModuleRepo.InsertPlaceholder(ctx, tx, task.ID, moduleKey)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if module == nil || module.ID <= 0 {
+		return nil, nil
+	}
+	moduleID := module.ID
+	return &moduleID, nil
 }
 
 func (s *taskAssetCenterService) resolveCompletedUploadMeta(
@@ -988,14 +1514,18 @@ func (s *taskAssetCenterService) CancelUploadSession(ctx context.Context, params
 	if appErr != nil {
 		return nil, appErr
 	}
-	authz := s.taskActionAuthorizer()
-	decision := authz.EvaluateTaskActionPolicy(ctx, TaskActionAssetUploadSessionCancel, task, "", "")
-	authz.logDecision(TaskActionAssetUploadSessionCancel, decision)
-	if !decision.Allowed {
-		return nil, taskActionDecisionAppError(TaskActionAssetUploadSessionCancel, decision)
-	}
 	request, appErr := s.requireUploadRequest(ctx, params.TaskID, params.SessionID)
 	if appErr != nil {
+		return nil, appErr
+	}
+	if appErr := authorizeUploadSessionMutation(ctx, task, request); appErr != nil {
+		return nil, appErr
+	}
+	assetType := domain.TaskAssetType("")
+	if request.TaskAssetType != nil {
+		assetType = *request.TaskAssetType
+	}
+	if appErr := authorizeV8TaskAssetMutation(ctx, task, assetType); appErr != nil {
 		return nil, appErr
 	}
 	if request.SessionStatus == domain.DesignAssetSessionStatusCompleted {
@@ -1004,11 +1534,81 @@ func (s *taskAssetCenterService) CancelUploadSession(ctx context.Context, params
 	if request.SessionStatus == domain.DesignAssetSessionStatusCancelled {
 		return domain.BuildUploadSession(request), nil
 	}
-	if err := s.uploadClient.AbortUploadSession(ctx, RemoteAbortUploadRequest{RemoteUploadID: request.RemoteUploadID}); err != nil {
-		return nil, infraError("abort upload session via upload service client", err)
-	}
 	lastSyncedAt := s.nowFn().UTC()
+	alreadyCancelled := false
 	txErr := s.txRunner.RunInTx(ctx, func(tx repo.Tx) error {
+		lockedRequest, err := s.getUploadRequestForUpdate(ctx, tx, request.RequestID)
+		if err != nil {
+			return fmt.Errorf("lock upload request before cancellation: %w", err)
+		}
+		if lockedRequest == nil || lockedRequest.TaskID != params.TaskID {
+			return domain.ErrNotFound
+		}
+		request = lockedRequest
+		lockedTask, err := s.getTaskForUpdate(ctx, tx, params.TaskID)
+		if err != nil {
+			return fmt.Errorf("lock task before upload cancellation: %w", err)
+		}
+		if lockedTask == nil {
+			return domain.ErrNotFound
+		}
+		task = lockedTask
+		if appErr := authorizeUploadSessionMutation(ctx, task, request); appErr != nil {
+			return appErr
+		}
+		if appErr := authorizeV8TaskAssetMutation(ctx, task, assetType); appErr != nil {
+			return appErr
+		}
+		if request.Status == domain.UploadRequestStatusBound || request.SessionStatus == domain.DesignAssetSessionStatusCompleted {
+			return domain.NewAppError(domain.ErrCodeConflict, "upload_session completed concurrently and cannot be cancelled", map[string]interface{}{
+				"upload_session_id": request.RequestID,
+				"session_status":    request.SessionStatus,
+			})
+		}
+		if request.Status == domain.UploadRequestStatusCancelled || request.SessionStatus == domain.DesignAssetSessionStatusCancelled {
+			alreadyCancelled = true
+			return nil
+		}
+		if request.Status == domain.UploadRequestStatusExpired || request.SessionStatus == domain.DesignAssetSessionStatusExpired {
+			return domain.NewAppError(domain.ErrCodeConflict, "upload_session expired concurrently and cannot be cancelled", map[string]interface{}{
+				"upload_session_id": request.RequestID,
+				"session_status":    request.SessionStatus,
+			})
+		}
+		remoteUploadID := strings.TrimSpace(request.RemoteUploadID)
+		ossObjectKey := strings.TrimSpace(params.OSSObjectKey)
+		ossUploadID := strings.TrimSpace(params.OSSUploadID)
+		hasOSSCleanupIdentifiers := ossObjectKey != "" || ossUploadID != ""
+		if s.ossDirectService != nil && s.ossDirectService.Enabled() && (hasOSSCleanupIdentifiers || remoteUploadID == "") {
+			expectedObjectKey := s.ossDirectService.BuildUploadSessionObjectKey(task.TaskNo, request.RequestID, request.FileName)
+			if ossObjectKey == "" {
+				ossObjectKey = expectedObjectKey
+			}
+			legacyTaskPrefix := "tasks/" + strings.Trim(strings.TrimSpace(task.TaskNo), "/") + "/assets/"
+			isExpectedObjectKey := ossObjectKey == expectedObjectKey
+			if request.UploadMode == domain.DesignAssetUploadModeMultipart && strings.HasPrefix(ossObjectKey, legacyTaskPrefix) {
+				isExpectedObjectKey = true
+			}
+			if !isExpectedObjectKey {
+				return domain.NewAppError(domain.ErrCodeInvalidRequest, "oss_object_key does not belong to upload_session", nil)
+			}
+			if request.UploadMode == domain.DesignAssetUploadModeMultipart && ossUploadID != "" {
+				if err := s.ossDirectService.AbortMultipartUpload(ctx, ossObjectKey, ossUploadID); err != nil {
+					return fmt.Errorf("abort OSS direct multipart upload: %w", err)
+				}
+			} else if request.UploadMode != domain.DesignAssetUploadModeMultipart {
+				if err := s.ossDirectService.DeleteObject(ctx, ossObjectKey); err != nil {
+					return fmt.Errorf("delete OSS direct single upload: %w", err)
+				}
+			} else {
+				log.Printf("oss_direct_cancel_missing_upload_id session=%s", request.RequestID)
+			}
+		}
+		if remoteUploadID != "" {
+			if err := s.uploadClient.AbortUploadSession(ctx, RemoteAbortUploadRequest{RemoteUploadID: remoteUploadID}); err != nil {
+				return fmt.Errorf("abort upload session via upload service client: %w", err)
+			}
+		}
 		if err := s.uploadRequestRepo.UpdateLifecycle(ctx, tx, repo.UploadRequestLifecycleUpdate{
 			RequestID: request.RequestID,
 			Status:    domain.UploadRequestStatusCancelled,
@@ -1027,7 +1627,7 @@ func (s *taskAssetCenterService) CancelUploadSession(ctx context.Context, params
 		}); err != nil {
 			return err
 		}
-		_, err := s.taskEventRepo.Append(ctx, tx, params.TaskID, domain.TaskEventAssetUploadSessionCancelled, &params.CancelledBy, map[string]interface{}{
+		_, err = s.taskEventRepo.Append(ctx, tx, params.TaskID, domain.TaskEventAssetUploadSessionCancelled, &params.CancelledBy, map[string]interface{}{
 			"upload_session_id": request.RequestID,
 			"upload_mode":       string(request.UploadMode),
 			"remote_upload_id":  request.RemoteUploadID,
@@ -1036,9 +1636,84 @@ func (s *taskAssetCenterService) CancelUploadSession(ctx context.Context, params
 		return err
 	})
 	if txErr != nil {
+		if appErr, ok := txErr.(*domain.AppError); ok {
+			return nil, appErr
+		}
 		return nil, infraError("cancel upload session", txErr)
 	}
+	if alreadyCancelled {
+		return domain.BuildUploadSession(request), nil
+	}
 	return s.GetUploadSession(ctx, params.TaskID, request.RequestID)
+}
+
+func (s *taskAssetCenterService) ReplaceTaskReference(ctx context.Context, params ReplaceTaskReferenceParams) (*ReplaceTaskReferenceResult, *domain.AppError) {
+	params.OldRefID = strings.TrimSpace(params.OldRefID)
+	if params.TaskID <= 0 || params.ReplacedBy <= 0 || params.OldRefID == "" || params.NewAssetID <= 0 {
+		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "task_id, old_ref_id, new_asset_id and replaced_by are required", nil)
+	}
+	swapRepo, ok := s.referenceFileRefFlatRepo.(taskLevelReferenceReplaceRepo)
+	if !ok {
+		return nil, domain.NewAppError(domain.ErrCodeInternalError, "task reference replacement repository is unavailable", nil)
+	}
+
+	var result *ReplaceTaskReferenceResult
+	txErr := s.txRunner.RunInTx(ctx, func(tx repo.Tx) error {
+		task, err := s.getTaskForUpdate(ctx, tx, params.TaskID)
+		if err != nil {
+			return fmt.Errorf("lock task before reference replacement: %w", err)
+		}
+		if task == nil {
+			return domain.ErrNotFound
+		}
+		if appErr := rejectCompletedTaskAssetMutation(task); appErr != nil {
+			return appErr
+		}
+		if appErr := authorizeV8TaskAssetMutation(ctx, task, domain.TaskAssetTypeReference); appErr != nil {
+			return appErr
+		}
+		asset, err := s.getDesignAssetForUpdate(ctx, tx, params.NewAssetID)
+		if err != nil {
+			return fmt.Errorf("lock replacement reference asset: %w", err)
+		}
+		if asset == nil || asset.TaskID != params.TaskID || !asset.AssetType.IsReference() || asset.CurrentVersionID == nil || *asset.CurrentVersionID <= 0 {
+			return domain.NewAppError(domain.ErrCodeInvalidRequest, "new_asset_id must be a completed reference upload for this task", nil)
+		}
+		version, err := s.getTaskAssetForUpdate(ctx, tx, *asset.CurrentVersionID)
+		if err != nil {
+			return fmt.Errorf("lock replacement reference version: %w", err)
+		}
+		if version == nil || version.TaskID != params.TaskID || version.AssetID == nil || *version.AssetID != asset.ID || version.StorageRefID == nil {
+			return domain.NewAppError(domain.ErrCodeInvalidRequest, "replacement reference version is incomplete", nil)
+		}
+		newRefID := strings.TrimSpace(*version.StorageRefID)
+		if newRefID == "" || newRefID == params.OldRefID {
+			return domain.NewAppError(domain.ErrCodeInvalidRequest, "replacement reference must differ from the current reference", nil)
+		}
+		if err := swapRepo.ReplaceTaskLevelReference(ctx, tx, params.TaskID, params.OldRefID, newRefID); err != nil {
+			if errors.Is(err, repo.ErrNotFound) {
+				return domain.NewAppError(domain.ErrCodeInvalidRequest, "current or replacement reference is not attached to this task", nil)
+			}
+			return err
+		}
+		if _, err := s.taskEventRepo.Append(ctx, tx, params.TaskID, domain.TaskEventReferenceReplaced, &params.ReplacedBy, map[string]interface{}{
+			"old_ref_id": params.OldRefID, "new_ref_id": newRefID, "new_asset_id": params.NewAssetID,
+		}); err != nil {
+			return fmt.Errorf("append task reference replaced event: %w", err)
+		}
+		result = &ReplaceTaskReferenceResult{TaskID: params.TaskID, OldRefID: params.OldRefID, NewRefID: newRefID, NewAssetID: params.NewAssetID}
+		return nil
+	})
+	if txErr != nil {
+		if appErr, ok := txErr.(*domain.AppError); ok {
+			return nil, appErr
+		}
+		if errors.Is(txErr, domain.ErrNotFound) || errors.Is(txErr, repo.ErrNotFound) {
+			return nil, domain.ErrNotFound
+		}
+		return nil, infraError("replace task reference", txErr)
+	}
+	return result, nil
 }
 
 func (s *taskAssetCenterService) createUploadSession(ctx context.Context, params CreateTaskAssetUploadSessionParams, mode domain.DesignAssetUploadMode) (*CreateTaskAssetUploadSessionResult, *domain.AppError) {
@@ -1047,14 +1722,36 @@ func (s *taskAssetCenterService) createUploadSession(ctx context.Context, params
 		return nil, appErr
 	}
 	params.AssetType = normalizedAssetType
-	if err := validateTaskAssetType(params.AssetType); err != nil {
+	if params.AssetType == domain.TaskAssetTypeDefaultStyle {
+		if params.AssetID != nil || params.SourceAssetID != nil || !defaultStyleFileAllowed(params.Filename) {
+			return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "default style requires a new file in a supported final-output format", nil)
+		}
+	} else if err := validateTaskAssetType(params.AssetType); err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(params.Filename) == "" {
 		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "filename is required", nil)
 	}
-	if params.ExpectedSize != nil && *params.ExpectedSize < 0 {
-		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "expected_size must be greater than or equal to zero", nil)
+	if params.ExpectedSize == nil || *params.ExpectedSize <= 0 {
+		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "expected_size must be greater than zero", nil)
+	}
+	if *params.ExpectedSize > taskAssetUploadMaxFileSizeBytes {
+		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "expected_size exceeds upload limit", map[string]interface{}{
+			"max_bytes": taskAssetUploadMaxFileSizeBytes,
+			"max_label": taskAssetUploadMaxFileSizeLabel,
+		})
+	}
+	inferredMode, modeErr := s.inferTaskAssetUploadMode(params.AssetType, params.ExpectedSize)
+	if modeErr != nil {
+		return nil, modeErr
+	}
+	// Keep the explicit multipart compatibility routes deterministic for small
+	// files, while never allowing the explicit small-file route to downgrade a
+	// payload that the backend requires to use multipart upload.
+	if inferredMode == domain.DesignAssetUploadModeMultipart {
+		mode = domain.DesignAssetUploadModeMultipart
+	} else if mode != domain.DesignAssetUploadModeMultipart {
+		mode = domain.DesignAssetUploadModeSmall
 	}
 	task, appErr := s.requireTask(ctx, params.TaskID)
 	if appErr != nil {
@@ -1074,13 +1771,13 @@ func (s *taskAssetCenterService) createUploadSession(ctx context.Context, params
 		return nil, appErr
 	}
 	params.TargetSKUCode = targetSKUCode
-	authz := s.taskActionAuthorizer()
-	decision := authz.EvaluateTaskActionPolicy(ctx, TaskActionAssetUploadSessionCreate, task, "", "")
-	authz.logDecision(TaskActionAssetUploadSessionCreate, decision)
-	if !decision.Allowed {
-		return nil, taskActionDecisionAppError(TaskActionAssetUploadSessionCreate, decision)
+	if appErr := rejectCompletedTaskAssetUpload(task, params.AssetType); appErr != nil {
+		return nil, appErr
 	}
-	if appErr := validateAuditStageUploadAssetType(task, params.AssetType, params.OwnerModuleKey); appErr != nil {
+	if appErr := authorizeV8TaskAssetMutation(ctx, task, params.AssetType); appErr != nil {
+		return nil, appErr
+	}
+	if appErr := validateTaskStageUploadAssetType(task, params.AssetType, params.OwnerModuleKey, params.AssetID); appErr != nil {
 		return nil, appErr
 	}
 	taskRef := strings.TrimSpace(task.TaskNo)
@@ -1092,12 +1789,6 @@ func (s *taskAssetCenterService) createUploadSession(ctx context.Context, params
 	versionNo, appErr := s.nextPendingAssetVersionNo(ctx, identity.AssetID)
 	if appErr != nil {
 		return nil, appErr
-	}
-	if mode != domain.DesignAssetUploadModeMultipart {
-		if params.AssetType.IsDelivery() || params.AssetType.IsSource() || params.AssetType.IsPreview() || params.AssetType.IsDesignThumb() {
-			return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "delivery/source/preview assets must use multipart upload mode", nil)
-		}
-		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "assets must use multipart upload mode", nil)
 	}
 	if params.SourceAssetID != nil {
 		if !(params.AssetType.IsPreview() || params.AssetType.IsDesignThumb()) {
@@ -1115,6 +1806,32 @@ func (s *taskAssetCenterService) createUploadSession(ctx context.Context, params
 		}
 	}
 
+	requiredContentType := normalizeRequiredUploadContentType(params.MimeType)
+	requestID := uuid.NewString()
+	fileSize := *params.ExpectedSize
+	var remote *RemoteUploadSessionPlan
+	var ossPlan *OSSDirectUploadPlan
+	if s.ossDirectService != nil && s.ossDirectService.Enabled() {
+		objectKey := s.ossDirectService.BuildUploadSessionObjectKey(taskRef, requestID, strings.TrimSpace(params.Filename))
+		var plan *OSSDirectUploadPlan
+		var ossErr error
+		if mode == domain.DesignAssetUploadModeMultipart {
+			plan, ossErr = s.ossDirectService.CreateMultipartUploadPlan(ctx, objectKey, fileSize, requiredContentType)
+		} else {
+			plan, ossErr = s.ossDirectService.CreateUploadPlan(ctx, objectKey, fileSize, requiredContentType)
+		}
+		if ossErr != nil {
+			log.Printf("oss_direct_upload_plan_fallback error=%v session=%s", ossErr, requestID)
+		} else {
+			ossPlan = plan
+			if plan.Mode == "multipart" {
+				mode = domain.DesignAssetUploadModeMultipart
+			} else {
+				mode = domain.DesignAssetUploadModeSmall
+			}
+		}
+	}
+
 	createReq := RemoteCreateUploadSessionRequest{
 		TaskID:       params.TaskID,
 		TaskRef:      taskRef,
@@ -1125,18 +1842,34 @@ func (s *taskAssetCenterService) createUploadSession(ctx context.Context, params
 		UploadMode:   mode,
 		Filename:     strings.TrimSpace(params.Filename),
 		ExpectedSize: params.ExpectedSize,
-		MimeType:     normalizeRequiredUploadContentType(params.MimeType),
+		MimeType:     requiredContentType,
 		CreatedBy:    params.CreatedBy,
 	}
-
-	remote, err := s.uploadClient.CreateUploadSession(ctx, createReq)
-	if err != nil {
-		return nil, infraError("create upload session via upload service client", err)
+	if ossPlan == nil {
+		var err error
+		remote, err = s.uploadClient.CreateUploadSession(ctx, createReq)
+		if err != nil {
+			return nil, infraError("create upload session via upload service client", err)
+		}
 	}
 
 	now := s.nowFn().UTC()
-	requiredContentType := normalizeRequiredUploadContentType(params.MimeType)
+	remoteUploadID := ""
+	remoteFileID := ""
+	isPlaceholder := false
+	var expiresAt *time.Time
+	lastSyncedAt := &now
+	if ossPlan != nil {
+		expiresAt = &ossPlan.ExpiresAt
+	} else if remote != nil {
+		remoteUploadID = remote.UploadID
+		remoteFileID = valueOrEmpty(remote.FileID)
+		isPlaceholder = remote.IsStub
+		expiresAt = remote.ExpiresAt
+		lastSyncedAt = firstNonNilTime(remote.LastSyncedAt, &now)
+	}
 	request := &domain.UploadRequest{
+		RequestID:            requestID,
 		OwnerType:            domain.AssetOwnerTypeTask,
 		OwnerID:              params.TaskID,
 		TaskID:               params.TaskID,
@@ -1156,17 +1889,34 @@ func (s *taskAssetCenterService) createUploadSession(ctx context.Context, params
 		Status:               domain.UploadRequestStatusRequested,
 		StorageProvider:      domain.DesignAssetStorageProviderOSS,
 		SessionStatus:        domain.DesignAssetSessionStatusCreated,
-		RemoteUploadID:       remote.UploadID,
-		RemoteFileID:         valueOrEmpty(remote.FileID),
-		IsPlaceholder:        remote.IsStub,
+		RemoteUploadID:       remoteUploadID,
+		RemoteFileID:         remoteFileID,
+		IsPlaceholder:        isPlaceholder,
 		CreatedBy:            params.CreatedBy,
-		ExpiresAt:            remote.ExpiresAt,
-		LastSyncedAt:         firstNonNilTime(remote.LastSyncedAt, &now),
+		ExpiresAt:            expiresAt,
+		LastSyncedAt:         lastSyncedAt,
 		Remark:               strings.TrimSpace(params.Remark),
 		CreatedAt:            now,
 		UpdatedAt:            now,
 	}
 	txErr := s.txRunner.RunInTx(ctx, func(tx repo.Tx) error {
+		lockedTask, err := s.getTaskForUpdate(ctx, tx, params.TaskID)
+		if err != nil {
+			return fmt.Errorf("lock task before upload session creation: %w", err)
+		}
+		if lockedTask == nil {
+			return domain.ErrNotFound
+		}
+		task = lockedTask
+		if appErr := rejectCompletedTaskAssetUpload(task, params.AssetType); appErr != nil {
+			return appErr
+		}
+		if appErr := authorizeV8TaskAssetMutation(ctx, task, params.AssetType); appErr != nil {
+			return appErr
+		}
+		if appErr := validateTaskStageUploadAssetType(task, params.AssetType, params.OwnerModuleKey, params.AssetID); appErr != nil {
+			return appErr
+		}
 		created, err := s.uploadRequestRepo.Create(ctx, tx, request)
 		if err != nil {
 			return err
@@ -1191,41 +1941,23 @@ func (s *taskAssetCenterService) createUploadSession(ctx context.Context, params
 		return err
 	})
 	if txErr != nil {
+		if appErr, ok := txErr.(*domain.AppError); ok {
+			return nil, appErr
+		}
 		return nil, infraError("create upload session", txErr)
 	}
 	result := &CreateTaskAssetUploadSessionResult{
-		Session: domain.BuildUploadSession(request),
-		Remote:  remote,
+		Session:   domain.BuildUploadSession(request),
+		Remote:    remote,
+		OSSDirect: ossPlan,
 	}
-
-	if s.ossDirectService != nil && s.ossDirectService.Enabled() {
-		objectKey := s.ossDirectService.BuildObjectKey(taskRef, identity.AssetNo, versionNo, params.AssetType, strings.TrimSpace(params.Filename))
-		fileSize := int64(0)
-		if params.ExpectedSize != nil {
-			fileSize = *params.ExpectedSize
-		}
-		contentType := requiredContentType
-		if mode == domain.DesignAssetUploadModeMultipart {
-			ossPlan, ossErr := s.ossDirectService.CreateMultipartUploadPlan(ctx, objectKey, fileSize, contentType)
-			if ossErr != nil {
-				log.Printf("oss_direct_upload_plan_fallback error=%v session=%s", ossErr, request.RequestID)
-			} else {
-				result.OSSDirect = ossPlan
-			}
-		} else {
-			ossPlan, ossErr := s.ossDirectService.CreateSingleUploadPlan(objectKey, contentType)
-			if ossErr != nil {
-				log.Printf("oss_direct_upload_plan_fallback error=%v session=%s", ossErr, request.RequestID)
-			} else {
-				result.OSSDirect = ossPlan
-			}
-		}
-	}
-
 	return result, nil
 }
 
 func (s *taskAssetCenterService) syncUploadRequestFromRemote(ctx context.Context, request *domain.UploadRequest) (*domain.UploadRequest, error) {
+	if request == nil {
+		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "upload_session is required", nil)
+	}
 	remote, err := s.uploadClient.GetUploadSession(ctx, RemoteGetUploadSessionRequest{RemoteUploadID: request.RemoteUploadID})
 	if err != nil {
 		return nil, err
@@ -1237,6 +1969,28 @@ func (s *taskAssetCenterService) syncUploadRequestFromRemote(ctx context.Context
 		sessionStatus = remote.SessionStatus
 	}
 	if err := s.txRunner.RunInTx(ctx, func(tx repo.Tx) error {
+		lockedRequest, err := s.getUploadRequestForUpdate(ctx, tx, request.RequestID)
+		if err != nil {
+			return fmt.Errorf("lock upload request before remote sync: %w", err)
+		}
+		if lockedRequest == nil || lockedRequest.TaskID != request.TaskID {
+			return domain.ErrNotFound
+		}
+		request = lockedRequest
+		lockedTask, err := s.getTaskForUpdate(ctx, tx, request.TaskID)
+		if err != nil {
+			return fmt.Errorf("lock task before upload session remote sync: %w", err)
+		}
+		if lockedTask == nil {
+			return domain.ErrNotFound
+		}
+		if appErr := authorizeUploadSessionMutation(ctx, lockedTask, request); appErr != nil {
+			return appErr
+		}
+		if request.Status == domain.UploadRequestStatusBound || request.Status == domain.UploadRequestStatusCancelled || request.Status == domain.UploadRequestStatusExpired ||
+			request.SessionStatus == domain.DesignAssetSessionStatusCompleted || request.SessionStatus == domain.DesignAssetSessionStatusCancelled || request.SessionStatus == domain.DesignAssetSessionStatusExpired {
+			return nil
+		}
 		return s.uploadRequestRepo.UpdateSession(ctx, tx, repo.UploadRequestSessionUpdate{
 			RequestID:      request.RequestID,
 			AssetID:        request.AssetID,
@@ -1285,12 +2039,62 @@ func valueOrEmpty(value *string) string {
 	return strings.TrimSpace(*value)
 }
 
-func buildAssetDownloadInfoWithOSS(version *domain.DesignAssetVersion, uploadClient UploadServiceClient, ossDirect *OSSDirectService) *domain.AssetDownloadInfo {
+func buildAssetDownloadInfoWithOSS(version *domain.DesignAssetVersion, uploadClient UploadServiceClient, ossDirect *OSSDirectService) (result *domain.AssetDownloadInfo) {
+	defer func() { decorateVersionMediaInfo(result, version, "original") }()
 	return buildOSSOrFallback(version, uploadClient, ossDirect, false)
 }
 
-func buildAssetPreviewInfoWithOSS(version *domain.DesignAssetVersion, uploadClient UploadServiceClient, ossDirect *OSSDirectService) *domain.AssetDownloadInfo {
+func buildAssetPreviewInfoWithOSS(version *domain.DesignAssetVersion, uploadClient UploadServiceClient, ossDirect *OSSDirectService) (result *domain.AssetDownloadInfo) {
+	defer func() { decorateVersionMediaInfo(result, version, "preview") }()
+	if version != nil && version.FileSize != nil && *version.FileSize > ossIMGDefaultMaxSourceBytes {
+		return unpreparedVersionMediaInfo(version, "preview")
+	}
 	return buildOSSOrFallback(version, uploadClient, ossDirect, true)
+}
+
+func buildAssetThumbnailInfoWithOSS(version *domain.DesignAssetVersion, uploadClient UploadServiceClient, ossDirect *OSSDirectService) (result *domain.AssetDownloadInfo) {
+	defer func() { decorateVersionMediaInfo(result, version, "thumbnail") }()
+	if version == nil {
+		return nil
+	}
+	if version.FileSize != nil && *version.FileSize > ossIMGDefaultMaxSourceBytes {
+		return unpreparedVersionMediaInfo(version, "thumbnail")
+	}
+	filename := resolveDesignAssetDownloadFilename(version)
+	if ossDirect != nil && ossDirect.Enabled() && strings.TrimSpace(version.StorageKey) != "" {
+		fileSize := int64(0)
+		if version.FileSize != nil {
+			fileSize = *version.FileSize
+		}
+		key := strings.TrimSpace(version.StorageKey)
+		process, supported := OSSIMGThumbnailProcessForSize(version.OriginalFilename, version.MimeType, fileSize)
+		var info *OSSDirectDownloadInfo
+		mimeType := version.MimeType
+		if version.IsDesignThumb {
+			info = ossDirect.PresignPreviewURL(key)
+		} else if supported && process != "" {
+			info = ossDirect.PresignPreviewURLWithProcess(key, process)
+			if strings.Contains(process, "format,webp") {
+				mimeType = "image/webp"
+			}
+		} else {
+			info = ossDirect.PresignPreviewURL(key)
+		}
+		if info != nil && strings.TrimSpace(info.DownloadURL) != "" {
+			downloadURL := info.DownloadURL
+			return &domain.AssetDownloadInfo{
+				DownloadMode:     domain.AssetDownloadModeDirect,
+				DownloadURL:      &downloadURL,
+				AccessHint:       "oss_presigned_thumbnail",
+				PreviewAvailable: version.PreviewAvailable,
+				Filename:         filename,
+				FileSize:         fileSize,
+				MimeType:         mimeType,
+				ExpiresAt:        &info.ExpiresAt,
+			}
+		}
+	}
+	return buildAssetDownloadInfo(version, uploadClient)
 }
 
 func buildOSSOrFallback(version *domain.DesignAssetVersion, uploadClient UploadServiceClient, ossDirect *OSSDirectService, preview bool) *domain.AssetDownloadInfo {
@@ -1303,7 +2107,9 @@ func buildOSSOrFallback(version *domain.DesignAssetVersion, uploadClient UploadS
 		var info *OSSDirectDownloadInfo
 		mimeType := version.MimeType
 		if preview {
-			if process, ok := buildOSSIMGPreviewProcessForVersion(version); ok {
+			if version.IsPreviewFile || version.IsDesignThumb {
+				info = ossDirect.PresignPreviewURL(key)
+			} else if process, ok := buildOSSIMGPreviewProcessForVersion(version); ok {
 				info = ossDirect.PresignPreviewURLWithProcess(key, process)
 				if strings.Contains(process, "format,jpg") {
 					mimeType = "image/jpeg"
@@ -1404,37 +2210,6 @@ func isDirectBrowserURL(urlValue string) bool {
 	return strings.HasPrefix(urlValue, "http://") || strings.HasPrefix(urlValue, "https://") || strings.HasPrefix(urlValue, "/")
 }
 
-func allowPostTransitionUploadSessionComplete(
-	ctx context.Context,
-	authz *taskActionAuthorizer,
-	decision TaskActionDecision,
-	task *domain.Task,
-	request *domain.UploadRequest,
-) bool {
-	if strings.TrimSpace(decision.DenyCode) != "task_status_not_actionable" {
-		return false
-	}
-	if task == nil {
-		return false
-	}
-	switch task.TaskStatus {
-	case domain.TaskStatusPendingAuditA:
-	case domain.TaskStatusCompleted:
-		if task.TaskType != domain.TaskTypeRetouchTask {
-			return false
-		}
-	default:
-		return false
-	}
-	if !isPrecreatedCompletableUploadSession(request) {
-		return false
-	}
-	shadowTask := *task
-	shadowTask.TaskStatus = domain.TaskStatusInProgress
-	shadowDecision := authz.EvaluateTaskActionPolicy(ctx, TaskActionAssetUploadSessionComplete, &shadowTask, "", "")
-	return shadowDecision.Allowed
-}
-
 func isPrecreatedCompletableUploadSession(request *domain.UploadRequest) bool {
 	if request == nil {
 		return false
@@ -1483,10 +2258,13 @@ func validateOSSDirectCompleteContract(params CompleteTaskAssetUploadSessionPara
 	if !hasParts && !hasUploadID && !hasObjectKey {
 		return nil
 	}
+	if !hasParts && !hasUploadID && hasObjectKey {
+		return nil
+	}
 	if hasParts && hasUploadID && hasObjectKey {
 		return nil
 	}
-	return domain.NewAppError(domain.ErrCodeInvalidRequest, "oss direct complete requires oss_parts, oss_upload_id, and oss_object_key together", map[string]interface{}{
+	return domain.NewAppError(domain.ErrCodeInvalidRequest, "oss direct complete requires object_key alone for single-part, or parts, upload_id, and object_key together for multipart", map[string]interface{}{
 		"has_oss_parts":      hasParts,
 		"has_oss_upload_id":  hasUploadID,
 		"has_oss_object_key": hasObjectKey,
@@ -1494,16 +2272,20 @@ func validateOSSDirectCompleteContract(params CompleteTaskAssetUploadSessionPara
 }
 
 func (s *taskAssetCenterService) canFinalizeOSSDirectUpload(params CompleteTaskAssetUploadSessionParams) bool {
-	return s.ossDirectService != nil &&
-		s.ossDirectService.Enabled() &&
-		len(params.OSSParts) > 0 &&
-		strings.TrimSpace(params.OSSUploadID) != "" &&
-		strings.TrimSpace(params.OSSObjectKey) != ""
+	if s.ossDirectService == nil || !s.ossDirectService.Enabled() || strings.TrimSpace(params.OSSObjectKey) == "" {
+		return false
+	}
+	hasParts := len(params.OSSParts) > 0
+	hasUploadID := strings.TrimSpace(params.OSSUploadID) != ""
+	return (!hasParts && !hasUploadID) || (hasParts && hasUploadID)
 }
 
 func validateAssetVersionObjectAvailable(version *domain.DesignAssetVersion) *domain.AppError {
 	if version == nil {
 		return nil
+	}
+	if version.StorageRefStatus == domain.AssetStorageRefStatusHistoricalUnavailable {
+		return domain.ErrAssetHistoricallyUnavailable
 	}
 	if version.StorageRefStatus == domain.AssetStorageRefStatusArchived {
 		return domain.ErrAssetMissing
@@ -1593,23 +2375,89 @@ func storedFileProbeMissing(probe *RemoteStoredFileProbe, err error) bool {
 	return errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusNotFound
 }
 
-func inferTaskAssetUploadMode(assetType domain.TaskAssetType) (domain.DesignAssetUploadMode, *domain.AppError) {
+func (s *taskAssetCenterService) inferTaskAssetUploadMode(assetType domain.TaskAssetType, expectedSize *int64) (domain.DesignAssetUploadMode, *domain.AppError) {
 	normalized := domain.NormalizeTaskAssetType(assetType)
 	if normalized == "" {
 		return "", domain.NewAppError(domain.ErrCodeInvalidRequest, "asset_type is required", nil)
 	}
+	if expectedSize != nil && *expectedSize >= 0 {
+		if s.ossDirectService != nil && s.ossDirectService.Enabled() {
+			if !s.ossDirectService.UsesMultipartUpload(*expectedSize) {
+				return domain.DesignAssetUploadModeSmall, nil
+			}
+		} else if *expectedSize <= taskAssetSinglePartThreshold {
+			return domain.DesignAssetUploadModeSmall, nil
+		}
+	}
 	return domain.DesignAssetUploadModeMultipart, nil
 }
 
-func validateAuditStageUploadAssetType(task *domain.Task, assetType domain.TaskAssetType, ownerModuleKey string) *domain.AppError {
-	if task == nil || !isAuditStageTaskStatus(task.TaskStatus) {
+func validateTaskStageUploadAssetType(task *domain.Task, assetType domain.TaskAssetType, ownerModuleKey string, frozenAssetID *int64) *domain.AppError {
+	if task == nil {
 		return nil
 	}
 	normalized := domain.NormalizeTaskAssetType(assetType)
-	if normalized == domain.TaskAssetTypeSource || normalized == domain.TaskAssetTypeDelivery {
+	if normalized == domain.TaskAssetTypeDefaultStyle {
+		if defaultStyleEditable(task.TaskStatus) && task.TaskType != domain.TaskTypePurchaseTask {
+			return nil
+		}
+		return domain.NewAppError(domain.ErrCodeInvalidStateTransition, "default style cannot be changed in the current task state", nil)
+	}
+	if task.TaskType == domain.TaskTypeSKUPlanning || task.TaskType == domain.TaskTypePurchaseTask {
+		return domain.NewAppError(domain.ErrCodeInvalidStateTransition, "planning SKU images do not use task resource upload sessions", map[string]interface{}{
+			"deny_code": "planning_sku_resource_upload_not_allowed",
+		})
+	}
+	if normalized == domain.TaskAssetTypeReference {
+		if strings.TrimSpace(ownerModuleKey) == string(domain.ModuleKeyBasicInfo) {
+			return nil
+		}
+		// Completion and cancellation reload the frozen upload request rather than
+		// the original command, so owner_module_key is no longer present there.
+		// A frozen asset id proves that the session passed the create-time
+		// basic_info reference gate; it does not widen creation of new references.
+		if strings.TrimSpace(ownerModuleKey) == "" && frozenAssetID != nil && *frozenAssetID > 0 {
+			return nil
+		}
+		return domain.NewAppError(domain.ErrCodeInvalidRequest, "reference uploads must belong to the task basic information", map[string]interface{}{
+			"deny_code":                          "reference_owner_module_not_allowed",
+			"owner_module_key":                   strings.TrimSpace(ownerModuleKey),
+			"allowed_reference_owner_module_key": string(domain.ModuleKeyBasicInfo),
+		})
+	}
+	if task.TaskType == domain.TaskTypeRetouchTask &&
+		normalized == domain.TaskAssetTypeSource &&
+		(task.TaskStatus == domain.TaskStatusPendingAssign ||
+			task.TaskStatus == domain.TaskStatusAssigned ||
+			task.TaskStatus == domain.TaskStatusInProgress) {
 		return nil
 	}
-	if normalized == domain.TaskAssetTypeReference && strings.TrimSpace(ownerModuleKey) == string(domain.ModuleKeyBasicInfo) {
+	if task.TaskStatus == domain.TaskStatusInProgress {
+		if task.TaskType == domain.TaskTypeRetouchTask {
+			if normalized == domain.TaskAssetTypeSource || normalized == domain.TaskAssetTypeDelivery {
+				return nil
+			}
+			return domain.NewAppError(domain.ErrCodeInvalidRequest, "retouch uploads only support source or final output files", map[string]interface{}{
+				"deny_code": "retouch_asset_type_not_allowed",
+			})
+		}
+		if normalized == domain.TaskAssetTypeSource {
+			return nil
+		}
+		return domain.NewAppError(domain.ErrCodeInvalidRequest, "design stage only accepts source files; final output is uploaded during audit", map[string]interface{}{
+			"deny_code":           "design_stage_final_output_not_allowed",
+			"task_status":         string(task.TaskStatus),
+			"asset_type":          string(assetType),
+			"allowed_asset_types": []string{string(domain.TaskAssetTypeSource)},
+		})
+	}
+	if task.TaskStatus != domain.TaskStatusPendingAudit {
+		return domain.NewAppError(domain.ErrCodeInvalidStateTransition, "task assets cannot be uploaded in the current task state", map[string]interface{}{
+			"deny_code":   "task_asset_stage_not_uploadable",
+			"task_status": string(task.TaskStatus),
+		})
+	}
+	if normalized == domain.TaskAssetTypeSource || normalized == domain.TaskAssetTypeDelivery {
 		return nil
 	}
 	return domain.NewAppError(domain.ErrCodeInvalidRequest, "audit-stage uploads only support source, delivery, or basic_info reference assets", map[string]interface{}{
@@ -1625,13 +2473,186 @@ func validateAuditStageUploadAssetType(task *domain.Task, assetType domain.TaskA
 	})
 }
 
-func isAuditStageTaskStatus(status domain.TaskStatus) bool {
-	switch status {
-	case domain.TaskStatusPendingAuditA, domain.TaskStatusPendingAuditB, domain.TaskStatusPendingOutsourceReview:
-		return true
-	default:
+func rejectCompletedTaskAssetMutation(task *domain.Task) *domain.AppError {
+	if task == nil || (task.TaskStatus != domain.TaskStatusCompleted && task.TaskStatus != domain.TaskStatusArchived) {
+		return nil
+	}
+	return domain.NewAppError(domain.ErrCodeInvalidStateTransition, "finalized task resources can only change after the task is reopened", map[string]interface{}{
+		"deny_code":   "completed_resource_requires_reopen",
+		"task_id":     task.ID,
+		"task_status": task.TaskStatus,
+	})
+}
+
+func authorizeV8TaskAssetMutation(ctx context.Context, task *domain.Task, assetType domain.TaskAssetType) *domain.AppError {
+	if task == nil {
+		return domain.NewAppError(domain.ErrCodeInvalidRequest, "task is required", nil)
+	}
+	actor, ok := domain.RequestActorFromContext(ctx)
+	if !ok || actor.ID <= 0 || actor.EffectiveAccess == nil {
+		return domain.NewAppError(domain.ErrCodePermissionDenied, "task asset mutation requires explicit access", map[string]interface{}{
+			"deny_code": "task_asset_explicit_access_required",
+			"task_id":   task.ID,
+		})
+	}
+
+	if assetType == domain.TaskAssetTypeDefaultStyle {
+		return authorizeDefaultStyleUpload(ctx, task, actor.ID)
+	}
+	permissions := []domain.PermissionCode{domain.PermissionAssetManage}
+	if assetType.IsReference() {
+		// Operational reference attachments are a task-maintenance action. They are
+		// intentionally not implied by design/audit capabilities. A task.create
+		// grant only authorizes the creator's own task; broader maintenance requires
+		// asset.manage within the task's data scope.
+		switch task.TaskStatus {
+		case domain.TaskStatusDraft, domain.TaskStatusPendingAssign, domain.TaskStatusAssigned, domain.TaskStatusInProgress, domain.TaskStatusPendingAudit:
+		default:
+			return domain.NewAppError(domain.ErrCodeInvalidStateTransition, "task references cannot be changed in the current task state", map[string]interface{}{
+				"deny_code":   "task_reference_status_not_editable",
+				"task_id":     task.ID,
+				"task_status": task.TaskStatus,
+			})
+		}
+	} else {
+		switch task.TaskStatus {
+		case domain.TaskStatusPendingAssign, domain.TaskStatusAssigned, domain.TaskStatusInProgress:
+			permissions = append([]domain.PermissionCode{domain.PermissionTaskDesignSubmit}, permissions...)
+		case domain.TaskStatusPendingAudit:
+			if err := requireAuditOwner(actor.ID, task.CurrentHandlerID); err != nil {
+				return err
+			}
+			permissions = append([]domain.PermissionCode{domain.PermissionTaskAuditDecision}, permissions...)
+		default:
+			return domain.NewAppError(domain.ErrCodeInvalidStateTransition, "task assets cannot be changed in the current task state", map[string]interface{}{
+				"deny_code":   "task_asset_status_not_editable",
+				"task_id":     task.ID,
+				"task_status": task.TaskStatus,
+			})
+		}
+	}
+
+	subject := task.AccessSubject()
+	if assetType.IsReference() && actor.ID == task.CreatorID &&
+		domain.EffectiveAccessAllowsTask(actor, domain.PermissionTaskCreate, subject) {
+		return nil
+	}
+	if task.TaskType == domain.TaskTypeRetouchTask &&
+		assetType.IsSource() &&
+		actor.ID == task.CreatorID &&
+		domain.EffectiveAccessAllowsTask(actor, domain.PermissionTaskCreate, subject) {
+		return nil
+	}
+	// asset.manage is the explicit administrative override. A scoped design
+	// capability alone never permits one designer to stage files on another
+	// designer's active task.
+	if domain.EffectiveAccessAllowsTask(actor, domain.PermissionAssetManage, subject) {
+		return nil
+	}
+	if !assetType.IsReference() &&
+		(task.TaskStatus == domain.TaskStatusPendingAssign || task.TaskStatus == domain.TaskStatusAssigned || task.TaskStatus == domain.TaskStatusInProgress) &&
+		domain.EffectiveAccessAllowsTask(actor, domain.PermissionTaskDesignSubmit, subject) {
+		if taskAssetActorIsCurrentHandler(actor.ID, task) {
+			return nil
+		}
+		return domain.NewAppError(domain.ErrCodePermissionDenied, "only the current task handler can upload design resources", map[string]interface{}{
+			"deny_code":          "task_asset_requires_current_handler",
+			"task_id":            task.ID,
+			"current_handler_id": task.CurrentHandlerID,
+			"designer_id":        task.DesignerID,
+		})
+	}
+	for _, permission := range permissions {
+		if domain.EffectiveAccessAllowsTask(actor, permission, subject) {
+			return nil
+		}
+	}
+	return domain.NewAppError(domain.ErrCodePermissionDenied, "task asset mutation is outside the actor's explicit capability or data scope", map[string]interface{}{
+		"deny_code":            "task_asset_permission_or_scope_denied",
+		"task_id":              task.ID,
+		"task_status":          task.TaskStatus,
+		"required_permissions": permissions,
+	})
+}
+
+func taskAssetActorIsCurrentHandler(actorID int64, task *domain.Task) bool {
+	if actorID <= 0 || task == nil {
 		return false
 	}
+	if task.CurrentHandlerID != nil && *task.CurrentHandlerID > 0 {
+		return *task.CurrentHandlerID == actorID
+	}
+	return task.DesignerID != nil && *task.DesignerID > 0 && *task.DesignerID == actorID
+}
+
+func authorizeV8TaskAssetSessionRead(ctx context.Context, task *domain.Task) *domain.AppError {
+	if task == nil {
+		return domain.NewAppError(domain.ErrCodeInvalidRequest, "task is required", nil)
+	}
+	actor, ok := domain.RequestActorFromContext(ctx)
+	if !ok || actor.ID <= 0 || actor.EffectiveAccess == nil {
+		return domain.NewAppError(domain.ErrCodePermissionDenied, "task asset session read requires explicit access", map[string]interface{}{
+			"deny_code": "task_asset_explicit_access_required",
+			"task_id":   task.ID,
+		})
+	}
+	permissions := []domain.PermissionCode{
+		domain.PermissionTaskView,
+		domain.PermissionAssetView,
+		domain.PermissionTaskCreate,
+		domain.PermissionTaskDesignSubmit,
+		domain.PermissionTaskAuditDecision,
+		domain.PermissionAssetManage,
+	}
+	for _, permission := range permissions {
+		if domain.EffectiveAccessAllowsTask(actor, permission, task.AccessSubject()) {
+			return nil
+		}
+	}
+	return domain.NewAppError(domain.ErrCodePermissionDenied, "task asset session is outside the actor's explicit capability or data scope", map[string]interface{}{
+		"deny_code":            "task_asset_permission_or_scope_denied",
+		"task_id":              task.ID,
+		"required_permissions": permissions,
+	})
+}
+
+func (s *taskAssetCenterService) getUploadRequestForUpdate(ctx context.Context, tx repo.Tx, requestID string) (*domain.UploadRequest, error) {
+	if lockingRepo, ok := s.uploadRequestRepo.(uploadRequestForUpdateRepo); ok {
+		return lockingRepo.GetByRequestIDForUpdate(ctx, tx, requestID)
+	}
+	return s.uploadRequestRepo.GetByRequestID(ctx, requestID)
+}
+
+func (s *taskAssetCenterService) getTaskForUpdate(ctx context.Context, tx repo.Tx, taskID int64) (*domain.Task, error) {
+	if lockingRepo, ok := s.taskRepo.(taskForUpdateRepo); ok {
+		return lockingRepo.GetByIDForUpdate(ctx, tx, taskID)
+	}
+	return s.taskRepo.GetByID(ctx, taskID)
+}
+
+func (s *taskAssetCenterService) getDesignAssetForUpdate(ctx context.Context, tx repo.Tx, assetID int64) (*domain.DesignAsset, error) {
+	if lockingRepo, ok := s.designAssetRepo.(designAssetForUpdateRepo); ok {
+		return lockingRepo.GetByIDForUpdate(ctx, tx, assetID)
+	}
+	return s.designAssetRepo.GetByID(ctx, assetID)
+}
+
+func (s *taskAssetCenterService) getTaskAssetForUpdate(ctx context.Context, tx repo.Tx, taskAssetID int64) (*domain.TaskAsset, error) {
+	if lockingRepo, ok := s.taskAssetRepo.(taskAssetForUpdateRepo); ok {
+		return lockingRepo.GetByIDForUpdate(ctx, tx, taskAssetID)
+	}
+	return s.taskAssetRepo.GetByID(ctx, taskAssetID)
+}
+
+func optionalInt64Equal(left, right *int64) bool {
+	if left == nil || right == nil {
+		return left == nil && right == nil
+	}
+	return *left == *right
+}
+
+func isAuditStageTaskStatus(status domain.TaskStatus) bool {
+	return status == domain.TaskStatusPendingAudit
 }
 
 func matchesAssetResourceFilters(asset *domain.DesignAsset, params ListAssetResourcesParams) bool {
@@ -1648,7 +2669,7 @@ func matchesAssetResourceFilters(asset *domain.DesignAsset, params ListAssetReso
 }
 
 func (s *taskAssetCenterService) loadAssetResource(ctx context.Context, asset *domain.DesignAsset) (*domain.DesignAsset, *domain.AppError) {
-	if asset == nil {
+	if asset == nil || asset.AssetType == domain.TaskAssetTypeDefaultStyle {
 		return nil, domain.ErrNotFound
 	}
 	task, appErr := s.requireTask(ctx, asset.TaskID)
@@ -1659,6 +2680,9 @@ func (s *taskAssetCenterService) loadAssetResource(ctx context.Context, asset *d
 		return nil, infraError("hydrate design asset resource", err)
 	}
 	s.applyDesignAssetResourceSummary(asset)
+	if !TaskAssetDownloadAllowed(ctx, task) {
+		asset = RedactDesignAssetDownload(asset)
+	}
 	return asset, nil
 }
 
@@ -1770,28 +2794,61 @@ type frozenUploadAssetIdentity struct {
 	AssetNo string
 }
 
-func (s *taskAssetCenterService) insertRetouchRequirementReferenceFlat(
+func (s *taskAssetCenterService) resolveReferenceSKUItemID(
+	ctx context.Context,
+	taskID int64,
+	assetType domain.TaskAssetType,
+	targetSKUCode string,
+) (*int64, *domain.AppError) {
+	if !assetType.IsReference() || strings.TrimSpace(targetSKUCode) == "" {
+		return nil, nil
+	}
+	items, err := s.taskRepo.ListSKUItemsByTaskID(ctx, taskID)
+	if err != nil {
+		return nil, infraError("list task sku items for reference scope", err)
+	}
+	for _, item := range items {
+		if item != nil && strings.TrimSpace(item.SKUCode) == strings.TrimSpace(targetSKUCode) {
+			id := item.ID
+			return &id, nil
+		}
+	}
+	return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "reference target_sku_code must belong to the task", map[string]interface{}{
+		"task_id":         taskID,
+		"target_sku_code": strings.TrimSpace(targetSKUCode),
+	})
+}
+
+func (s *taskAssetCenterService) insertReferenceFileRefFlat(
 	ctx context.Context,
 	tx repo.Tx,
 	taskID int64,
+	skuItemID *int64,
 	retouchRequirementID *int64,
 	refID string,
 ) error {
-	if s.referenceFileRefFlatRepo == nil || retouchRequirementID == nil || *retouchRequirementID <= 0 {
+	if s.referenceFileRefFlatRepo == nil {
 		return nil
 	}
 	refID = strings.TrimSpace(refID)
 	if refID == "" {
 		return nil
 	}
+	contextValue := "task_reference"
+	if retouchRequirementID != nil && *retouchRequirementID > 0 {
+		contextValue = "retouch_requirement_reference"
+	} else if skuItemID != nil && *skuItemID > 0 {
+		contextValue = "sku_reference"
+	}
 	if _, err := s.referenceFileRefFlatRepo.InsertFlat(ctx, tx, &domain.ReferenceFileRefFlat{
 		TaskID:               taskID,
+		SKUItemID:            domain.CloneInt64Ptr(skuItemID),
 		RetouchRequirementID: retouchRequirementID,
 		RefID:                refID,
 		OwnerModuleKey:       string(domain.ModuleKeyBasicInfo),
-		Context:              stringPtr("retouch_requirement_reference"),
+		Context:              stringPtr(contextValue),
 	}); err != nil {
-		return fmt.Errorf("insert retouch requirement reference_file_ref flat row: %w", err)
+		return fmt.Errorf("insert reference_file_ref flat row: %w", err)
 	}
 	return nil
 }
@@ -1845,7 +2902,19 @@ func (s *taskAssetCenterService) freezeUploadAssetIdentity(
 	}
 
 	var identity frozenUploadAssetIdentity
-	txErr := s.txRunner.RunInTx(ctx, func(tx repo.Tx) error {
+	txErr := s.runAssetTransaction(ctx, taskID, "prepare_upload_identity", func(tx repo.Tx) error {
+		// Upload completion and resource binding lock the parent task first.
+		// Taking the asset-number range lock first reverses that order.
+		task, err := s.getTaskForUpdate(ctx, tx, taskID)
+		if err != nil {
+			return fmt.Errorf("lock task before upload identity: %w", err)
+		}
+		if task == nil {
+			return domain.ErrNotFound
+		}
+		if appErr := rejectCompletedTaskAssetUpload(task, assetType); appErr != nil {
+			return appErr
+		}
 		assetNo, err := s.designAssetRepo.NextAssetNo(ctx, tx, taskID)
 		if err != nil {
 			return err

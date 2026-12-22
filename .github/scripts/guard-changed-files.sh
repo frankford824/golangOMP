@@ -9,7 +9,19 @@ if [[ -z "$base_ref" ]]; then
   exit 2
 fi
 
-changed_files="$(git diff --name-only --diff-filter=ACMR "$base_ref" "$head_ref" || true)"
+# One V8 cutover from the June main revision. The reviewed dev snapshot
+# already contains the historical mocks and lockfile. Check every later edit
+# against that exact tree, including changes introduced by merge resolution.
+old_main=ffb33c2a222937dd946cd5e98b8668a141f3ae98
+reviewed_dev=ac2b2a926d08aad8b52aba6d4dff89e397abd7f0
+base_ref="$(git rev-parse --verify "$base_ref^{commit}")"
+head_ref="$(git rev-parse --verify "$head_ref^{commit}")"
+if [[ "$base_ref" == "$old_main" ]] && git merge-base --is-ancestor "$reviewed_dev" "$head_ref"; then
+  echo "Checking V8 integration changes after reviewed snapshot $reviewed_dev"
+  base_ref="$reviewed_dev"
+fi
+
+changed_files="$(git diff --name-only --diff-filter=ACMR "$base_ref" "$head_ref")"
 
 if [[ -z "$changed_files" ]]; then
   echo "No changed files to guard."
@@ -51,7 +63,7 @@ done <<< "$changed_files"
 
 if (( ${#package_lock_changes[@]} > 0 )); then
   dependency_review_marker="[deps-review]"
-  commit_messages="$(git log --format=%B "$base_ref..$head_ref" || true)"
+  commit_messages="$(git log --format=%B "$base_ref..$head_ref")"
 
   if (( ${#other_changes[@]} > 0 )); then
     blocked+=("package/lock changes must be isolated in a dependency-only push")

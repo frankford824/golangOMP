@@ -1,21 +1,19 @@
 <template>
-  <section class="notif-page">
-    <header class="notif-hero">
+  <section class="notif-page" :class="{ 'notif-activity-page': oaEnabled && section !== 'system' }"
+    :data-oa-return-scroll="oaEnabled && section !== 'system' ? 'notice-activity' : undefined">
+    <header v-if="!oaEnabled || section === 'system'" class="notif-hero" :class="{ 'notif-toolbar': oaEnabled }">
       <div>
-        <div class="notif-eyebrow">
-          <Bell class="h-4 w-4" />
-          通知中心
-        </div>
-        <h1>系统消息与运营广播</h1>
-        <p>共 {{ items.length }} 条，未读 {{ unreadCount }} 条。未点击过的通知会在下次登录后继续保留。</p>
+        <h1 v-if="!oaEnabled">通知中心</h1>
+        <p v-if="section === 'system'">{{ oaEnabled ? "本页" : "共" }} {{ visibleTotal }} 条 · {{ unreadCount }} 条未读</p>
       </div>
-      <div class="notif-hero-actions">
+      <div v-if="section === 'system'" class="notif-hero-actions">
         <div class="notif-segment">
           <button
             v-for="option in filterOptions"
             :key="option.value"
             type="button"
             :class="{ 'is-active': filter === option.value }"
+            :aria-pressed="filter === option.value"
             @click="filter = option.value"
           >
             {{ option.label }}
@@ -24,7 +22,7 @@
         <button
           type="button"
           class="notif-btn notif-btn--ghost"
-          :disabled="unreadCount === 0"
+          :disabled="unreadCount === 0 || markingRead"
           @click="markAllRead"
         >
           <CheckCircle2 class="h-4 w-4" />
@@ -33,119 +31,40 @@
       </div>
     </header>
 
-    <section v-if="canBroadcast" class="notif-broadcast">
-      <div class="notif-section-head">
-        <div>
-          <div class="notif-eyebrow">
-            <Megaphone class="h-4 w-4" />
-            统一广播
-          </div>
-          <h2>发送通知到通知中心</h2>
-        </div>
-        <p>可选择全系统用户，或指定一个/多个用户。发送后写入对方通知中心，离线后下次登录仍可见。</p>
-      </div>
-
-      <div class="notif-broadcast-grid">
-        <label class="notif-field">
-          <span>标题</span>
-          <input v-model.trim="broadcastTitle" maxlength="80" placeholder="例如：临时排班调整" />
-        </label>
-
-        <div class="notif-field">
-          <span>接收范围</span>
-          <div class="notif-choice">
-            <button
-              v-if="canBroadcastAll"
-              type="button"
-              :class="{ 'is-active': broadcastAudience === 'all' }"
-              @click="broadcastAudience = 'all'"
-            >
-              <Users class="h-4 w-4" />
-              全部用户
-            </button>
-            <button
-              type="button"
-              :class="{ 'is-active': broadcastAudience === 'users' }"
-              @click="broadcastAudience = 'users'"
-            >
-              <UserPlus class="h-4 w-4" />
-              指定用户
-            </button>
-          </div>
-        </div>
-
-        <label class="notif-field notif-field--wide">
-          <span>通知详情</span>
-          <textarea
-            v-model.trim="broadcastContent"
-            maxlength="1000"
-            rows="4"
-            placeholder="输入对方需要看到的完整通知内容"
-          />
-        </label>
-
-        <div v-if="broadcastAudience === 'users'" class="notif-recipient-panel">
-          <div class="notif-recipient-search">
-            <Search class="h-4 w-4" />
-            <input
-              v-model.trim="userKeyword"
-              placeholder="搜索姓名、账号、部门"
-              @keyup.enter="searchUsers"
-            />
-            <button type="button" class="notif-btn notif-btn--ghost" :disabled="usersLoading" @click="searchUsers">
-              搜索
-            </button>
-          </div>
-
-          <div v-if="selectedUsers.length" class="notif-selected-users">
-            <button v-for="user in selectedUsers" :key="user.id" type="button" @click="removeUser(user.id)">
-              {{ displayUserName(user) }}
-              <span>×</span>
-            </button>
-          </div>
-
-          <div class="notif-user-options">
-            <label v-for="user in userOptions" :key="user.id" class="notif-user-option">
-              <input
-                type="checkbox"
-                :checked="selectedUserIds.includes(normalizeUserID(user.id))"
-                @change="toggleUser(user)"
-              />
-              <span>
-                <strong>{{ displayUserName(user) }}</strong>
-                <small>{{ displayUserMeta(user) }}</small>
-              </span>
-            </label>
-            <p v-if="!userOptions.length" class="notif-empty-inline">输入关键词搜索用户</p>
-          </div>
-        </div>
-      </div>
-
-      <footer class="notif-broadcast-footer">
-        <p :class="{ 'is-error': broadcastMessageType === 'error' }">{{ broadcastMessage }}</p>
-        <button type="button" class="notif-btn notif-btn--primary" :disabled="sendingBroadcast" @click="sendBroadcast">
-          <Send class="h-4 w-4" />
-          发送广播
-        </button>
-      </footer>
-    </section>
-
-    <div class="notif-layout">
-      <section class="notif-list-panel">
+    <DesktopSlot v-if="oaEnabled && (showExpenseActivity || showCostActivity || currentProfile?.super_admin)" target="tabs">
+      <nav class="notif-oa-segment" aria-label="通知分类">
+        <RouterLink :to="{ name: 'MeNotifications' }" :aria-current="section === 'system' ? 'page' : undefined">系统通知</RouterLink>
+        <RouterLink v-if="showExpenseActivity" :to="{ name: 'MeNotifications', query: { section: 'expense' } }"
+          :aria-current="section === 'expense' ? 'page' : undefined">费用动态</RouterLink>
+        <RouterLink v-if="showCostActivity" :to="{ name: 'MeNotifications', query: { section: 'cost' } }"
+          :aria-current="section === 'cost' ? 'page' : undefined">成本复核</RouterLink>
+        <RouterLink v-if="currentProfile?.super_admin" :to="{ name: 'MeNotifications', query: { section: 'data-alerts' } }"
+          :aria-current="section === 'data-alerts' ? 'page' : undefined">数据告警</RouterLink>
+      </nav>
+    </DesktopSlot>
+    <ExpenseNotifications v-if="section === 'expense'" :key="expenseTab + ':' + expensePage" :initial-tab="expenseTab" :initial-page="expensePage" />
+    <CostRequestInbox v-else-if="section === 'cost'" :key="router.currentRoute.value.fullPath" />
+    <DataAlerts v-else-if="section === 'data-alerts'" />
+    <div v-else class="notif-layout">
+      <section class="notif-list-panel" :aria-busy="oaEnabled ? pageLoading : undefined">
         <div class="notif-section-head">
           <div>
             <h2>通知记录</h2>
-            <p>按最新时间排序，点击通知可标记为已读；任务类通知会打开对应任务。</p>
           </div>
         </div>
 
-        <div v-if="visibleItems.length" class="notif-list">
+        <div v-if="oaEnabled && pageError" class="notif-empty" role="alert">
+          <p>{{ pageError }}</p>
+          <button type="button" class="notif-btn notif-btn--ghost" @click="reloadPage">重试</button>
+        </div>
+        <p v-else-if="oaEnabled && pageLoading" class="notif-empty" role="status">正在加载通知…</p>
+        <div v-else-if="visibleItems.length" class="notif-list desktop-region-scroll" data-oa-return-scroll="system-notices" role="region" aria-label="通知记录" tabindex="0">
           <article
             v-for="item in visibleItems"
             :key="item.id"
             class="notif-row"
             :class="{ 'is-read': isRead(item) }"
-            @click="openNotification(item)"
+            @click="!oaEnabled && openNotification(item)"
           >
             <div class="notif-row-icon">
               <Circle v-if="!isRead(item)" class="h-3 w-3" />
@@ -157,12 +76,21 @@
                 <time>{{ displayTime(item.created_at) }}</time>
               </div>
               <p>{{ displayContent(item) }}</p>
-              <span>{{ displayType(item) }}</span>
+              <span v-if="!oaEnabled || displayType(item) !== displayTitle(item)" :class="oaEnabled && notificationTone(item)">{{ displayType(item) }}</span>
+              <RouterLink
+                v-if="oaEnabled && notificationTaskID(item)"
+                v-slot="{ href }"
+                :to="taskDetailLocation(notificationTaskID(item)!, route.fullPath)"
+                custom
+              >
+                <a :href="href" class="notif-task-link" @click="openOATask($event, item)">查看任务</a>
+              </RouterLink>
             </div>
             <button
               v-if="!isRead(item)"
               type="button"
               class="notif-mini-btn"
+              :disabled="markingRead"
               @click.stop="markRead(item.id)"
             >
               标为已读
@@ -174,31 +102,173 @@
           <Inbox class="h-8 w-8" />
           <p>{{ emptyText }}</p>
         </div>
+        <p v-if="oaEnabled && actionError" class="notif-action-error" role="alert">{{ actionError }}</p>
+        <nav v-if="oaEnabled && (pageNumber > 1 || nextCursor)" class="notif-pagination" aria-label="系统通知分页">
+          <button type="button" class="notif-btn notif-btn--ghost" :disabled="pageNumber === 1 || pageLoading || markingRead" @click="openPreviousPage">{{ previousPageLabel }}</button>
+          <span aria-live="polite">第 {{ pageNumber }} 页</span>
+          <button type="button" class="notif-btn notif-btn--ghost" :disabled="!nextCursor || pageLoading || markingRead" @click="openPage(pageNumber + 1, nextCursor)">下一页</button>
+        </nav>
       </section>
 
-      <aside class="notif-summary">
-        <div>
-          <span>未读</span>
-          <strong>{{ unreadCount }}</strong>
-        </div>
-        <div>
-          <span>全部</span>
-          <strong>{{ items.length }}</strong>
-        </div>
-        <div>
-          <span>当前筛选</span>
-          <strong>{{ visibleItems.length }}</strong>
-        </div>
+      <aside class="notification-tools desktop-region-scroll" data-oa-return-scroll="notification-tools" aria-label="通知设置与广播" tabindex="0">
+        <nav v-if="canBroadcast" class="notification-tool-nav" aria-label="通知工具">
+          <button type="button" :aria-pressed="toolPane==='settings'" @click="toolPane='settings'">通知设置</button>
+          <button type="button" :aria-pressed="toolPane==='broadcast'" @click="toolPane='broadcast'">发广播</button>
+        </nav>
+        <section v-show="toolPane==='settings' || !canBroadcast" class="notif-webpush">
+          <div class="notif-section-head">
+            <div>
+              <div class="notif-eyebrow">
+                <BellRing class="h-4 w-4" />
+                系统通知
+              </div>
+              <h2>Web Push 提醒</h2>
+            </div>
+            <p>{{ webPushStatusText }}</p>
+          </div>
+          <div class="notif-webpush-actions">
+            <button
+              v-if="!webPushActive"
+              type="button"
+              class="notif-btn notif-btn--primary"
+              :disabled="webPushLoading || !webPushCanEnable"
+              @click="enableWebPush"
+            >
+              <BellRing class="h-4 w-4" />
+              开启系统通知
+            </button>
+            <button
+              v-else
+              type="button"
+              class="notif-btn notif-btn--ghost"
+              :disabled="webPushLoading"
+              @click="disableWebPush"
+            >
+              关闭系统通知
+            </button>
+            <button
+              type="button"
+              class="notif-btn notif-btn--ghost"
+              :disabled="webPushLoading || !webPushActive"
+              @click="sendWebPushTest"
+            >
+              <Send class="h-4 w-4" />
+              发送测试
+            </button>
+          </div>
+          <p v-if="webPushMessage" class="notif-webpush-message" :class="{ 'is-error': webPushMessageType === 'error' }">
+            {{ webPushMessage }}
+          </p>
+        </section>
+
+        <section v-if="canBroadcast" v-show="toolPane==='broadcast'" class="notif-broadcast">
+          <div class="notif-section-head">
+            <div>
+              <div class="notif-eyebrow">
+                <Megaphone class="h-4 w-4" />
+                统一广播
+              </div>
+              <h2>发送通知到通知中心</h2>
+            </div>
+            <p>可选择全系统用户，或指定一个/多个用户。发送后写入对方通知中心，离线后下次登录仍可见。</p>
+          </div>
+
+          <div class="notif-broadcast-grid">
+            <label class="notif-field">
+              <span>标题</span>
+              <input v-model.trim="broadcastTitle" maxlength="80" placeholder="例如：临时排班调整" />
+            </label>
+
+            <div class="notif-field">
+              <span>接收范围</span>
+              <div class="notif-choice">
+                <button
+                  v-if="canBroadcastAll"
+                  type="button"
+                  :class="{ 'is-active': broadcastAudience === 'all' }"
+                  @click="broadcastAudience = 'all'"
+                >
+                  <Users class="h-4 w-4" />
+                  全部用户
+                </button>
+                <button
+                  type="button"
+                  :class="{ 'is-active': broadcastAudience === 'users' }"
+                  @click="broadcastAudience = 'users'"
+                >
+                  <UserPlus class="h-4 w-4" />
+                  指定用户
+                </button>
+              </div>
+            </div>
+
+            <label class="notif-field notif-field--wide">
+              <span>通知详情</span>
+              <textarea
+                v-model.trim="broadcastContent"
+                maxlength="1000"
+                rows="4"
+                placeholder="输入对方需要看到的完整通知内容"
+              />
+            </label>
+
+            <div v-if="broadcastAudience === 'users'" class="notif-recipient-panel">
+              <div class="notif-recipient-search">
+                <Search class="h-4 w-4" />
+                <input
+                  v-model.trim="userKeyword"
+                  placeholder="搜索姓名、账号、部门"
+                  @keyup.enter="searchUsers"
+                />
+                <button type="button" class="notif-btn notif-btn--ghost" :disabled="usersLoading" @click="searchUsers">
+                  搜索
+                </button>
+              </div>
+
+              <div v-if="selectedUsers.length" class="notif-selected-users">
+                <button v-for="user in selectedUsers" :key="user.id" type="button" @click="removeUser(user.id)">
+                  {{ displayUserName(user) }}
+                  <span>×</span>
+                </button>
+              </div>
+
+              <div class="notif-user-options">
+                <label v-for="user in userOptions" :key="user.id" class="notif-user-option">
+                  <input
+                    type="checkbox"
+                    :checked="selectedUserIds.includes(normalizeUserID(user.id))"
+                    @change="toggleUser(user)"
+                  />
+                  <span>
+                    <strong>{{ displayUserName(user) }}</strong>
+                    <small>{{ displayUserMeta(user) }}</small>
+                  </span>
+                </label>
+                <p v-if="!userOptions.length" class="notif-empty-inline">输入关键词搜索用户</p>
+              </div>
+            </div>
+          </div>
+
+          <footer class="notif-broadcast-footer">
+            <p :class="{ 'is-error': broadcastMessageType === 'error' }">{{ broadcastMessage }}</p>
+            <button type="button" class="notif-btn notif-btn--primary" :disabled="sendingBroadcast" @click="sendBroadcast">
+              <Send class="h-4 w-4" />
+              发送广播
+            </button>
+          </footer>
+        </section>
       </aside>
     </div>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, defineAsyncComponent, onMounted, onScopeDispose, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import DesktopSlot from '@/oa/components/DesktopSlot.vue'
+import { taskDetailLocation } from '@/oa/taskNavigation'
 import {
-  Bell,
+  BellRing,
   CheckCircle2,
   Circle,
   Inbox,
@@ -209,11 +279,15 @@ import {
   Users,
 } from 'lucide-vue-next'
 import { formatNotification } from '@/domain/notification-text'
+import type { TaskSKUSyncFailedPayload } from '@/services/v1Types'
+import { oaEnabled, useOAAccess } from '@/oa/access'
+import { expenseActivityActions } from '@/oa/expenseActivity'
 import { notificationsApi } from '@/services/api/notificationsApi'
 import { usersApi } from '@/services/api/usersApi'
 import { useNotificationsStore, type NotificationItem } from '@/stores/notifications.store'
 import { usePermissionsStore } from '@/stores/permissions'
-import { RoleEnum } from '@/types'
+import { useWebPushStore } from '@/stores/webPush.store'
+import { PermissionEnum } from '@/types'
 import { formatDateTimeBeijing, taskInstantMs } from '@/utils/date'
 
 type FilterMode = 'all' | 'unread'
@@ -230,11 +304,41 @@ interface DirectoryUser {
 }
 
 const router = useRouter()
+const route = useRoute()
+const { can: canOA, currentProfile } = useOAAccess()
+const showExpenseActivity = computed(() => expenseActivityActions.some(canOA))
+const showCostActivity = computed(() => canOA('orders.view') || canOA('cost.request.handle'))
+const section = computed(() => {
+  const requested = route.query.section
+  if (requested === 'data-alerts' && currentProfile.value?.super_admin) return 'data-alerts'
+  if (requested === 'expense' && showExpenseActivity.value) return 'expense'
+  if (requested === 'cost' && showCostActivity.value) return 'cost'
+  return 'system'
+})
+const expensePage = computed(() => {
+  const raw = Number(route.query.expensePage)
+  return Number.isSafeInteger(raw) && raw >= 1 && raw <= 1_000_000 ? raw : 1
+})
+const expenseTab = computed(() => route.query.activity === 'results' ? 'results' : 'todos')
+const ExpenseNotifications = defineAsyncComponent(() => import('@/oa/components/ExpenseNotifications.vue'))
+const DataAlerts = defineAsyncComponent(() => import('@/oa/components/DataAlerts.vue'))
+const CostRequestInbox = defineAsyncComponent(() => import('@/oa/components/CostRequestInbox.vue'))
 const notificationsStore = useNotificationsStore()
 const permissionsStore = usePermissionsStore()
+const webPushStore = useWebPushStore()
 
 const items = computed(() => notificationsStore.items)
-const filter = ref<FilterMode>('all')
+const legacyFilter = ref<FilterMode>('all')
+const filter = computed<FilterMode>({
+  get: () => oaEnabled ? (route.query.filter === 'unread' ? 'unread' : 'all') : legacyFilter.value,
+  set: (value) => {
+    if (!oaEnabled) { legacyFilter.value = value; return }
+    if (value !== filter.value) {
+      void router.push({ name: 'MeNotifications', query: { filter: value === 'unread' ? 'unread' : undefined } })
+    }
+  },
+})
+const toolPane = ref<'settings' | 'broadcast'>('settings')
 const broadcastAudience = ref<AudienceMode>('users')
 const broadcastTitle = ref('')
 const broadcastContent = ref('')
@@ -245,34 +349,63 @@ const usersLoading = ref(false)
 const sendingBroadcast = ref(false)
 const broadcastMessage = ref('广播会写入通知中心，用户离线或重新登录后仍可看到未读记录。')
 const broadcastMessageType = ref<MessageType>('info')
+const webPushMessage = ref('')
+const webPushMessageType = ref<MessageType>('info')
 
 const filterOptions: Array<{ label: string; value: FilterMode }> = [
   { label: '全部', value: 'all' },
   { label: '未读', value: 'unread' },
 ]
 
+const pageSize = 20
+const pageItems = ref<NotificationItem[]>([])
+const nextCursor = ref('')
+const pageLoading = ref(false)
+const pageError = ref('')
+const actionError = ref('')
+const markingRead = ref(false)
+const pageCursor = computed(() => typeof route.query.cursor === 'string' ? route.query.cursor : '')
+const pageNumber = computed(() => {
+  const value = typeof route.query.page === 'string' ? Number(route.query.page) : 1
+  return pageCursor.value && Number.isSafeInteger(value) && value > 1 ? value : 1
+})
+const activeCursor = computed(() => pageNumber.value > 1 ? pageCursor.value : '')
+const cursorHistoryLimit = 48
+const cursorHistoryKey = computed(() => {
+  const id = currentProfile.value?.id
+  return id ? 'oa-notification-cursors:' + id : undefined
+})
+const previousCursor = computed(() => {
+  const value = route.query.previousCursor
+  return typeof value === 'string' && value && value !== activeCursor.value
+    ? value
+    : readCursorHistory(pageNumber.value, activeCursor.value)
+})
+const previousPageLabel = computed(() => pageNumber.value > 2 && !previousCursor.value ? '回到首页' : '上一页')
+let pageRequest: AbortController | undefined
+
 const unreadCount = computed(() => notificationsStore.unreadCount)
-const visibleItems = computed(() =>
-  filter.value === 'unread' ? notificationsStore.unreadItems : items.value,
-)
+const visibleItems = computed(() => {
+  if (oaEnabled) return pageItems.value
+  return filter.value === 'unread' ? notificationsStore.unreadItems : items.value
+})
+const visibleTotal = computed(() => oaEnabled ? pageItems.value.length : items.value.length)
 const emptyText = computed(() => (filter.value === 'unread' ? '暂无未读通知' : '暂无通知'))
-const canBroadcast = computed(() =>
-  permissionsStore.hasAnyRole([
-    RoleEnum.SUPER_ADMIN,
-    RoleEnum.HR_ADMIN,
-    RoleEnum.DEPT_ADMIN,
-    'SuperAdmin',
-    'Admin',
-    'HRAdmin',
-    'DepartmentAdmin',
-  ]),
-)
-const canBroadcastAll = computed(() =>
-  permissionsStore.hasAnyRole([RoleEnum.SUPER_ADMIN, RoleEnum.HR_ADMIN, 'SuperAdmin', 'Admin', 'HRAdmin']),
-)
+const canBroadcast = computed(() => permissionsStore.hasAction(PermissionEnum.SYSTEM_MANAGE))
+const canBroadcastAll = canBroadcast
 const selectedUsers = computed(() => {
   const byID = new Map(userOptions.value.map((user) => [normalizeUserID(user.id), user]))
   return selectedUserIds.value.map((id) => byID.get(id) ?? ({ id, display_name: `用户 ${id}` } as DirectoryUser))
+})
+const webPushActive = computed(() => webPushStore.active)
+const webPushLoading = computed(() => webPushStore.loading)
+const webPushCanEnable = computed(() => webPushStore.supported && webPushStore.serverEnabled)
+const webPushStatusText = computed(() => {
+  if (!webPushStore.supported) return '当前浏览器或当前访问环境不支持系统级通知。'
+  if (!webPushStore.serverEnabled) return '服务端 Web Push 尚未启用。'
+  if (webPushStore.permission === 'denied') return '浏览器已拒绝通知权限，需要在浏览器设置中重新允许。'
+  if (webPushStore.active) return '已开启，浏览器关闭或后台时仍可收到高优先级提醒。'
+  return '开启后，SKU同步失败等高优先级通知会进入系统通知。'
 })
 
 function isRead(item: NotificationItem): boolean {
@@ -284,24 +417,176 @@ function notificationText(item: NotificationItem) {
 }
 
 function displayTitle(item: NotificationItem): string {
+  if (oaEnabled && item.notification_type === 'task_sku_sync_failed') {
+    const payload = item.payload as TaskSKUSyncFailedPayload | undefined
+    const sku = payload?.failed_items?.[0]?.sku_code?.trim()
+    const count = payload?.failed_count ?? payload?.failed_items?.length ?? 0
+    if (sku) return count > 1 ? `SKU ${sku} 等 ${count} 项同步至 ERP 失败` : `SKU ${sku} 同步至 ERP 失败`
+    if (payload?.task_no) return `任务 ${payload.task_no} 的 SKU 同步至 ERP 失败`
+    return 'SKU 同步至 ERP 失败'
+  }
   return item.title ?? notificationText(item).title
 }
 
 function displayContent(item: NotificationItem): string {
+  if (oaEnabled && item.notification_type === 'task_sku_sync_failed') {
+    const payload = item.payload as TaskSKUSyncFailedPayload | undefined
+    const reason = [item.content, payload?.summary, ...(payload?.failed_items?.map((entry) => entry.error) ?? [])]
+      .filter(Boolean).join(' ')
+    if (/erp bridge request failed|timeout|deadline exceeded/i.test(reason)) {
+      return '系统未能从 ERP 接口取得成功响应。请查看任务中的同步状态后再重试。'
+    }
+    return notificationTaskID(item)
+      ? 'ERP 同步未完成。请打开任务查看 SKU 同步状态。'
+      : 'ERP 同步未完成。请按 SKU 在成本规则或资产中心核对同步状态。'
+  }
   return item.content ?? notificationText(item).content
 }
 
 function displayType(item: NotificationItem): string {
+  if (oaEnabled && item.notification_type === 'task_sku_sync_failed') return 'ERP 同步异常'
+  if (oaEnabled && item.notification_type === 'task_pending_audit') return '审批提醒'
   if (item.notification_type === 'system_broadcast') return '系统广播'
   if (item.notification_type === 'task_assigned_to_me') return '任务分配'
   if (item.notification_type === 'task_pending_audit') return '待审核'
+  if (item.notification_type === 'task_design_ready') return '图已完成'
   if (item.notification_type === 'task_closed') return '已结单'
   if (item.notification_type === 'task_rejected') return '任务驳回'
-  if (item.notification_type === 'task_cancelled') return '任务取消'
+  if (item.notification_type === 'task_cancelled') return '任务终止'
+  if (item.notification_type === 'task_sku_sync_failed') return 'SKU同步失败'
   return '系统通知'
 }
 
+function notificationTone(item: NotificationItem): string {
+  if (item.notification_type === 'task_sku_sync_failed') return 'notif-type-error'
+  if (item.notification_type === 'task_rejected') return 'notif-type-warning'
+  return 'notif-type-info'
+}
+
+function notificationTaskID(item: NotificationItem): number | undefined {
+  const taskId = Number((item.payload as Record<string, unknown> | undefined)?.task_id)
+  return Number.isSafeInteger(taskId) && taskId > 0 ? taskId : undefined
+}
+
+async function fetchPage(mode: FilterMode, cursor: string, signal: AbortSignal) {
+  const { data: body } = await notificationsApi.list({
+    limit: pageSize,
+    is_read: mode === 'unread' ? false : undefined,
+    cursor: cursor || undefined,
+  }, signal)
+  return {
+    items: Array.isArray(body?.data) ? body.data as NotificationItem[] : [],
+    next: typeof body?.next_cursor === 'string' ? body.next_cursor : '',
+  }
+}
+
+function cursorHistory() {
+  try {
+    const key = cursorHistoryKey.value
+    if (key) {
+      const saved: unknown = JSON.parse(sessionStorage.getItem(key) ?? '{}')
+      if (saved && typeof saved === 'object' && !Array.isArray(saved)) return saved as Record<string, string>
+    }
+  } catch {
+    // Links carry one previous cursor even when browser storage is unavailable.
+  }
+  return {}
+}
+
+function cursorKey(page: number, cursor: string): string {
+  return filter.value + ':' + page + ':' + cursor
+}
+
+function readCursorHistory(page: number, cursor: string): string | undefined {
+  const previous = cursorHistory()[cursorKey(page, cursor)]
+  return typeof previous === 'string' && previous !== cursor ? previous : undefined
+}
+
+function rememberPreviousCursor(page: number, current: string, previous: string): void {
+  const key = cursorHistoryKey.value
+  if (!key) return
+  try {
+    const history = cursorHistory()
+    const entry = cursorKey(page, current)
+    delete history[entry]
+    history[entry] = previous
+    sessionStorage.setItem(key, JSON.stringify(Object.fromEntries(Object.entries(history).slice(-cursorHistoryLimit))))
+  } catch {
+    // The previous cursor remains available through this page's URL.
+  }
+}
+
+async function reloadPage(): Promise<void> {
+  pageRequest?.abort()
+  if (!oaEnabled || route.name !== 'MeNotifications' || section.value !== 'system') return
+
+  const request = new AbortController()
+  pageRequest = request
+  const mode = filter.value
+  const cursor = activeCursor.value
+  pageLoading.value = true
+  pageError.value = ''
+  pageItems.value = []
+  nextCursor.value = ''
+  try {
+    const result = await fetchPage(mode, cursor, request.signal)
+    if (request.signal.aborted) return
+    pageItems.value = result.items
+    nextCursor.value = result.next
+    if (result.next) rememberPreviousCursor(pageNumber.value + 1, result.next, cursor)
+  } catch (err) {
+    if (!request.signal.aborted) pageError.value = errorMessage(err, '通知加载失败')
+  } finally {
+    if (!request.signal.aborted) pageLoading.value = false
+  }
+}
+
+function openPage(page: number, cursor = '') {
+  const previous = page === pageNumber.value + 1 ? activeCursor.value : readCursorHistory(page, cursor)
+  return router.push({
+    name: 'MeNotifications',
+    query: {
+      filter: filter.value === 'unread' ? 'unread' : undefined,
+      page: cursor ? String(page) : undefined,
+      cursor: cursor || undefined,
+      previousCursor: page > 2 ? previous || undefined : undefined,
+    },
+  })
+}
+
+function openPreviousPage() {
+  if (pageNumber.value > 2 && previousCursor.value) {
+    return openPage(pageNumber.value - 1, previousCursor.value)
+  }
+  return openPage(1)
+}
+
+async function openOATask(event: MouseEvent, item: NotificationItem): Promise<void> {
+  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+  event.preventDefault()
+  const taskId = notificationTaskID(item)
+  if (!taskId || markingRead.value) return
+  const source = route.fullPath
+  if (!isRead(item)) {
+    markingRead.value = true
+    try {
+      await notificationsApi.markRead(item.id)
+      void refreshNotificationCount()
+    } catch {
+      // Task access is independent of marking the reminder read.
+    } finally {
+      markingRead.value = false
+    }
+  }
+  if (route.fullPath === source) await router.push(taskDetailLocation(taskId, source))
+}
+
+async function refreshNotificationCount(): Promise<void> {
+  await notificationsStore.refreshUnreadCount().catch(() => undefined)
+}
+
 function displayTime(createdAt: string | undefined): string {
+  if (oaEnabled) return formatDateTimeBeijing(createdAt) || '—'
   if (!createdAt) return '-'
   const diffMs = Date.now() - taskInstantMs(createdAt)
   if (Number.isFinite(diffMs) && diffMs >= 0) {
@@ -400,7 +685,8 @@ async function sendBroadcast(): Promise<void> {
     broadcastTitle.value = ''
     broadcastContent.value = ''
     if (broadcastAudience.value === 'users') selectedUserIds.value = []
-    await notificationsStore.load()
+    if (oaEnabled) await Promise.all([reloadPage(), refreshNotificationCount()])
+    else await notificationsStore.load()
   } catch (err) {
     broadcastMessageType.value = 'error'
     broadcastMessage.value = errorMessage(err, '广播发送失败')
@@ -421,11 +707,69 @@ async function openNotification(item: NotificationItem): Promise<void> {
 }
 
 async function markRead(id: number): Promise<void> {
-  await notificationsStore.markRead(id)
+  if (!oaEnabled) {
+    await notificationsStore.markRead(id)
+    return
+  }
+  await updateReadState(() => notificationsApi.markRead(id), '标为已读失败')
 }
 
 async function markAllRead(): Promise<void> {
-  await notificationsStore.readAll()
+  if (!oaEnabled) {
+    await notificationsStore.readAll()
+    return
+  }
+  await updateReadState(() => notificationsApi.readAll(), '全部标为已读失败')
+}
+
+async function updateReadState(update: () => Promise<unknown>, fallback: string): Promise<void> {
+  if (markingRead.value) return
+  markingRead.value = true
+  actionError.value = ''
+  try {
+    await update()
+    await Promise.all([reloadPage(), refreshNotificationCount()])
+  } catch (err) {
+    actionError.value = errorMessage(err, fallback)
+  } finally {
+    markingRead.value = false
+  }
+}
+
+async function enableWebPush(): Promise<void> {
+  webPushMessage.value = ''
+  try {
+    await webPushStore.enable()
+    webPushMessageType.value = 'info'
+    webPushMessage.value = '系统通知已开启。'
+  } catch (err) {
+    webPushMessageType.value = 'error'
+    webPushMessage.value = webPushStore.errorMessage || errorMessage(err, '开启系统通知失败')
+  }
+}
+
+async function disableWebPush(): Promise<void> {
+  webPushMessage.value = ''
+  try {
+    await webPushStore.disable()
+    webPushMessageType.value = 'info'
+    webPushMessage.value = '系统通知已关闭。'
+  } catch (err) {
+    webPushMessageType.value = 'error'
+    webPushMessage.value = errorMessage(err, '关闭系统通知失败')
+  }
+}
+
+async function sendWebPushTest(): Promise<void> {
+  webPushMessage.value = ''
+  try {
+    await webPushStore.sendTest()
+    webPushMessageType.value = 'info'
+    webPushMessage.value = '测试通知已发送，请留意系统通知。'
+  } catch (err) {
+    webPushMessageType.value = 'error'
+    webPushMessage.value = webPushStore.errorMessage || errorMessage(err, '发送测试通知失败')
+  }
 }
 
 function errorMessage(err: unknown, fallback: string): string {
@@ -436,8 +780,24 @@ function errorMessage(err: unknown, fallback: string): string {
   return typeof message === 'string' && message.trim() ? message : fallback
 }
 
+if (oaEnabled) {
+  watch([() => route.name, section, filter, pageNumber, activeCursor], () => {
+    actionError.value = ''
+    void reloadPage()
+  }, { immediate: true })
+  const recentNotificationState = computed(() => notificationsStore.items
+    .map((item) => item.id + ':' + isRead(item))
+    .join(','))
+  watch([unreadCount, recentNotificationState], () => {
+    if (!markingRead.value) void reloadPage()
+  })
+  onScopeDispose(() => pageRequest?.abort())
+}
+
 onMounted(() => {
-  void notificationsStore.load()
+  if (oaEnabled) void refreshNotificationCount()
+  else void notificationsStore.load()
+  void webPushStore.refresh().catch(() => undefined)
   if (canBroadcast.value) {
     void searchUsers()
   }
@@ -445,20 +805,24 @@ onMounted(() => {
 </script>
 
 <style scoped>
+.notif-oa-segment { display: flex; flex-wrap: wrap; gap: 8px; align-items: stretch; }
+.notif-oa-segment a { display: inline-flex; align-items: center; min-height: 40px; padding-inline: 12px; border-bottom: 2px solid transparent; }
+.notif-oa-segment a[aria-current='page'] { border-color: var(--oa-accent); color: var(--oa-accent); font-weight: 600; }
 .notif-page {
   min-height: calc(100vh - 5rem);
   padding: 1.25rem;
-  background: #f7f7f8;
-  color: #18181b;
+  background: rgb(var(--yb-surface-neutral));
+  color: rgb(var(--yb-text-zinc-strong));
 }
 
 .notif-hero,
+.notif-webpush,
 .notif-broadcast,
 .notif-list-panel,
 .notif-summary {
-  border: 1px solid #e5e7eb;
-  background: #fff;
-  box-shadow: 0 12px 34px rgba(24, 24, 27, 0.05);
+  border: 1px solid rgb(var(--yb-border));
+  background: rgb(var(--yb-surface));
+  box-shadow: 0 12px 34px rgb(var(--yb-text-zinc-strong) / 0.05);
 }
 
 .notif-hero {
@@ -474,7 +838,7 @@ onMounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
-  color: #ff2442;
+  color: rgb(var(--yb-xhs-brand));
   font-size: 0.75rem;
   font-weight: 800;
 }
@@ -490,7 +854,7 @@ onMounted(() => {
 .notif-hero p,
 .notif-section-head p {
   margin: 0.35rem 0 0;
-  color: #71717a;
+  color: rgb(var(--yb-text-zinc-soft));
   font-size: 0.8125rem;
 }
 
@@ -505,9 +869,9 @@ onMounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 0.25rem;
-  border: 1px solid #e4e4e7;
+  border: 1px solid rgb(var(--yb-border-zinc));
   border-radius: 999px;
-  background: #f8fafc;
+  background: rgb(var(--yb-surface-subtle));
   padding: 0.25rem;
 }
 
@@ -521,16 +885,16 @@ onMounted(() => {
   border-radius: 999px;
   background: transparent;
   padding: 0 0.75rem;
-  color: #71717a;
+  color: rgb(var(--yb-text-zinc-soft));
   font-size: 0.75rem;
   font-weight: 800;
 }
 
 .notif-segment button.is-active,
 .notif-choice button.is-active {
-  background: #18181b;
-  color: #fff;
-  box-shadow: 0 8px 20px rgba(24, 24, 27, 0.12);
+  background: rgb(var(--yb-text-zinc-strong));
+  color: rgb(var(--yb-surface));
+  box-shadow: 0 8px 20px rgb(var(--yb-text-zinc-strong) / 0.12);
 }
 
 .notif-btn {
@@ -556,21 +920,47 @@ onMounted(() => {
 }
 
 .notif-btn--ghost {
-  border: 1px solid #e4e4e7;
-  background: #fff;
-  color: #3f3f46;
+  border: 1px solid rgb(var(--yb-border-zinc));
+  background: rgb(var(--yb-surface));
+  color: rgb(var(--yb-text-zinc));
 }
 
 .notif-btn--ghost:hover:not(:disabled) {
-  border-color: #cbd5e1;
-  background: #f8fafc;
+  border-color: rgb(var(--yb-text-disabled));
+  background: rgb(var(--yb-surface-subtle));
 }
 
 .notif-btn--primary {
-  border: 1px solid #ff2442;
-  background: #ff2442;
-  color: #fff;
-  box-shadow: 0 12px 24px rgba(255, 36, 66, 0.18);
+  border: 1px solid rgb(var(--yb-xhs-brand));
+  background: rgb(var(--yb-xhs-brand));
+  color: rgb(var(--yb-surface));
+  box-shadow: 0 12px 24px rgb(var(--yb-xhs-brand) / 0.18);
+}
+
+.notif-webpush {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  margin-top: 1rem;
+  border-radius: 0.875rem;
+  padding: 1.25rem;
+}
+
+.notif-webpush-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.notif-webpush-message {
+  margin: 0;
+  color: rgb(var(--yb-text-zinc-soft));
+  font-size: 0.8125rem;
+  font-weight: 800;
+}
+
+.notif-webpush-message.is-error {
+  color: rgb(var(--yb-danger));
 }
 
 .notif-broadcast {
@@ -609,7 +999,7 @@ onMounted(() => {
 }
 
 .notif-field span {
-  color: #52525b;
+  color: rgb(var(--yb-text-zinc-muted));
   font-size: 0.75rem;
   font-weight: 900;
 }
@@ -618,10 +1008,10 @@ onMounted(() => {
 .notif-field textarea,
 .notif-recipient-search input {
   width: 100%;
-  border: 1px solid #e4e4e7;
+  border: 1px solid rgb(var(--yb-border-zinc));
   border-radius: 0.75rem;
-  background: #fafafa;
-  color: #18181b;
+  background: rgb(var(--yb-surface-row-even));
+  color: rgb(var(--yb-text-zinc-strong));
   font-size: 0.875rem;
   outline: none;
 }
@@ -641,16 +1031,16 @@ onMounted(() => {
 .notif-field input:focus,
 .notif-field textarea:focus,
 .notif-recipient-search input:focus {
-  border-color: #ff2442;
-  background: #fff;
-  box-shadow: 0 0 0 3px rgba(255, 36, 66, 0.1);
+  border-color: rgb(var(--yb-xhs-brand));
+  background: rgb(var(--yb-surface));
+  box-shadow: 0 0 0 3px rgb(var(--yb-xhs-brand) / 0.1);
 }
 
 .notif-recipient-panel {
   grid-column: 1 / -1;
-  border: 1px solid #e4e4e7;
+  border: 1px solid rgb(var(--yb-border-zinc));
   border-radius: 0.875rem;
-  background: #fafafa;
+  background: rgb(var(--yb-surface-row-even));
   padding: 0.75rem;
 }
 
@@ -662,7 +1052,7 @@ onMounted(() => {
 
 .notif-recipient-search svg {
   flex: 0 0 auto;
-  color: #a1a1aa;
+  color: rgb(var(--yb-text-zinc-faint));
 }
 
 .notif-selected-users {
@@ -675,11 +1065,11 @@ onMounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
-  border: 1px solid rgba(255, 36, 66, 0.22);
+  border: 1px solid rgb(var(--yb-xhs-brand) / 0.22);
   border-radius: 999px;
-  background: rgba(255, 36, 66, 0.08);
+  background: rgb(var(--yb-xhs-brand) / 0.08);
   padding: 0.35rem 0.65rem;
-  color: #ff2442;
+  color: rgb(var(--yb-xhs-brand));
   font-size: 0.75rem;
   font-weight: 800;
 }
@@ -695,9 +1085,9 @@ onMounted(() => {
   align-items: flex-start;
   gap: 0.6rem;
   min-height: 4rem;
-  border: 1px solid #e4e4e7;
+  border: 1px solid rgb(var(--yb-border-zinc));
   border-radius: 0.75rem;
-  background: #fff;
+  background: rgb(var(--yb-surface));
   padding: 0.75rem;
 }
 
@@ -713,13 +1103,13 @@ onMounted(() => {
 }
 
 .notif-user-option strong {
-  color: #27272a;
+  color: rgb(var(--yb-text-zinc-deep));
   font-size: 0.8125rem;
 }
 
 .notif-user-option small {
   overflow: hidden;
-  color: #71717a;
+  color: rgb(var(--yb-text-zinc-soft));
   font-size: 0.75rem;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -728,11 +1118,11 @@ onMounted(() => {
 .notif-empty-inline {
   grid-column: 1 / -1;
   margin: 0;
-  border: 1px dashed #d4d4d8;
+  border: 1px dashed rgb(var(--yb-border-zinc-strong));
   border-radius: 0.75rem;
   padding: 1rem;
   text-align: center;
-  color: #a1a1aa;
+  color: rgb(var(--yb-text-zinc-faint));
   font-size: 0.75rem;
 }
 
@@ -746,12 +1136,12 @@ onMounted(() => {
 
 .notif-broadcast-footer p {
   margin: 0;
-  color: #71717a;
+  color: rgb(var(--yb-text-zinc-soft));
   font-size: 0.8125rem;
 }
 
 .notif-broadcast-footer p.is-error {
-  color: #dc2626;
+  color: rgb(var(--yb-danger));
   font-weight: 800;
 }
 
@@ -780,27 +1170,27 @@ onMounted(() => {
   grid-template-columns: 1.5rem minmax(0, 1fr) auto;
   gap: 0.75rem;
   align-items: flex-start;
-  border: 1px solid rgba(255, 36, 66, 0.16);
+  border: 1px solid rgb(var(--yb-xhs-brand) / 0.16);
   border-radius: 0.875rem;
-  background: linear-gradient(180deg, rgba(255, 36, 66, 0.06), rgba(255, 255, 255, 0.98));
+  background: linear-gradient(180deg, rgb(var(--yb-xhs-brand) / 0.06), rgb(var(--yb-surface) / 0.98));
   padding: 0.9rem;
   cursor: pointer;
 }
 
 .notif-row.is-read {
-  border-color: #e5e7eb;
-  background: #fff;
+  border-color: rgb(var(--yb-border));
+  background: rgb(var(--yb-surface));
 }
 
 .notif-row-icon {
   display: flex;
   justify-content: center;
   padding-top: 0.25rem;
-  color: #ff2442;
+  color: rgb(var(--yb-xhs-brand));
 }
 
 .notif-row.is-read .notif-row-icon {
-  color: #a1a1aa;
+  color: rgb(var(--yb-text-zinc-faint));
 }
 
 .notif-row-top {
@@ -812,21 +1202,21 @@ onMounted(() => {
 
 .notif-row h3 {
   margin: 0;
-  color: #18181b;
+  color: rgb(var(--yb-text-zinc-strong));
   font-size: 0.9375rem;
   font-weight: 900;
 }
 
 .notif-row p {
   margin: 0.25rem 0 0;
-  color: #52525b;
+  color: rgb(var(--yb-text-zinc-muted));
   font-size: 0.8125rem;
   line-height: 1.5;
 }
 
 .notif-row time {
   flex: 0 0 auto;
-  color: #a1a1aa;
+  color: rgb(var(--yb-text-zinc-faint));
   font-size: 0.75rem;
 }
 
@@ -835,19 +1225,19 @@ onMounted(() => {
   width: fit-content;
   margin-top: 0.55rem;
   border-radius: 999px;
-  background: #f4f4f5;
+  background: rgb(var(--yb-surface-neutral-muted));
   padding: 0.2rem 0.5rem;
-  color: #71717a;
+  color: rgb(var(--yb-text-zinc-soft));
   font-size: 0.6875rem;
   font-weight: 800;
 }
 
 .notif-mini-btn {
-  border: 1px solid #ff2442;
+  border: 1px solid rgb(var(--yb-xhs-brand));
   border-radius: 999px;
-  background: #fff;
+  background: rgb(var(--yb-surface));
   padding: 0.35rem 0.65rem;
-  color: #ff2442;
+  color: rgb(var(--yb-xhs-brand));
   font-size: 0.6875rem;
   font-weight: 900;
 }
@@ -858,9 +1248,9 @@ onMounted(() => {
   gap: 0.6rem;
   margin-top: 1rem;
   min-height: 14rem;
-  border: 1px dashed #d4d4d8;
+  border: 1px dashed rgb(var(--yb-border-zinc-strong));
   border-radius: 0.875rem;
-  color: #a1a1aa;
+  color: rgb(var(--yb-text-zinc-faint));
 }
 
 .notif-summary {
@@ -875,18 +1265,18 @@ onMounted(() => {
   align-items: center;
   justify-content: space-between;
   border-radius: 0.75rem;
-  background: #f8fafc;
+  background: rgb(var(--yb-surface-subtle));
   padding: 0.9rem;
 }
 
 .notif-summary span {
-  color: #71717a;
+  color: rgb(var(--yb-text-zinc-soft));
   font-size: 0.75rem;
   font-weight: 800;
 }
 
 .notif-summary strong {
-  color: #18181b;
+  color: rgb(var(--yb-text-zinc-strong));
   font-size: 1.25rem;
   font-weight: 950;
 }
@@ -921,7 +1311,7 @@ onMounted(() => {
   isolation: isolate;
   overflow: hidden;
   background: transparent;
-  color: #111827;
+  color: rgb(var(--yb-text));
 }
 
 .notif-page::before {
@@ -932,9 +1322,9 @@ onMounted(() => {
 .notif-broadcast,
 .notif-list-panel,
 .notif-summary {
-  border-color: #e5e7eb;
-  background: #ffffff;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+  border-color: rgb(var(--yb-border));
+  background: rgb(var(--yb-surface));
+  box-shadow: 0 1px 2px rgb(var(--yb-shadow) / 0.06);
 }
 
 .notif-hero,
@@ -948,13 +1338,13 @@ onMounted(() => {
 }
 
 .notif-eyebrow {
-  color: #6b7280;
+  color: rgb(var(--yb-text-muted));
 }
 
 .notif-hero h1,
 .notif-section-head h2,
 .notif-row h3 {
-  color: #111827;
+  color: rgb(var(--yb-text));
   letter-spacing: 0;
 }
 
@@ -962,14 +1352,14 @@ onMounted(() => {
 .notif-section-head p,
 .notif-broadcast-footer p,
 .notif-row p {
-  color: #6b7280;
+  color: rgb(var(--yb-text-muted));
 }
 
 .notif-field span,
 .notif-summary span,
 .notif-row time,
 .notif-user-option small {
-  color: #6b7280;
+  color: rgb(var(--yb-text-muted));
 }
 
 .notif-segment,
@@ -977,8 +1367,8 @@ onMounted(() => {
 .notif-recipient-panel,
 .notif-empty,
 .notif-empty-inline {
-  border-color: #e5e7eb;
-  background: #f9fafb;
+  border-color: rgb(var(--yb-border));
+  background: rgb(var(--yb-surface-soft));
 }
 
 .notif-segment,
@@ -988,7 +1378,7 @@ onMounted(() => {
 
 .notif-segment button,
 .notif-choice button {
-  color: #6b7280;
+  color: rgb(var(--yb-text-muted));
   transition:
     background-color 0.16s ease,
     color 0.16s ease,
@@ -998,24 +1388,24 @@ onMounted(() => {
 .notif-segment button.is-active,
 .notif-choice button.is-active,
 .notif-btn--primary {
-  border-color: #2563eb;
-  background: #2563eb;
-  color: #fff;
+  border-color: rgb(var(--yb-brand));
+  background: rgb(var(--yb-brand));
+  color: rgb(var(--yb-surface));
   box-shadow: none;
 }
 
 .notif-btn--ghost,
 .notif-mini-btn {
-  border-color: #d1d5db;
-  background: #ffffff;
-  color: #374151;
+  border-color: rgb(var(--yb-border-strong));
+  background: rgb(var(--yb-surface));
+  color: rgb(var(--yb-text-body));
 }
 
 .notif-btn--ghost:hover:not(:disabled),
 .notif-mini-btn:hover {
-  border-color: #93c5fd;
-  background: #f9fafb;
-  color: #111827;
+  border-color: rgb(var(--yb-brand-border-strong));
+  background: rgb(var(--yb-surface-soft));
+  color: rgb(var(--yb-text));
 }
 
 .notif-btn:disabled {
@@ -1025,57 +1415,57 @@ onMounted(() => {
 .notif-field input,
 .notif-field textarea,
 .notif-recipient-search input {
-  border-color: #d1d5db;
-  background: #ffffff;
-  color: #111827;
+  border-color: rgb(var(--yb-border-strong));
+  background: rgb(var(--yb-surface));
+  color: rgb(var(--yb-text));
 }
 
 .notif-field input::placeholder,
 .notif-field textarea::placeholder,
 .notif-recipient-search input::placeholder {
-  color: #9ca3af;
+  color: rgb(var(--yb-text-faint));
 }
 
 .notif-field input:focus,
 .notif-field textarea:focus,
 .notif-recipient-search input:focus {
-  border-color: #2563eb;
-  background: #ffffff;
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+  border-color: rgb(var(--yb-brand));
+  background: rgb(var(--yb-surface));
+  box-shadow: 0 0 0 3px rgb(var(--yb-brand) / 0.12);
 }
 
 .notif-recipient-search svg {
-  color: #6b7280;
+  color: rgb(var(--yb-text-muted));
 }
 
 .notif-selected-users button {
-  border-color: #bfdbfe;
-  background: #eff6ff;
-  color: #1d4ed8;
+  border-color: rgb(var(--yb-brand-border));
+  background: rgb(var(--yb-brand-soft));
+  color: rgb(var(--yb-brand-strong));
 }
 
 .notif-user-option {
-  border-color: #e5e7eb;
-  background: #ffffff;
+  border-color: rgb(var(--yb-border));
+  background: rgb(var(--yb-surface));
 }
 
 .notif-user-option:hover {
-  border-color: #93c5fd;
-  background: #f9fafb;
+  border-color: rgb(var(--yb-brand-border-strong));
+  background: rgb(var(--yb-surface-soft));
 }
 
 .notif-user-option strong {
-  color: #111827;
+  color: rgb(var(--yb-text));
 }
 
 .notif-broadcast-footer p.is-error {
-  color: #b91c1c;
+  color: rgb(var(--yb-danger-text));
 }
 
 .notif-row {
-  border-color: #e5e7eb;
-  background: #ffffff;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  border-color: rgb(var(--yb-border));
+  background: rgb(var(--yb-surface));
+  box-shadow: 0 1px 2px rgb(var(--yb-shadow) / 0.04);
   transition:
     border-color 0.16s ease,
     background-color 0.16s ease,
@@ -1083,42 +1473,42 @@ onMounted(() => {
 }
 
 .notif-row:hover {
-  border-color: #93c5fd;
+  border-color: rgb(var(--yb-brand-border-strong));
   transform: none;
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+  box-shadow: 0 2px 8px rgb(var(--yb-shadow) / 0.06);
 }
 
 .notif-row.is-read {
-  border-color: #e5e7eb;
-  background: #f9fafb;
+  border-color: rgb(var(--yb-border));
+  background: rgb(var(--yb-surface-soft));
 }
 
 .notif-row-icon {
-  color: #2563eb;
+  color: rgb(var(--yb-brand));
 }
 
 .notif-row.is-read .notif-row-icon {
-  color: #9ca3af;
+  color: rgb(var(--yb-text-faint));
 }
 
 .notif-row span {
-  background: #eff6ff;
-  color: #1d4ed8;
+  background: rgb(var(--yb-brand-soft));
+  color: rgb(var(--yb-brand-strong));
 }
 
 .notif-summary div {
-  border: 1px solid #e5e7eb;
-  background: #f9fafb;
+  border: 1px solid rgb(var(--yb-border));
+  background: rgb(var(--yb-surface-soft));
 }
 
 .notif-summary strong {
-  color: #111827;
+  color: rgb(var(--yb-text));
   font-family: var(--yb-font-data);
 }
 
 .notif-empty,
 .notif-empty-inline {
-  color: #6b7280;
+  color: rgb(var(--yb-text-muted));
 }
 
 @media (prefers-reduced-motion: reduce), (prefers-reduced-transparency: reduce) {
@@ -1127,8 +1517,89 @@ onMounted(() => {
   .notif-mini-btn,
   .notif-segment button,
   .notif-choice button {
-    transition: none !important;
-    transform: none !important;
+    transition: none;
+    transform: none;
   }
 }
+.notification-tools {
+  min-width: 0;
+  border: 1px solid rgb(var(--yb-border));
+  border-radius: 0.75rem;
+  background: rgb(var(--yb-surface));
+}
+
+.notification-tool-nav {
+  display: flex;
+  gap: 0.35rem;
+  padding: 0.55rem 0.65rem 0;
+  border-bottom: 1px solid rgb(var(--yb-border));
+}
+
+.notification-tool-nav button {
+  min-height: 2rem;
+  padding: 0 0.55rem;
+  border-bottom: 2px solid transparent;
+  color: rgb(var(--yb-text-muted));
+  font-size: 0.8125rem;
+}
+
+.notification-tool-nav button[aria-pressed='true'] {
+  border-bottom-color: rgb(var(--yb-brand));
+  color: rgb(var(--yb-brand));
+  font-weight: 700;
+}
+
+.notification-tools :is(.notif-webpush,.notif-broadcast) {
+  padding: 0.85rem;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.notification-tools .notif-broadcast-grid { grid-template-columns: minmax(0,1fr); }
+.notification-tools .notif-section-head { align-items: start; flex-direction: column; gap: 0.45rem; }
+.notification-tools .notif-section-head > p { text-align: left; }
+.notification-tools :is(.notif-webpush-actions,.notif-broadcast-footer,.notif-recipient-search) { flex-wrap: wrap; }
+.notification-tools .notif-recipient-search input { min-width: 0; }
+
+@media (min-width: 901px) {
+  .notif-page {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    block-size: calc(100dvh - 6rem);
+    min-block-size: 23rem;
+  }
+  .notif-page.notif-activity-page { overflow-y: auto; }
+  .notif-hero { flex: 0 0 auto; padding: 0.85rem 1rem; }
+  .notif-layout {
+    flex: 1 1 auto;
+    min-height: 0;
+    grid-template-columns: minmax(0,1fr) minmax(17rem,23rem);
+    align-items: stretch;
+    gap: 0.7rem;
+  }
+  .notif-list-panel { display: flex; flex-direction: column; min-height: 0; }
+  .notif-list-panel:not(:has(.notif-list)) { align-self: start; }
+  .notif-list { flex: 1 1 auto; align-content: start; }
+  .notif-empty { min-height: 7rem; align-content: center; }
+  .notification-tools { align-self: start; max-block-size: 100%; }
+}
+html.oa-live-ui .notif-row { cursor: default; }
+html.oa-live-ui .notif-row .notif-type-error { background: rgb(var(--yb-danger-soft)); color: rgb(var(--yb-danger-text)); }
+html.oa-live-ui .notif-row .notif-type-warning { background: rgb(var(--yb-warning-soft)); color: rgb(var(--yb-warning-text)); }
+.notif-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  padding-top: 0.75rem;
+  font-size: 0.8125rem;
+}
+.notif-action-error { color: rgb(var(--yb-danger-text)); }
+.notif-task-link { margin-left: 8px; font-size: 13px; color: var(--oa-primary, rgb(var(--yb-brand))); }
+
+.notif-page .notif-toolbar { background:transparent; padding:0; margin:0; border:0; border-radius:0; box-shadow:none; min-height:32px; }
+.notif-toolbar .notif-segment,.notif-toolbar .notif-segment button,.notif-toolbar .notif-btn { border-radius:6px; }
 </style>

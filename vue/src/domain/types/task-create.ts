@@ -1,7 +1,7 @@
 import type { TaskPriorityApi } from '@/domain/task-priority'
 import type { RetouchRequirementDraft } from '@/domain/types/retouch-requirement'
 
-export type TaskKind = 'ORIGINAL_PRODUCT_DEV' | 'NEW_PRODUCT_DEV' | 'PURCHASE_TASK' | 'RETOUCH_TASK'
+export type TaskKind = 'ORIGINAL_PRODUCT_DEV' | 'NEW_PRODUCT_DEV' | 'RETOUCH_TASK'
 export type TaskCreateSkuMode = 'single' | 'multiple'
 export type TaskSkuCodeType = 'regular' | 'customization'
 
@@ -22,9 +22,8 @@ export interface TaskBatchItem {
   materialOther?: string
   designRequirement?: string
   newSku?: string
-  purchaseSku?: string
   skuCodeType?: TaskSkuCodeType
-  /** 预生成 SKU 所用规则 id，与 SkuRulePreviewCard 选择同步 */
+  /** 服务端编号规则修订 ID。 */
   skuRuleId?: string | null
   costPriceMode?: 'manual' | 'template'
   costUnitPrice?: number
@@ -33,9 +32,10 @@ export interface TaskBatchItem {
   basePriceAmount?: number
   baseSalePrice?: number
   productReferenceUrl?: string
-  productChannel?: string
   referenceFileRefs?: (Record<string, unknown> | string)[]
   variantJson?: Record<string, unknown>
+  /** 运营创建时的套装建议；最终 single/set 仍由设计阶段决定。 */
+  setModeHint?: boolean
   /** 相对模板是否已编辑（摘要区展示「已修改」） */
   _editedFromTemplate?: boolean
 }
@@ -92,7 +92,7 @@ export interface TaskCreateFormModel {
 
   // ── 截止时间与优先级 ───────────────────────────────────────────────────────
   dueAt: string | null
-  /** v1.21：low | normal | high | critical */
+  /** 普通 normal | 加急 high | 出单画图 drawing */
   priority: TaskPriorityApi
   /** 创建后是否立即同步 ERP，默认 true */
   syncErpOnCreate?: boolean
@@ -125,24 +125,7 @@ export interface TaskCreateFormModel {
   basePriceAmount?: number
   inspirationNote?: string
 
-  // ── 采购任务专属字段（与《创建任务-三个分型取消》文档对齐）────────────────────
-  /** 产品渠道（非必填） */
-  productChannel?: string
-  /** 成本单价 */
-  costPriceAmount: number | undefined
-  costPriceCurrency: string
-  /** 数量 */
-  purchaseQuantity: number | undefined
-  purchaseUnit?: string
-  /** 以下字段保留用于后端兼容，文档未要求展示时可留空 */
-  purchaseSupplierName?: string
-  purchasePriceAmount?: number
-  purchasePriceCurrency?: string
-  purchaseExpectedAt?: string | null
-  warehouseLocationCode?: string
-  warehouseLocationName?: string
-
-  // ── 批量 SKU 创建（new/purchase 可选）──────────────────────────────────────
+  // ── 批量 SKU 创建（新品设计任务）────────────────────────────────────────────
   skuMode?: TaskCreateSkuMode
   batchItems?: TaskBatchItem[]
   batchTemplate?: TaskBatchTemplateValues

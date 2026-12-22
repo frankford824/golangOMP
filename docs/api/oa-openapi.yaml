@@ -1,0 +1,5618 @@
+openapi: 3.0.3
+info:
+  title: Yongbo OA 扩展 API
+  version: 1.0.0
+  description: 仅描述 cmd/oa-extension 挂载的 OA 扩展接口。浏览器通过 OA 专属会话 Cookie 使用主站身份，扩展进程仍按正式账号与数据范围判定业务权限。任务、成本、库存及资产业务仍使用原生 /v1 合同。
+servers:
+- url: /
+externalDocs:
+  description: 主站与资产工作台原生业务合同
+  url: openapi.yaml
+security:
+- OABrowserSession: []
+- MainBearer: []
+x-oa-error-format:
+  requestHeader: X-OA-Error-Format
+  standardFormat: v2
+  responseHeader: X-Trace-ID
+  schema:
+    $ref: '#/components/schemas/Error'
+paths:
+  /oa-api/session/migrate:
+    post:
+      summary: 一次性把既有 OA 会话兑换为浏览器 Cookie
+      description: 仅接受 OA 同源请求。已有有效 OA Cookie 时保留该会话。
+      security:
+      - MainBearer: []
+      responses:
+        '200':
+          description: 兑换成功或已持有有效会话。响应正文不含会话凭证。
+          headers:
+            Set-Cookie:
+              description: 适用时设置 OA 浏览器会话 Cookie。
+              schema:
+                type: string
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+  /oa-api/finance/accounts:
+    get:
+      summary: 分页查找收款账户，仅显示尾号。指定其他人员仅供已授权付款经办使用。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/OARecipientAccount'
+                      page: &id001
+                        type: integer
+                        format: int64
+                        minimum: 0
+                      has_more:
+                        type: boolean
+        '403':
+          description: 当前账号无权操作
+      parameters:
+      - in: query
+        name: scope
+        schema:
+          type: string
+          enum:
+          - personal
+          - supplier
+        required: true
+      - in: query
+        name: owner_id
+        schema: *id001
+        required: false
+      - in: query
+        name: q
+        schema: &id002
+          type: string
+        required: false
+      - in: query
+        name: page
+        schema: *id001
+        required: false
+    post:
+      summary: 新增本人默认账户或由财务维护供应商账户
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      id: *id002
+                      version: *id001
+        '403':
+          description: 当前账号无权操作
+        '409':
+          description: 数据版本已变化或本人已设默认账户
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+              - $ref: '#/components/schemas/OARecipientInput'
+              - required:
+                - scope
+  /oa-api/finance/accounts/{id}:
+    parameters: &id003
+    - in: path
+      name: id
+      required: true
+      schema: *id002
+    put:
+      summary: 凭版本更新收款账户
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      id: *id002
+                      version: *id001
+        '403':
+          description: 当前账号无权操作
+        '409':
+          description: 数据版本已变化或本人已设默认账户
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OARecipientInput'
+  /oa-api/finance/accounts/{id}/retire:
+    parameters: *id003
+    post:
+      summary: 停用收款账户
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      id: *id002
+                      version: *id001
+        '403':
+          description: 当前账号无权操作
+        '409':
+          description: 数据版本已变化或本人已设默认账户
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                version: *id001
+  /oa-api/finance/accounts/{id}/use:
+    parameters: *id003
+    post:
+      summary: 按权限带入完整收款账户并记录读取人和时间
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      holder: *id002
+                      bank: *id002
+                      account: *id002
+        '403':
+          description: 当前账号无权操作
+  /oa-api/finance/draft:
+    parameters:
+      - {in: query, name: site, required: true, schema: {type: string, enum: [main, asset]}}
+    get:
+      summary: Read the signed-in applicant's draft
+      responses:
+        '200':
+          description: Current draft and version, or null and an empty version
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OAFinanceDraftEnvelope'}
+    put:
+      summary: Save the signed-in applicant's draft
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - {$ref: '#/components/schemas/OAFinanceDraft'}
+                - type: object
+                  required: [version]
+                  properties:
+                    version: {type: string, description: Last observed version or empty on first save}
+      responses:
+        '200':
+          description: Draft and new version, also used as the submit request ID
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OAFinanceDraftEnvelope'}
+        '409': {description: Draft changed in another session}
+    delete:
+      summary: Delete the signed-in applicant's draft
+      parameters:
+        - {in: query, name: version, required: true, schema: {type: string}}
+      responses:
+        '204': {description: Draft deleted}
+        '409': {description: Draft changed in another session}
+  /oa-api/data-alerts:
+    get:
+      summary: 超级管理员查看订单数据告警（北京时间）
+      parameters:
+      - in: query
+        name: summary
+        schema: { type: string, enum: ['1'] }
+        description: 只返回未恢复数，items 为空
+      responses:
+        '200':
+          description: 未恢复的 warning/critical 事件组数及最近 100 条事件
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      active_count: { type: integer }
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            seq: { type: integer }
+                            source: { type: string }
+                            id: { type: string }
+                            event: { type: string, enum: [firing, repeat, resolved] }
+                            at: { type: string }
+                            kind: { type: string }
+                            severity: { type: string, enum: [critical, warning, info] }
+                            title: { type: string }
+                            message: { type: string }
+        '401': { $ref: '#/components/responses/HTTP401' }
+        '403': { $ref: '#/components/responses/HTTP403' }
+        '503': { $ref: '#/components/responses/HTTP503' }
+  /oa-api/health:
+    get:
+      summary: 扩展库健康状态
+      security: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      status:
+                        type: string
+                      mode:
+                        type: string
+                      identity:
+                        type: string
+                required:
+                - data
+        '503':
+          $ref: '#/components/responses/HTTP503'
+  /oa-api/me:
+    get:
+      summary: 读取主站身份与 OA 有效权限
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Actor'
+                required:
+                - data
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+  /oa-api/orders/hourly:
+    get:
+      summary: 按北京时间小时汇总有效订单应付，两天以内，默认剔除刷单
+      parameters:
+      - in: query
+        name: from
+        schema:
+          type: string
+          format: date
+        description: 含起日，北京时间；不得早于 2026-06-01
+      - in: query
+        name: to
+        schema:
+          type: string
+          format: date
+        description: 含止日，北京时间；不得晚于今天
+      - in: query
+        name: shop_id
+        schema:
+          type: string
+      - in: query
+        name: platform
+        schema:
+          type: string
+        description: 省略时仅默认电商范围，排除线下店铺和其它平台
+      - in: query
+        name: include_brush
+        schema:
+          type: string
+          enum:
+          - '0'
+          - '1'
+        description: 1 表示纳入刷单
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    allOf:
+                    - $ref: '#/components/schemas/OrderResult'
+                    - type: object
+                      properties:
+                        rows:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              day:
+                                type: string
+                                format: date
+                              hour:
+                                type: integer
+                                minimum: 0
+                                maximum: 23
+                              payable_amount:
+                                type: string
+                                description: 小时应付合计，十进制字符串
+                required:
+                - data
+          headers:
+            X-OA-Order-Cache:
+              description: OA 应用查询缓存状态。范围为空时可省略，与 ClickHouse 查询缓存独立。
+              schema:
+                type: string
+                enum:
+                - hit
+                - miss
+                - coalesced
+                - stale
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+  /oa-api/tasks/batch-archive:
+    post:
+      summary: 手动批量归档任务
+      description: >
+        需要 task.archive（具有全局任务查看权限的超管）。可归档已结单或已取消的任务。
+        已归档的任务计入幂等结果。整批在同一事务校验和归档，为每条状态变更追加任务审计事件。
+        任何不存在、未完结的任务或写入失败都会阻止整批变更。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [task_ids]
+              properties:
+                task_ids:
+                  type: array
+                  minItems: 1
+                  maxItems: 100
+                  uniqueItems: true
+                  items: { type: integer, format: int64, minimum: 1 }
+      responses:
+        '200':
+          description: 已归档及此前已归档任务数量
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [archived, already_archived]
+                    properties:
+                      archived: { type: integer, minimum: 0 }
+                      already_archived: { type: integer, minimum: 0 }
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '404':
+          $ref: '#/components/responses/HTTP404'
+        '409':
+          $ref: '#/components/responses/HTTP409'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+  /oa-api/pricing/preview:
+    post:
+      summary: Resolve shop SKU cost evidence for OA review
+      description: >-
+        OA extension only. Requires catalog.view. Reads the canonical completed SKU and
+        respects the existing task read scope. Uses the existing rule preview with explicit
+        ERP or product style binding and the stored SKU specifications. Returns each SKU
+        independently, including unknown, protected and missing-evidence states. This operation
+        does not write.
+      tags: [OA]
+      x-permissions: [catalog.view]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [sku_codes]
+              properties:
+                exact_codes:
+                  type: boolean
+                  default: false
+                  description: 从订单或核价消息带入编码时为 true，保留大小写并逐字匹配；原手工批量调用继续兼容。
+                sku_codes:
+                  type: array
+                  minItems: 1
+                  maxItems: 30
+                  items: { type: string, minLength: 1, maxLength: 128 }
+      responses:
+        '200':
+          description: Read-only cost evidence for each distinct SKU.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required: [rows]
+                    properties:
+                      rows:
+                        type: array
+                        items:
+                          type: object
+                          required: [sku_code, current_cost, suggested_cost, state, reason]
+                          properties:
+                            sku_code: { type: string }
+                            product_name: { type: string }
+                            task_id: { type: integer, format: int64 }
+                            sku_item_id: { type: integer, format: int64 }
+                            current_cost: { type: number, nullable: true }
+                            suggested_cost: { type: number, nullable: true }
+                            state: { type: string, enum: [ready, protected, needs_review, not_found, ambiguous, unavailable, incomplete] }
+                            reason: { type: string }
+                            input:
+                              allOf: [{ $ref: '#/components/schemas/CostRulePreviewRequest' }]
+                            rule:
+                              allOf: [{ $ref: '#/components/schemas/CostRulePreviewMatch' }]
+                            applied_rules:
+                              type: array
+                              items: { $ref: '#/components/schemas/CostRulePreviewMatch' }
+                            match_mode: { type: string }
+                            calculation:
+                              type: object
+                              additionalProperties: true
+        '400': { description: Invalid SKU batch. }
+        '401': { description: Unauthenticated. }
+        '403': { description: Missing catalog read capability. }
+  /oa-api/orders/cost-requests:
+    post:
+      summary: 在当前可见店铺发起 SKU 成本核对
+      description: 只核验筛选期间的真实订单行并创建消息。同一发起人、店铺、编码已有待办时复用。不会更改成本或订单。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [shop_id, sku, from, to, reason, request_key]
+              properties:
+                shop_id: {type: string}
+                sku: {type: string}
+                from: {type: string, format: date}
+                to: {type: string, format: date}
+                include_brush: {type: boolean}
+                reason: {type: string, minLength: 1, maxLength: 300}
+                request_key: {type: string, minLength: 16, maxLength: 80}
+      responses:
+        '200':
+          description: 核价请求的消息编号及是否复用
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      id: {type: integer, format: int64}
+                      existing: {type: boolean}
+        '400': {description: 请求内容或范围无效}
+        '403': {description: 无经营或店铺权限}
+        '404': {description: 指定范围内没有该 SKU}
+        '503': {description: 服务暂不可用}
+    get:
+      summary: 获取自己的成本请求或成本维护队列
+      parameters:
+      - {name: queue, in: query, schema: {type: string, enum: [mine, replies, pending], default: mine}}
+      - {name: summary, in: query, schema: {type: string, enum: ['1']}, description: 仅返回准确计数}
+      - {name: before, in: query, schema: {type: integer, minimum: 1}, description: 上一页末条消息编号}
+      responses:
+        '200':
+          description: 我的未读回复数和可处理的待办数；列表每页最多二十条
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      pending_count: {type: integer}
+                      reply_count: {type: integer}
+                      can_handle: {type: boolean}
+                      has_more: {type: boolean}
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            id: {type: integer, format: int64}
+                            created_at: {type: string, format: date-time}
+                            unread: {type: boolean}
+                            kind: {type: string, enum: [sku_cost_request]}
+                            state: {type: string, enum: [pending, handled]}
+                            sku: {type: string}
+                            shop_id: {type: string}
+                            reason: {type: string}
+                            sender: {type: string}
+                            handled_at: {type: string, format: date-time}
+                            handled_by: {type: string}
+                            reply: {type: string}
+        '403': {description: 无维护工作队列权限}
+  /oa-api/orders/cost-requests/{id}/resolve:
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: integer, format: int64}}
+    post:
+      summary: 向发起人回复成本核对结果并关闭待办
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reply]
+              properties:
+                reply: {type: string, minLength: 1, maxLength: 300}
+      responses:
+        '200': {description: 核对消息已办结}
+        '403': {description: 无成本维护权限}
+        '409': {description: 请求已办理或不存在}
+  /oa-api/orders/cost-requests/{id}/read:
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: integer, format: int64}}
+    post:
+      summary: 发起人将自己的核对回复标为已读
+      responses:
+        '200': {description: 已处理读标记}
+  /oa-api/orders/summary:
+    get:
+      summary: 经营汇总
+      description: 默认按店日使用 v_shop_day；纳入刷单改读有效订单。无明确核实成本时金额可为空。
+      parameters:
+      - in: query
+        name: from
+        schema:
+          type: string
+          format: date
+        description: 含起日，北京时间；不得早于 2026-06-01
+      - in: query
+        name: to
+        schema:
+          type: string
+          format: date
+        description: 含止日，北京时间；不得晚于今天
+      - in: query
+        name: shop_id
+        schema:
+          type: string
+      - in: query
+        name: platform
+        schema:
+          type: string
+        description: 省略时仅默认电商范围，排除线下店铺和其它平台
+      - in: query
+        name: include_brush
+        schema:
+          type: string
+          enum:
+          - '0'
+          - '1'
+        description: 1 表示纳入刷单
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    allOf:
+                    - $ref: '#/components/schemas/OrderResult'
+                    - type: object
+                      properties:
+                        rows:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              day:
+                                type: string
+                                format: date
+                              shop_id:
+                                type: string
+                              platform:
+                                type: string
+                              order_count: &id001
+                                type: string
+                                pattern: ^[0-9]+$
+                                description: ClickHouse JSON UInt64 decimal string
+                              payable_amount:
+                                type: string
+                                pattern: ^-?[0-9]+(\.[0-9]+)?$
+                                description: 精确十进制金额字符串
+                              item_pay_total:
+                                type: string
+                                pattern: ^-?[0-9]+(\.[0-9]+)?$
+                                description: 精确十进制金额字符串
+                              item_pay_verified_total:
+                                type: string
+                                pattern: ^-?[0-9]+(\.[0-9]+)?$
+                                description: 精确十进制金额字符串
+                              cost_verified_total:
+                                type: string
+                                pattern: ^-?[0-9]+(\.[0-9]+)?$
+                                description: 精确十进制金额字符串
+                                nullable: true
+                              verified_gross:
+                                type: string
+                                pattern: ^-?[0-9]+(\.[0-9]+)?$
+                                description: 精确十进制金额字符串
+                                nullable: true
+                              verified_coverage:
+                                type: number
+                                nullable: true
+                              verified_status:
+                                type: string
+                required:
+                - data
+          headers:
+            X-OA-Order-Cache:
+              description: OA 应用查询缓存状态。范围为空时可省略，与 ClickHouse 查询缓存独立。
+              schema:
+                type: string
+                enum:
+                - hit
+                - miss
+                - coalesced
+                - stale
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+  /oa-api/orders/products:
+    get:
+      summary: 分页商品经营
+      parameters:
+      - in: query
+        name: from
+        schema:
+          type: string
+          format: date
+        description: 含起日，北京时间；不得早于 2026-06-01
+      - in: query
+        name: to
+        schema:
+          type: string
+          format: date
+        description: 含止日，北京时间；不得晚于今天
+      - in: query
+        name: shop_id
+        schema:
+          type: string
+      - in: query
+        name: platform
+        schema:
+          type: string
+        description: 省略时仅默认电商范围，排除线下店铺和其它平台
+      - in: query
+        name: include_brush
+        schema:
+          type: string
+          enum:
+          - '0'
+          - '1'
+        description: 1 表示纳入刷单
+      - in: query
+        name: sku
+        schema:
+          type: string
+      - in: query
+        name: product
+        schema:
+          type: string
+      - in: query
+        name: mine
+        schema:
+          type: string
+          enum:
+          - '0'
+          - '1'
+      - in: query
+        name: offset
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 10000
+        description: 每页最多 100 条；has_more 指示后续页
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    allOf:
+                    - $ref: '#/components/schemas/OrderResult'
+                    - type: object
+                      properties:
+                        rows:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              shop_id:
+                                type: string
+                              sku:
+                                type: string
+                              product_name:
+                                type: string
+                              shop_item_id:
+                                type: string
+                                nullable: true
+                              missing_cost_lines:
+                                type: string
+                                pattern: '^[0-9]+$'
+                                description: 当前店铺、宝贝和聚水潭商品编码分组中 cost_amount 为 NULL 的订单行数。
+                              quantity:
+                                type: string
+                              item_pay_total:
+                                type: string
+                                pattern: ^-?[0-9]+(\.[0-9]+)?$
+                                description: 精确十进制金额字符串
+                              item_pay_verified_total:
+                                type: string
+                                pattern: ^-?[0-9]+(\.[0-9]+)?$
+                                description: 精确十进制金额字符串
+                              cost_verified_total:
+                                type: string
+                                pattern: ^-?[0-9]+(\.[0-9]+)?$
+                                description: 精确十进制金额字符串
+                                nullable: true
+                              verified_gross:
+                                type: string
+                                pattern: ^-?[0-9]+(\.[0-9]+)?$
+                                description: 精确十进制金额字符串
+                                nullable: true
+                              verified_coverage:
+                                type: number
+                                nullable: true
+                required:
+                - data
+          headers:
+            X-OA-Order-Cache:
+              description: OA 应用查询缓存状态。范围为空时可省略，与 ClickHouse 查询缓存独立。
+              schema:
+                type: string
+                enum:
+                - hit
+                - miss
+                - coalesced
+                - stale
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+  /oa-api/orders/rankings:
+    get:
+      summary: 经营排行
+      description: |
+        当前账号可见范围内先分组、排序、分页，再关联名称。店铺按 shop_id，宝贝按 shop_id 加 shop_item_id，SKU 按 shop_id 加 sku_id，人员按 person_id。
+        人员排行限超级管理员；同一商品行可归属多人。增长基期为等长紧邻区间，零基期不计算增长率。
+        缺值排在末尾，同值按完整分组键升序。稳定数据区间内跨页不重复、不漏行。在途同步可能改变不同请求所见数据。
+      parameters:
+      - in: query
+        name: from
+        schema:
+          type: string
+          format: date
+        description: 含起日，北京时间；不得早于 2026-06-01
+      - in: query
+        name: to
+        schema:
+          type: string
+          format: date
+        description: 含止日，北京时间；不得晚于今天
+      - in: query
+        name: shop_id
+        schema:
+          type: string
+      - in: query
+        name: platform
+        schema:
+          type: string
+        description: 省略时仅默认电商范围，排除线下店铺和其它平台
+      - in: query
+        name: include_brush
+        schema:
+          type: string
+          enum:
+          - '0'
+          - '1'
+        description: 1 表示纳入刷单
+      - in: query
+        name: group
+        schema:
+          type: string
+          enum:
+          - shop
+          - platform
+          - product
+          - person
+          - growth
+          - sku
+      - in: query
+        name: sort
+        schema: { type: string, enum: [amount, count, gross, grossRate, growth, quantity] }
+        description: |
+          amount 对店铺、平台和增长榜为应付，对宝贝、SKU、人员为商品销售额。
+          count、gross 和 grossRate 仅适用店铺、平台和增长榜；growth 仅适用增长榜，quantity 仅适用 SKU 榜。
+          缺省取 amount，增长榜缺省取 growth。非法字段及不适用的组合返回 400。
+      - in: query
+        name: order
+        schema: { type: string, enum: [asc, desc], default: desc }
+        description: 数据库在分页前排序。仅接受小写 asc 或 desc。
+      - in: query
+        name: offset
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+        description: 每页最多 100 条；total_rows 为筛选后分组总数，has_more 指示后续页
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    allOf:
+                    - $ref: '#/components/schemas/OrderResult'
+                    - type: object
+                      properties:
+                        total_rows:
+                          type: integer
+                          format: int64
+                          description: 包括末页和越界空页在内，均返回所选范围的总组数。
+                        rows:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              key:
+                                type: string
+                              shop_id:
+                                type: string
+                              shop_item_id:
+                                type: string
+                                description: 宝贝榜平台宝贝 ID；key 仍返回相同标识。
+                              title:
+                                type: string
+                                description: 宝贝榜当前在 v_listings 的标题，按店铺和宝贝 ID 关联；缺名回退至宝贝 ID。
+                              person_id:
+                                type: string
+                              name:
+                                type: string
+                                description: 人员榜名册姓名，缺名回退至 person_id。
+                              archived:
+                                type: integer
+                                enum: [0, 1, null]
+                                nullable: true
+                                description: 1 为已归档；未找到名册记录时为 null。
+                              sku:
+                                type: string
+                              sku_id:
+                                type: string
+                              product_name:
+                                type: string
+                                description: 仅 SKU 榜的 SKU 名称。
+                              quantity:
+                                type: string
+                              platform:
+                                type: string
+                              order_count:
+                                oneOf: [{type: integer}, {type: string, pattern: '^[0-9]+$'}]
+                              item_pay_verified_total:
+                                type: string
+                              cost_verified_total:
+                                type: string
+                                nullable: true
+                              verified_gross:
+                                type: string
+                                nullable: true
+                              verified_gross_rate:
+                                type: number
+                                nullable: true
+                              verified_coverage:
+                                type: number
+                                nullable: true
+                              growth_status:
+                                type: string
+                              item_pay_total:
+                                type: string
+                                pattern: ^-?[0-9]+(\.[0-9]+)?$
+                                description: 精确十进制金额字符串
+                              payable_amount:
+                                type: string
+                                pattern: ^-?[0-9]+(\.[0-9]+)?$
+                                description: 精确十进制金额字符串
+                              baseline_amount:
+                                type: string
+                                pattern: ^-?[0-9]+(\.[0-9]+)?$
+                                description: 精确十进制金额字符串
+                              growth_rate:
+                                type: number
+                                nullable: true
+                required:
+                - data
+          headers:
+            X-OA-Order-Cache:
+              description: OA 应用查询缓存状态。范围为空时可省略，与 ClickHouse 查询缓存独立。
+              schema:
+                type: string
+                enum:
+                - hit
+                - miss
+                - coalesced
+                - stale
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+  /oa-api/orders/personal:
+    get:
+      summary: 个人业绩
+      description: 默认从本月首日查询。预测缺少完整输入时为空。
+      parameters:
+      - in: query
+        name: from
+        schema:
+          type: string
+          format: date
+        description: 含起日，北京时间；不得早于 2026-06-01
+      - in: query
+        name: to
+        schema:
+          type: string
+          format: date
+        description: 含止日，北京时间；不得晚于今天
+      - in: query
+        name: shop_id
+        schema:
+          type: string
+      - in: query
+        name: platform
+        schema:
+          type: string
+        description: 省略时仅默认电商范围，排除线下店铺和其它平台
+      - in: query
+        name: include_brush
+        schema:
+          type: string
+          enum:
+          - '0'
+          - '1'
+        description: 1 表示纳入刷单
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    allOf:
+                    - $ref: '#/components/schemas/OrderResult'
+                    - type: object
+                      properties:
+                        rows:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              day:
+                                type: string
+                                format: date
+                              item_pay_total:
+                                type: string
+                                pattern: ^-?[0-9]+(\.[0-9]+)?$
+                                description: 精确十进制金额字符串
+                        month_actual:
+                          type: string
+                          pattern: ^-?[0-9]+(\.[0-9]+)?$
+                          description: 精确十进制金额字符串
+                        forecast:
+                          type: string
+                          pattern: ^-?[0-9]+(\.[0-9]+)?$
+                          description: 精确十进制金额字符串
+                          nullable: true
+                required:
+                - data
+          headers:
+            X-OA-Order-Cache:
+              description: OA 应用查询缓存状态。范围为空时可省略，与 ClickHouse 查询缓存独立。
+              schema:
+                type: string
+                enum:
+                - hit
+                - miss
+                - coalesced
+                - stale
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+  /oa-api/orders/sku:
+    get:
+      summary: SKU 经营与当前维护价
+      parameters:
+      - in: query
+        name: from
+        schema:
+          type: string
+          format: date
+        description: 含起日，北京时间；不得早于 2026-06-01
+      - in: query
+        name: to
+        schema:
+          type: string
+          format: date
+        description: 含止日，北京时间；不得晚于今天
+      - in: query
+        name: shop_id
+        schema:
+          type: string
+      - in: query
+        name: platform
+        schema:
+          type: string
+        description: 省略时仅默认电商范围，排除线下店铺和其它平台
+      - in: query
+        name: include_brush
+        schema:
+          type: string
+          enum:
+          - '0'
+          - '1'
+        description: 1 表示纳入刷单
+      - in: query
+        name: sku
+        schema:
+          type: string
+        required: true
+      - in: query
+        name: offset
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 10000
+        description: 每页最多 100 条；has_more 指示后续页
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    allOf:
+                    - $ref: '#/components/schemas/OrderResult'
+                    - type: object
+                      properties:
+                        rows:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              shop_id:
+                                type: string
+                              sku:
+                                type: string
+                              product_name:
+                                type: string
+                              shop_item_id:
+                                type: string
+                                nullable: true
+                              missing_cost_lines:
+                                type: string
+                                pattern: '^[0-9]+$'
+                                description: 当前店铺、宝贝和聚水潭商品编码分组中 cost_amount 为 NULL 的订单行数。
+                              quantity:
+                                type: string
+                              item_pay_total:
+                                type: string
+                                pattern: ^-?[0-9]+(\.[0-9]+)?$
+                                description: 精确十进制金额字符串
+                              item_pay_verified_total:
+                                type: string
+                                pattern: ^-?[0-9]+(\.[0-9]+)?$
+                                description: 精确十进制金额字符串
+                              cost_verified_total:
+                                type: string
+                                pattern: ^-?[0-9]+(\.[0-9]+)?$
+                                description: 精确十进制金额字符串
+                                nullable: true
+                              verified_gross:
+                                type: string
+                                pattern: ^-?[0-9]+(\.[0-9]+)?$
+                                description: 精确十进制金额字符串
+                                nullable: true
+                              verified_coverage:
+                                type: number
+                                nullable: true
+                        current_cost:
+                          type: string
+                          pattern: ^-?[0-9]+(\.[0-9]+)?$
+                          description: 精确十进制金额字符串
+                          nullable: true
+                        maintenance_record_found:
+                          type: boolean
+                          description: 成功核对时返回。true 表示成本中心有同码且已验证访问权限的维护记录，单价仍可能为空；false 表示已查完且无同码记录。权限或服务不可用时省略。
+                        cost_context_available:
+                          type: boolean
+                        tasks:
+                          type: array
+                          items:
+                            $ref: '#/components/schemas/TaskLink'
+                        feedback:
+                          type: array
+                          items:
+                            $ref: '#/components/schemas/Feedback'
+                required:
+                - data
+          headers:
+            X-OA-Order-Cache:
+              description: OA 应用查询缓存状态。范围为空时可省略，与 ClickHouse 查询缓存独立。
+              schema:
+                type: string
+                enum:
+                - hit
+                - miss
+                - coalesced
+                - stale
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+  /oa-api/orders/shops:
+    get:
+      summary: 可访问店铺
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    allOf:
+                    - $ref: '#/components/schemas/OrderResult'
+                    - type: object
+                      properties:
+                        rows:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              shop_id:
+                                type: string
+                              shop_name:
+                                type: string
+                              platform:
+                                type: string
+                required:
+                - data
+          headers:
+            X-OA-Order-Cache:
+              description: OA 应用查询缓存状态。范围为空时可省略，与 ClickHouse 查询缓存独立。
+              schema:
+                type: string
+                enum:
+                - hit
+                - miss
+                - coalesced
+                - stale
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+  /oa-api/orders/cost-history:
+    get:
+      summary: SKU 历史成本
+      parameters:
+      - in: query
+        name: from
+        schema:
+          type: string
+          format: date
+        description: 含起日，北京时间；不得早于 2026-06-01
+      - in: query
+        name: to
+        schema:
+          type: string
+          format: date
+        description: 含止日，北京时间；不得晚于今天
+      - in: query
+        name: shop_id
+        schema:
+          type: string
+      - in: query
+        name: platform
+        schema:
+          type: string
+        description: 省略时仅默认电商范围，排除线下店铺和其它平台
+      - in: query
+        name: include_brush
+        schema:
+          type: string
+          enum:
+          - '0'
+          - '1'
+        description: 1 表示纳入刷单
+      - in: query
+        name: sku
+        schema:
+          type: string
+        required: true
+      - in: query
+        name: offset
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 10000
+        description: 每页最多 100 条；has_more 指示后续页
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    allOf:
+                    - $ref: '#/components/schemas/OrderResult'
+                    - type: object
+                      properties:
+                        rows:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              sub_order_id:
+                                type: string
+                              sku:
+                                type: string
+                              shop_id:
+                                type: string
+                              order_time:
+                                type: string
+                              cost_amount:
+                                type: string
+                                pattern: ^-?[0-9]+(\.[0-9]+)?$
+                                description: 精确十进制金额字符串
+                                nullable: true
+                              unit_cost:
+                                type: string
+                                pattern: ^-?[0-9]+(\.[0-9]+)?$
+                                description: 精确十进制金额字符串
+                                nullable: true
+                              cost_source:
+                                type: string
+                                nullable: true
+                              cost_tier:
+                                type: string
+                                nullable: true
+                              cost_status:
+                                type: string
+                                nullable: true
+                              cost_as_of:
+                                type: string
+                                nullable: true
+                              cost_frozen:
+                                type: integer
+                              cost_implausible:
+                                type: integer
+                required:
+                - data
+          headers:
+            X-OA-Order-Cache:
+              description: OA 应用查询缓存状态。范围为空时可省略，与 ClickHouse 查询缓存独立。
+              schema:
+                type: string
+                enum:
+                - hit
+                - miss
+                - coalesced
+                - stale
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+  /oa-api/orders/refunds:
+    get:
+      summary: 按确认售后申请日汇总退款
+      parameters:
+      - in: query
+        name: from
+        schema:
+          type: string
+          format: date
+        description: 含起日，北京时间；不得早于 2026-06-01
+      - in: query
+        name: to
+        schema:
+          type: string
+          format: date
+        description: 含止日，北京时间；不得晚于今天
+      - in: query
+        name: shop_id
+        schema:
+          type: string
+      - in: query
+        name: platform
+        schema:
+          type: string
+        description: 省略时仅默认电商范围，排除线下店铺和其它平台
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    allOf:
+                    - $ref: '#/components/schemas/OrderResult'
+                    - type: object
+                      properties:
+                        rows:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              day:
+                                type: string
+                                format: date
+                              shop_id:
+                                type: string
+                              refund_amount:
+                                type: string
+                                pattern: ^-?[0-9]+(\.[0-9]+)?$
+                                description: 精确十进制金额字符串
+                              valid_refund_amount:
+                                type: string
+                                pattern: ^-?[0-9]+(\.[0-9]+)?$
+                                description: 精确十进制金额字符串
+                              unmatched_refund_amount:
+                                type: string
+                                pattern: ^-?[0-9]+(\.[0-9]+)?$
+                                description: 精确十进制金额字符串
+                              outlier_refund_amount:
+                                type: string
+                                pattern: ^-?[0-9]+(\.[0-9]+)?$
+                                description: 精确十进制金额字符串
+                required:
+                - data
+          headers:
+            X-OA-Order-Cache:
+              description: OA 应用查询缓存状态。范围为空时可省略，与 ClickHouse 查询缓存独立。
+              schema:
+                type: string
+                enum:
+                - hit
+                - miss
+                - coalesced
+                - stale
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+  /oa-api/orders/ledger:
+    get:
+      summary: 台账镜像
+      description: 超级管理员可查看。镜像金额与订单应付分开。
+      parameters:
+      - in: query
+        name: from
+        schema:
+          type: string
+          format: date
+        description: 含起日，北京时间；不得早于 2026-06-01
+      - in: query
+        name: to
+        schema:
+          type: string
+          format: date
+        description: 含止日，北京时间；不得晚于今天
+      - in: query
+        name: shop_id
+        schema:
+          type: string
+      - in: query
+        name: platform
+        schema:
+          type: string
+        description: 省略时仅默认电商范围，排除线下店铺和其它平台
+      - in: query
+        name: offset
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 10000
+        description: 每页最多 100 条；has_more 指示后续页
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    allOf:
+                    - $ref: '#/components/schemas/OrderResult'
+                    - type: object
+                      properties:
+                        rows:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              shop_id:
+                                type: string
+                              period:
+                                type: string
+                              state:
+                                type: string
+                              computed_at:
+                                type: string
+                              line_id:
+                                type: string
+                              name:
+                                type: string
+                              value:
+                                type: string
+                                pattern: ^-?[0-9]+(\.[0-9]+)?$
+                                description: 精确十进制金额字符串
+                                nullable: true
+                required:
+                - data
+          headers:
+            X-OA-Order-Cache:
+              description: OA 应用查询缓存状态。范围为空时可省略，与 ClickHouse 查询缓存独立。
+              schema:
+                type: string
+                enum:
+                - hit
+                - miss
+                - coalesced
+                - stale
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+  /oa-api/orders/detail:
+    get:
+      summary: 分页订单明细
+      parameters:
+      - in: query
+        name: online_order_no
+        schema:
+          type: string
+          maxLength: 128
+        description: 精确匹配平台订单号，保留日期、平台和可见店铺范围
+      - in: query
+        name: from
+        schema:
+          type: string
+          format: date
+        description: 含起日，北京时间；不得早于 2026-06-01
+      - in: query
+        name: to
+        schema:
+          type: string
+          format: date
+        description: 含止日，北京时间；不得晚于今天
+      - in: query
+        name: shop_id
+        schema:
+          type: string
+      - in: query
+        name: platform
+        schema:
+          type: string
+        description: 省略时仅默认电商范围，排除线下店铺和其它平台
+      - in: query
+        name: include_brush
+        schema:
+          type: string
+          enum:
+          - '0'
+          - '1'
+        description: 0 排除整单刷单，1 或省略则含整单刷单
+      - in: query
+        name: offset
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 10000
+        description: 每页最多 100 条；has_more 指示后续页
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    allOf:
+                    - $ref: '#/components/schemas/OrderResult'
+                    - type: object
+                      properties:
+                        rows:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              order_id:
+                                type: string
+                              online_order_no:
+                                type: string
+                              shop_id:
+                                type: string
+                              platform:
+                                type: string
+                              order_time:
+                                type: string
+                              status:
+                                type: string
+                              is_valid:
+                                type: integer
+                              is_origin:
+                                type: integer
+                              is_brush:
+                                type: integer
+                              payable_amount:
+                                type: string
+                                pattern: ^-?[0-9]+(\.[0-9]+)?$
+                                description: 精确十进制金额字符串
+                              collected_amount:
+                                type: string
+                                pattern: ^-?[0-9]+(\.[0-9]+)?$
+                                description: 精确十进制金额字符串
+                                nullable: true
+                required:
+                - data
+          headers:
+            X-OA-Order-Cache:
+              description: OA 应用查询缓存状态。范围为空时可省略，与 ClickHouse 查询缓存独立。
+              schema:
+                type: string
+                enum:
+                - hit
+                - miss
+                - coalesced
+                - stale
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+  /oa-api/orders/compare:
+    get:
+      summary: 调整前后同长度完整日比较
+      parameters:
+      - in: query
+        name: shop_id
+        schema:
+          type: string
+        required: true
+      - in: query
+        name: sku
+        schema:
+          type: string
+        required: true
+      - in: query
+        name: adjusted_on
+        schema:
+          type: string
+          format: date
+        required: true
+      - in: query
+        name: days
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 90
+        required: true
+      - in: query
+        name: platform
+        schema:
+          type: string
+        description: 省略时仅默认电商范围，排除线下店铺和其它平台
+      - in: query
+        name: include_brush
+        schema:
+          type: string
+          enum:
+          - '0'
+          - '1'
+        description: 1 表示纳入刷单
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    allOf:
+                    - $ref: '#/components/schemas/OrderResult'
+                    - type: object
+                      properties:
+                        rows:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              phase:
+                                type: string
+                                enum:
+                                - before
+                                - after
+                              line_count: *id001
+                              quantity:
+                                type: string
+                              item_pay_total:
+                                type: string
+                                pattern: ^-?[0-9]+(\.[0-9]+)?$
+                                description: 精确十进制金额字符串
+                              item_pay_verified_total:
+                                type: string
+                                pattern: ^-?[0-9]+(\.[0-9]+)?$
+                                description: 精确十进制金额字符串
+                              cost_verified_total:
+                                type: string
+                                pattern: ^-?[0-9]+(\.[0-9]+)?$
+                                description: 精确十进制金额字符串
+                                nullable: true
+                              verified_gross:
+                                type: string
+                                pattern: ^-?[0-9]+(\.[0-9]+)?$
+                                description: 精确十进制金额字符串
+                                nullable: true
+                              verified_coverage:
+                                type: number
+                                nullable: true
+                required:
+                - data
+          headers:
+            X-OA-Order-Cache:
+              description: OA 应用查询缓存状态。范围为空时可省略，与 ClickHouse 查询缓存独立。
+              schema:
+                type: string
+                enum:
+                - hit
+                - miss
+                - coalesced
+                - stale
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+  /oa-api/orders/feedback:
+    post:
+      summary: 登记 SKU 调整反馈
+      description: 指定任务时须已有相同店铺及 SKU 的关联，并通过原生任务读取验权。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                shop_id:
+                  type: string
+                sku:
+                  type: string
+                note:
+                  type: string
+                adjusted_on:
+                  type: string
+                  format: date
+                task_id:
+                  type: integer
+                  format: int64
+                  nullable: true
+              required:
+              - shop_id
+              - sku
+              - note
+              - adjusted_on
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Feedback'
+                required:
+                - data
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '404':
+          $ref: '#/components/responses/HTTP404'
+        '409':
+          $ref: '#/components/responses/HTTP409'
+        '500':
+          $ref: '#/components/responses/HTTP500'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+  /oa-api/orders/task-links:
+    post:
+      summary: 关联已创建的原生任务
+      description: 按店铺、SKU、任务 ID 幂等。新建任务由 /v1/tasks 办理。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                shop_id:
+                  type: string
+                sku:
+                  type: string
+                from:
+                  type: string
+                  format: date
+                to:
+                  type: string
+                  format: date
+                task_id:
+                  type: integer
+                  format: int64
+              required:
+              - shop_id
+              - sku
+              - from
+              - to
+              - task_id
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      task_id:
+                        type: integer
+                        format: int64
+                required:
+                - data
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      task_id:
+                        type: integer
+                        format: int64
+                required:
+                - data
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '404':
+          $ref: '#/components/responses/HTTP404'
+        '409':
+          $ref: '#/components/responses/HTTP409'
+        '500':
+          $ref: '#/components/responses/HTTP500'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+  /oa-api/finance/templates:
+    get:
+      summary: 列出费用模板与当前维护权限
+      description: 默认仅返回已发布模板。超级管理员、公司级费用管理员和受委派的维护人员可读取草稿；前两者直接具备发布权限。
+      parameters:
+      - in: query
+        name: draft
+        schema: { type: string, enum: ['1'] }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      level: { type: string, enum: ['', none, draft, publish] }
+                      items:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/Template'
+                required:
+                - data
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+  /oa-api/finance/approvers:
+    get:
+      summary: 列出审批候选
+      description: 模板维护人按现有授权范围查询在职候选；超级管理员和公司级费用管理员也可在委托模板和分配财务权限时核对目标账号。候选按账号 ID 分页，每页最多 50 人，已选回查独立于分页。返回账号 ID、姓名、工号和部门。
+      parameters:
+      - in: query
+        name: q
+        description: 按姓名、部门或工号搜索
+        schema:
+          type: string
+      - in: query
+        name: ids
+        description: 最多 16 个逗号分隔的正整数账号 ID，用于回查已选审批人
+        schema:
+          type: string
+      - in: query
+        name: after_id
+        description: 上一页返回的非零 next_after_id，首页省略
+        schema: { type: integer, format: int64, minimum: 0 }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            id:
+                              type: integer
+                              format: int64
+                            name:
+                              type: string
+                            department:
+                              type: string
+                            employee_no:
+                              type: integer
+                              nullable: true
+                      next_after_id: { type: integer, format: int64, minimum: 0, description: 下一页位置，0 表示已读取全部 }
+                      selected:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            id:
+                              type: integer
+                              format: int64
+                            name:
+                              type: string
+                            department:
+                              type: string
+                            employee_no:
+                              type: integer
+                              nullable: true
+                required:
+                - data
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+  /oa-api/finance/approvers/search:
+    post:
+      summary: 搜索授权范围内的在职审批或经办人员
+      description: 姓名、部门、工号、姓名拼音或首字母；大陆手机号仅完整号码精确匹配。请求内容不放入 URL。返回不含电话号码。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                q: { type: string, maxLength: 256 }
+                ids: { type: string, description: 最多 16 个逗号分隔账号 ID，用于已选回查 }
+                after_id: { type: integer, format: int64, minimum: 0, description: 上一页返回的非零 next_after_id，首页省略 }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            id:
+                              type: integer
+                              format: int64
+                            name:
+                              type: string
+                            department:
+                              type: string
+                            employee_no:
+                              type: integer
+                              nullable: true
+                      next_after_id: { type: integer, format: int64, minimum: 0, description: 下一页位置，0 表示已读取全部 }
+                      selected:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            id:
+                              type: integer
+                              format: int64
+                            name:
+                              type: string
+                            department:
+                              type: string
+                            employee_no:
+                              type: integer
+                              nullable: true
+                required:
+                - data
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+  /oa-api/finance/notifications:
+    get:
+      summary: 列出费用待办和申请处理结果
+      description: 待办按当前单据状态和访问权限计算，读取通知不会清除待办。处理结果仅向申请人提供。新增的终审通过、拒绝和付款结果计入未读；退回修改由待办提醒，旧历史不计入未读。
+      parameters:
+      - in: query
+        name: todo_page
+        schema: { type: integer, minimum: 1, maximum: 1000000, default: 1 }
+      - in: query
+        name: result_page
+        schema: { type: integer, minimum: 1, maximum: 1000000, default: 1 }
+      - in: query
+        name: limit
+        description: 每类列表的单页条数。
+        schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      - in: query
+        name: summary
+        description: 传 1 时只计算计数，两个列表返回空数组。
+        schema: { type: string, enum: ['1'] }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required: [todos, items, todo_count, result_count, unread_result_count]
+                    properties:
+                      todos:
+                        type: array
+                        description: 当前账号需要审批、修改退回申请或登记付款的单据，每张单据一项。
+                        items: { $ref: '#/components/schemas/OAFinanceActivityItem' }
+                      items:
+                        type: array
+                        description: 当前申请人的审批通过、退回、拒绝和付款结果。
+                        items: { $ref: '#/components/schemas/OAFinanceActivityItem' }
+                      approve_count: {type: integer, format: int64, minimum: 0}
+                      pay_count: {type: integer, format: int64, minimum: 0}
+                      todo_count: { type: integer, format: int64, minimum: 0 }
+                      result_count: { type: integer, format: int64, minimum: 0 }
+                      unread_result_count: { type: integer, format: int64, minimum: 0 }
+                required:
+                - data
+        '400':
+          description: 分页参数无效
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '500':
+          $ref: '#/components/responses/HTTP500'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+  /oa-api/finance/notifications/{id}/read:
+    post:
+      summary: 标记一条自己的费用处理结果为已读
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema: { type: integer, format: int64, minimum: 1 }
+      responses:
+        '204':
+          description: 幂等成功。只更新指定的一条本人费用结果；重复或不可访问的编号不改变记录。
+        '400':
+          description: 通知编号无效
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '500':
+          $ref: '#/components/responses/HTTP500'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+  /oa-api/finance/templates/{id}:
+    get:
+      summary: 读取模板
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      - in: query
+        name: draft
+        schema:
+          type: string
+          enum:
+          - '0'
+          - '1'
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Template'
+                required:
+                - data
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '404':
+          $ref: '#/components/responses/HTTP404'
+        '500':
+          $ref: '#/components/responses/HTTP500'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+    put:
+      summary: 保存或发布模板
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+              - $ref: '#/components/schemas/Template'
+              - type: object
+                properties:
+                  publish:
+                    type: boolean
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Template'
+                required:
+                - data
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '404':
+          $ref: '#/components/responses/HTTP404'
+        '409':
+          $ref: '#/components/responses/HTTP409'
+        '500':
+          $ref: '#/components/responses/HTTP500'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+  /oa-api/finance/grants:
+    get:
+      summary: 查看全部显式费用授权
+      description: 仅超级管理员和公司级费用管理员可查看。按账号汇总模板委托和付款、报表授权，包含已停用或离职的历史授权对象。不含收款信息、手机号或其他人事资料。
+      parameters:
+      - in: query
+        name: page
+        schema: { type: integer, minimum: 1, maximum: 1000000, default: 1 }
+      - in: query
+        name: page_size
+        schema: { type: integer, minimum: 1, maximum: 100, default: 15 }
+      - in: query
+        name: size
+        description: page_size 的别名。两项都传时使用 page_size。
+        schema: { type: integer, minimum: 1, maximum: 100 }
+      - in: query
+        name: q
+        description: 匹配姓名、用户编号、工号和部门。
+        schema: { type: string }
+      - in: query
+        name: id
+        description: 精确匹配人员账号 ID。
+        schema: { type: integer, format: int64, minimum: 1 }
+      - in: query
+        name: status
+        schema: { type: string, enum: [active, inactive, deleted, missing] }
+      - in: query
+        name: sort
+        schema: { type: string, enum: [id, name, status, department, employee_no, level], default: id }
+      - in: query
+        name: order
+        schema: { type: string, enum: [asc, desc], default: asc }
+      - in: query
+        name: kind
+        schema: { type: string, enum: [template, finance, pay, report] }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [items]
+                    properties:
+                      total: { type: integer, format: int64 }
+                      page: { type: integer }
+                      page_size: { type: integer }
+                      size: { type: integer }
+                      has_active_payer: { type: boolean, description: 全量授权中是否存在在职付款经办人 }
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          required: [id, name, department, employee_no, status, level, pay, report]
+                          properties:
+                            id: { type: integer, format: int64 }
+                            name: { type: string }
+                            department: { type: string }
+                            employee_no: { type: integer, nullable: true }
+                            status: { type: string, description: 人员账号状态，无法查到时为 missing }
+                            level: { type: string, enum: [none, draft, publish] }
+                            pay: { type: boolean }
+                            report: { type: boolean }
+        '400': { $ref: '#/components/responses/HTTP400' }
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '500':
+          $ref: '#/components/responses/HTTP500'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+  /oa-api/finance/delegates:
+    get:
+      summary: 读取财务委派
+      description: 管理员传筛选或分页参数时仅返回显式模板委托，省略参数保留原响应。非管理员只返回自己的级别。
+      parameters:
+      - in: query
+        name: page
+        schema: { type: integer, minimum: 1, maximum: 1000000, default: 1 }
+      - in: query
+        name: page_size
+        schema: { type: integer, minimum: 1, maximum: 100, default: 15 }
+      - in: query
+        name: size
+        description: page_size 的别名。两项都传时使用 page_size。
+        schema: { type: integer, minimum: 1, maximum: 100 }
+      - in: query
+        name: q
+        description: 匹配姓名、用户编号、工号和部门。
+        schema: { type: string }
+      - in: query
+        name: id
+        description: 精确匹配人员账号 ID。
+        schema: { type: integer, format: int64, minimum: 1 }
+      - in: query
+        name: status
+        schema: { type: string, enum: [active, inactive, deleted, missing] }
+      - in: query
+        name: sort
+        schema: { type: string, enum: [id, name, status, department, employee_no, level], default: id }
+      - in: query
+        name: order
+        schema: { type: string, enum: [asc, desc], default: asc }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      level:
+                        type: string
+                      total: { type: integer, format: int64 }
+                      page: { type: integer }
+                      page_size: { type: integer }
+                      size: { type: integer }
+                      has_active_payer: { type: boolean, description: 全量授权中是否存在在职付款经办人 }
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            id:
+                              type: integer
+                              format: int64
+                            level:
+                              type: string
+                required:
+                - data
+        '400': { $ref: '#/components/responses/HTTP400' }
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+  /oa-api/finance/delegates/{id}:
+    put:
+      summary: 保存或撤销模板维护授权
+      description: 仅超级管理员和公司级费用管理员可操作。仅在职对象可以获得新权限；none 可撤销已停用或离职账号的委托。
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: integer
+          format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                level:
+                  type: string
+              required:
+              - level
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      level:
+                        type: string
+                required:
+                - data
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '404':
+          $ref: '#/components/responses/HTTP404'
+        '409':
+          $ref: '#/components/responses/HTTP409'
+        '500':
+          $ref: '#/components/responses/HTTP500'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+  /oa-api/finance/actions/{id}:
+    put:
+      summary: 保存或撤销付款与报表授权
+      description: 仅超级管理员和公司级费用管理员可操作。两项均须显式传入。已停用或离职账号可以撤销全部付款与报表权限。
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: integer
+          format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pay, report]
+              properties:
+                pay:
+                  type: boolean
+                report:
+                  type: boolean
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      pay:
+                        type: boolean
+                      report:
+                        type: boolean
+                required:
+                - data
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '404':
+          $ref: '#/components/responses/HTTP404'
+        '409':
+          $ref: '#/components/responses/HTTP409'
+        '500':
+          $ref: '#/components/responses/HTTP500'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+  /oa-api/finance/documents/preview-route:
+    post:
+      summary: 预览实际审批人和节点
+      description: 使用提交时同一规则解析。传 document_id 时仅本人可预览退回或撤回单据原模板快照。无写入。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [template_id, amount_cents]
+              properties:
+                template_id: { type: string, maxLength: 64 }
+                document_id: { type: string }
+                amount_cents: { type: integer, format: int64, minimum: 1, maximum: 100000000000 }
+      responses:
+        '200':
+          description: 按执行顺序返回实际在职审批人。同一节点可能包含多人。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [steps]
+                    properties:
+                      steps:
+                        type: array
+                        items:
+                          type: object
+                          required: [name, mode, approvers]
+                          properties:
+                            name: { type: string }
+                            mode: { type: string, enum: [AND, OR] }
+                            amount_min_cents: { type: integer, format: int64, description: 金额规则触发下限，含边界。 }
+                            amount_max_cents: { type: integer, format: int64, description: 金额规则触发上限，含边界。 }
+                            approvers:
+                              type: array
+                              items:
+                                type: object
+                                required: [id, name]
+                                properties:
+                                  id: { type: string }
+                                  name: { type: string }
+                                  employee_no: { type: integer }
+                                  avatar_url: { type: string }
+        '400': { $ref: '#/components/responses/HTTP400' }
+        '401': { $ref: '#/components/responses/HTTP401' }
+        '403': { $ref: '#/components/responses/HTTP403' }
+        '404': { $ref: '#/components/responses/HTTP404' }
+        '500': { $ref: '#/components/responses/HTTP500' }
+  /oa-api/finance/documents:
+    get:
+      summary: 列出本人申请、办理队列或全局费用台账
+      parameters:
+      - in: query
+        name: queue
+        description: todo 为当前审批轮到本人，pay 需要 finance.pay 并排除本人申请。all 与 ledger 等价。
+        schema:
+          type: string
+          enum:
+          - mine
+          - todo
+          - pay
+          - done
+          - cc
+          - all
+          - ledger
+          default: mine
+      - in: query
+        name: page
+        description: 页码从 1 开始。
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 1000000
+          default: 1
+      - in: query
+        name: size
+        description: 每页条数。
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 15
+      - in: query
+        name: page_size
+        description: size 的别名。同时传入时使用 size。
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+      - in: query
+        name: basis
+        description: 筛选日期口径，有开始和结束日期时生效。
+        schema:
+          type: string
+          enum:
+          - submitted
+          - approved
+          - paid
+          default: submitted
+      - in: query
+        name: q
+        description: 匹配单号、人员、模板、部门、小组或归属。
+        schema:
+          type: string
+      - in: query
+        name: start
+        description: 北京时间自然日，含当日，与 end 一起传入。
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: end
+        description: 北京时间自然日，含当日。
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: state
+        description: 按当前单据状态筛选。
+        schema:
+          type: string
+          enum:
+          - waiting
+          - returned
+          - rejected
+          - approved
+          - paid
+          - withdrawn
+          - voided
+      - in: query
+        name: expense_type
+        description: 费用类型，来自单据保存的模板快照。
+        schema:
+          type: string
+          enum:
+          - reimbursement
+          - payment
+      - in: query
+        name: template
+        description: 精确匹配模板快照名称。
+        schema:
+          type: string
+      - in: query
+        name: department
+        description: 精确匹配申请部门快照名称。
+        schema:
+          type: string
+      - in: query
+        name: team
+        description: 精确匹配申请小组快照名称。
+        schema:
+          type: string
+      - in: query
+        name: person
+        description: 申请人账号 ID。
+        schema:
+          type: integer
+          format: int64
+          minimum: 1
+      - in: query
+        name: site
+        description: 精确匹配申请的归属值。
+        schema:
+          type: string
+      - in: query
+        name: channel
+        description: 精确匹配付款渠道。
+        schema:
+          type: string
+      - in: query
+        name: min_amount_cents
+        description: 申请金额下限，含边界，单位为分。
+        schema:
+          type: integer
+          format: int64
+          minimum: 0
+      - in: query
+        name: max_amount_cents
+        description: 申请金额上限，含边界，单位为分。
+        schema:
+          type: integer
+          format: int64
+          minimum: 0
+      - in: query
+        name: sort
+        description: 按所选日期口径或金额排序。待付款的金额排序使用核准额，缺失时使用申请额。
+        schema: { type: string, enum: [date, amount], default: date }
+      - in: query
+        name: order
+        schema: { type: string, enum: [asc, desc], default: desc }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    anyOf:
+                    - type: object
+                      required:
+                      - items
+                      - amount_cents
+                      - total
+                      - count
+                      - page
+                      - size
+                      properties:
+                        items:
+                          type: array
+                          items:
+                            oneOf:
+                            - $ref: '#/components/schemas/Document'
+                            - $ref: '#/components/schemas/FinanceRecord'
+                        amount_cents:
+                          type: integer
+                          description: 旧队列兼容字段，固定为 0。
+                        total:
+                          type: integer
+                          format: int64
+                          minimum: 0
+                        count:
+                          type: integer
+                          format: int64
+                          minimum: 0
+                          description: 符合条件的记录总数，与 total 一致。
+                        page:
+                          type: integer
+                        size:
+                          type: integer
+                    - type: object
+                      required:
+                      - items
+                      - amount_cents
+                      - count
+                      properties:
+                        items:
+                          type: array
+                          items:
+                            $ref: '#/components/schemas/Document'
+                        amount_cents:
+                          type: integer
+                          description: 旧兼容字段，固定为 0。
+                        count:
+                          type: integer
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '404':
+          $ref: '#/components/responses/HTTP404'
+        '500':
+          $ref: '#/components/responses/HTTP500'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+      description: 已办按不可变事件中的实际经办人匹配。抄送按服务端通知记录的明确收件人匹配。全局台账需要费用管理员或报表权限，并只返回脱敏的查询字段。旧 mine/todo/pay（省略 queue
+        等同 mine）仅传 queue 或不带查询参数时返回完整列表。
+    post:
+      summary: 提交财务单据
+      description: 同申请人同 request_id 可安全重试。金额单位为分。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Application'
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Document'
+                required:
+                - data
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Document'
+                required:
+                - data
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '404':
+          $ref: '#/components/responses/HTTP404'
+        '409':
+          $ref: '#/components/responses/HTTP409'
+        '500':
+          $ref: '#/components/responses/HTTP500'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+  /oa-api/finance/documents/{id}:
+    get:
+      summary: 读取授权范围内单据
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      - in: query
+        name: reveal
+        schema:
+          type: string
+          enum:
+          - '0'
+          - '1'
+        description: 仅有付款授权的非本人出纳可对待付款单据显式揭示账号。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Document'
+                required:
+                - data
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '404':
+          $ref: '#/components/responses/HTTP404'
+        '500':
+          $ref: '#/components/responses/HTTP500'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+      description: 经授权的出纳通过 reveal=1 查看待付款单据的完整账号，申请人本人仍脱敏。只凭已办、抄送或费用管理员作废权限访问时，返回受限详情，收款银行、账号、附件和审批意见等敏感字段留空。已有
+        finance.report 对已付款单据的详情和附件读取范围保持。
+  /oa-api/finance/documents/{id}/{operation}:
+    post:
+      summary: 重提、撤回、审批、作废或登记付款
+      description: 撤回仅限本人在首个节点尚未办结的待审批单，退回或撤回后可按原模板版本重提。只有当前审批节点经办人可审批；费用管理员作为当前审批人通过时可核减，并提供当前版本和理由。作废仅适用已批准待付款单据，由费用管理员或非申请人的出纳执行。付款仅限非申请人的授权出纳，使用当前核准金额、北京实际付款日期、真实交易流水及本人上传的回单。
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: operation
+        required: true
+        schema:
+          type: string
+          enum:
+          - resubmit
+          - withdraw
+          - decision
+          - void
+          - payment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              anyOf:
+              - $ref: '#/components/schemas/FinanceResubmission'
+              - $ref: '#/components/schemas/Payment'
+              - $ref: '#/components/schemas/FinanceDecision'
+              - type: object
+                required:
+                - version
+                properties:
+                  version:
+                    type: integer
+                    minimum: 1
+              - type: object
+                required:
+                - version
+                - reason
+                properties:
+                  version:
+                    type: integer
+                    minimum: 1
+                  reason:
+                    type: string
+                    minLength: 1
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Document'
+                required:
+                - data
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '404':
+          $ref: '#/components/responses/HTTP404'
+        '409':
+          $ref: '#/components/responses/HTTP409'
+        '500':
+          $ref: '#/components/responses/HTTP500'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+  /oa-api/finance/report:
+    get:
+      summary: 分页查询或导出费用报表
+      description: 需要显式 finance.report 授权。JSON 明细按页返回，汇总和分组覆盖全部匹配记录。Excel 同样覆盖全部匹配记录，包含汇总、分组和单据明细。分页报表只返回报表字段，不提供账号、银行卡信息或凭证
+        ID。旧调用省略所有查询参数或仅传 period 时按实付日期查询，返回全量已付款单据与脱敏账号，金额为整数分，交易流水保持隐藏。
+      parameters:
+      - {name: sort, in: query, schema: {type: string, enum: [date, amount]}}
+      - {name: order, in: query, schema: {type: string, enum: [asc, desc]}}
+      - in: query
+        name: period
+        description: 未指定 start 或 end 时接受 YYYY、YYYY-MM 或 YYYY-MM-DD，默认本月。
+        schema:
+          type: string
+      - in: query
+        name: basis
+        description: 首次提交、完成审批或实际付款日期。日期以北京时间计。
+        schema:
+          type: string
+          enum:
+          - submitted
+          - approved
+          - paid
+          default: paid
+      - in: query
+        name: group_by
+        schema:
+          type: string
+          enum:
+          - department
+          - team
+          - person
+          - site
+          - template
+          - channel
+          - status
+          - payee
+          default: department
+      - in: query
+        name: format
+        description: 省略时返回 JSON，xlsx 导出筛选后的全部记录。
+        schema:
+          type: string
+          enum:
+          - xlsx
+      - in: query
+        name: page
+        description: 页码从 1 开始。
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 1000000
+          default: 1
+      - in: query
+        name: size
+        description: 每页条数。
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 15
+      - in: query
+        name: page_size
+        description: size 的别名。同时传入时使用 size。
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+      - in: query
+        name: q
+        description: 匹配单号、人员、组织、模板、归属、用途摘要或收款方。
+        schema:
+          type: string
+      - in: query
+        name: start
+        description: 北京时间自然日，含当日，与 end 一起传入。
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: end
+        description: 北京时间自然日，含当日。
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: state
+        description: 按当前单据状态筛选。
+        schema:
+          type: string
+          enum:
+          - waiting
+          - returned
+          - rejected
+          - approved
+          - paid
+          - withdrawn
+          - voided
+      - in: query
+        name: expense_type
+        description: 费用类型，来自单据保存的模板快照。
+        schema:
+          type: string
+          enum:
+          - reimbursement
+          - payment
+      - in: query
+        name: template
+        description: 精确匹配模板快照名称。
+        schema:
+          type: string
+      - in: query
+        name: department
+        description: 精确匹配申请部门快照名称。
+        schema:
+          type: string
+      - in: query
+        name: team
+        description: 精确匹配申请小组快照名称。
+        schema:
+          type: string
+      - in: query
+        name: person
+        description: 申请人账号 ID。
+        schema:
+          type: integer
+          format: int64
+          minimum: 1
+      - in: query
+        name: site
+        description: 精确匹配申请的归属值。
+        schema:
+          type: string
+      - in: query
+        name: channel
+        description: 精确匹配付款渠道。
+        schema:
+          type: string
+      - in: query
+        name: min_amount_cents
+        description: 申请金额下限，含边界，单位为分。
+        schema:
+          type: integer
+          format: int64
+          minimum: 0
+      - in: query
+        name: max_amount_cents
+        description: 申请金额上限，含边界，单位为分。
+        schema:
+          type: integer
+          format: int64
+          minimum: 0
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    anyOf:
+                    - $ref: '#/components/schemas/FinanceReport'
+                    - type: object
+                      required:
+                      - items
+                      - amount_cents
+                      - count
+                      properties:
+                        items:
+                          type: array
+                          items:
+                            $ref: '#/components/schemas/Document'
+                        amount_cents:
+                          type: integer
+                          format: int64
+                        count:
+                          type: integer
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema:
+                type: string
+                format: binary
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '404':
+          $ref: '#/components/responses/HTTP404'
+        '500':
+          $ref: '#/components/responses/HTTP500'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+  /oa-api/finance/files:
+    post:
+      summary: 上传财务附件
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file:
+                  type: string
+                  format: binary
+              required:
+              - file
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                      name:
+                        type: string
+                required:
+                - data
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '404':
+          $ref: '#/components/responses/HTTP404'
+        '409':
+          $ref: '#/components/responses/HTTP409'
+        '500':
+          $ref: '#/components/responses/HTTP500'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+  /oa-api/finance/files/{id}:
+    get:
+      summary: 下载或内联读取已授权财务附件
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      - in: query
+        name: inline
+        description: 通过同一授权校验后，PDF、PNG、JPEG 以 inline 返回；默认 attachment。
+        schema:
+          type: string
+          enum:
+          - '1'
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+            image/png:
+              schema:
+                type: string
+                format: binary
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                - private, no-store
+            X-Content-Type-Options:
+              schema:
+                type: string
+                enum:
+                - nosniff
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '404':
+          $ref: '#/components/responses/HTTP404'
+        '500':
+          $ref: '#/components/responses/HTTP500'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+      description: 未绑定的附件仅上传者可读取，已绑定附件使用单据附件权限。单凭已办、抄送、全局台账权限无法读取。
+  /oa-api/people/list:
+    get:
+      summary: 搜索授权范围人员
+      parameters:
+      - in: query
+        name: q
+        schema:
+          type: string
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/Person'
+                required:
+                - data
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '404':
+          $ref: '#/components/responses/HTTP404'
+        '500':
+          $ref: '#/components/responses/HTTP500'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+  /oa-api/people/roster:
+    get:
+      summary: 分页读取授权人员名册
+      description: 需要 people.manage 并按有效组织范围过滤。
+      parameters:
+      - in: query
+        name: page
+        description: 页码从 1 开始。
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 1000000
+          default: 1
+      - in: query
+        name: page_size
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 25
+      - in: query
+        name: q
+        description: 匹配姓名或工号。
+        schema:
+          type: string
+      - in: query
+        name: status
+        schema:
+          type: string
+          enum:
+          - active
+          - disabled
+      - in: query
+        name: hr_status
+        schema:
+          type: string
+          enum: [active, probation, regular, leaving, left, disabled]
+      - in: query
+        name: department_id
+        schema:
+          type: integer
+          format: int64
+          minimum: 1
+      - in: query
+        name: team_id
+        schema:
+          type: integer
+          format: int64
+          minimum: 1
+      - in: query
+        name: employment_type
+        schema:
+          type: string
+      - in: query
+        name: missing
+        description: 筛选未记录直属负责人、入职日期或工号。
+        schema:
+          type: string
+          enum:
+          - manager
+          - joined
+          - employee_no
+      - in: query
+        name: sort
+        description: 可选排序字段。留空按人员 ID 升序；选择字段时缺项始终在末尾，同值按人员 ID 升序。
+        schema:
+          type: string
+          enum: [name, employee_no, joined]
+      - in: query
+        name: direction
+        description: 排序方向。仅在提供 sort 时传入；使用 sort 且省略 direction 时按升序。
+        schema:
+          type: string
+          enum: [asc, desc]
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: object
+                    required:
+                    - items
+                    - total
+                    - page
+                    - page_size
+                    - completeness
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/Person'
+                      total:
+                        type: integer
+                      page:
+                        type: integer
+                      page_size:
+                        type: integer
+                      completeness:
+                        description: Counts within the other filters, before applying the missing filter.
+                        type: object
+                        required: [manager, joined, employee_no]
+                        properties:
+                          manager: {type: integer, minimum: 0}
+                          joined: {type: integer, minimum: 0}
+                          employee_no: {type: integer, minimum: 0}
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '500':
+          $ref: '#/components/responses/HTTP500'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+  /oa-api/people/org-managers:
+    get:
+      summary: 列出授权范围内的有效部门和小组负责人配置
+      description: 需要 people.manage。没有配置的组织返回 version=0 与 manager_id=0。
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    type: object
+                    required:
+                    - items
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/OrgManager'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '500':
+          $ref: '#/components/responses/HTTP500'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+  /oa-api/people/org-managers/{kind}/{id}:
+    put:
+      summary: 设置或清除部门或小组负责人
+      description: 需要 people.manage 和组织范围。负责人须为本组织的有效在职账号，禁止循环汇报。manager_id=0 清除配置。
+      parameters:
+      - in: path
+        name: kind
+        required: true
+        schema:
+          type: string
+          enum:
+          - department
+          - team
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: integer
+          format: int64
+          minimum: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - version
+              - manager_id
+              properties:
+                version:
+                  type: integer
+                  format: int64
+                  minimum: 0
+                manager_id:
+                  type: integer
+                  format: int64
+                  minimum: 0
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/OrgManager'
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '404':
+          $ref: '#/components/responses/HTTP404'
+        '409':
+          $ref: '#/components/responses/HTTP409'
+        '500':
+          $ref: '#/components/responses/HTTP500'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+  /oa-api/people/{id}/profile:
+    put:
+      summary: 更新 OA 人事档案
+      description: 需要 people.manage 和目标人员范围。请求 version 对应 Person.profile_version。manager_id=0 恢复组织继承。入职日期留空时标记未填写。
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: integer
+          format: int64
+          minimum: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PersonProfileUpdate'
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Person'
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '404':
+          $ref: '#/components/responses/HTTP404'
+        '409':
+          $ref: '#/components/responses/HTTP409'
+        '500':
+          $ref: '#/components/responses/HTTP500'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+  /oa-api/people/{id}:
+    get:
+      summary: 读取人员档案
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: integer
+          format: int64
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Person'
+                required:
+                - data
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '404':
+          $ref: '#/components/responses/HTTP404'
+        '500':
+          $ref: '#/components/responses/HTTP500'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+  /oa-api/people/{id}/shop-bindings:
+    parameters:
+    - in: path
+      name: id
+      required: true
+      schema:
+        type: integer
+        format: int64
+    get:
+      summary: 查看平台人员的正式经营店铺归属与 OA 开放或解除记录
+      description: 仅超级管理员。数据层按工号唯一匹配，OA 覆盖独立维护。
+      responses:
+        '200':
+          $ref: '#/components/responses/ShopBindingResult'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '404':
+          $ref: '#/components/responses/HTTP404'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+    post:
+      summary: 绑定、调店或解除 OA 经营店铺
+      description: 仅超级管理员，限在职非超级管理员，即日生效。仅写 OA 店铺任期，保留历史归属及提成数据。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [kind, version]
+              properties:
+                kind:
+                  type: string
+                  enum: [bind, move, unbind]
+                version:
+                  type: integer
+                  minimum: 0
+                shop_id:
+                  type: string
+                  maxLength: 128
+                  description: bind 和 move 必填，需为可选的正式电商店铺
+                from_shop_id:
+                  type: string
+                  maxLength: 128
+                  description: move 和 unbind 必填，需为人员当前有查询范围的店铺
+      responses:
+        '200':
+          $ref: '#/components/responses/ShopBindingResult'
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '404':
+          $ref: '#/components/responses/HTTP404'
+        '409':
+          $ref: '#/components/responses/HTTP409'
+        '422':
+          description: 目标无法调整，需为在职非超级管理员
+        '503':
+          $ref: '#/components/responses/HTTP503'
+  /oa-api/people/{id}/handover:
+    get:
+      summary: 读取人员交接事项
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: integer
+          format: int64
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          additionalProperties: true
+                      shops:
+                        type: array
+                        items: {type: string}
+                      finance_handover:
+                        $ref: '#/components/schemas/PersonnelFinanceHandover'
+                required:
+                - data
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '404':
+          $ref: '#/components/responses/HTTP404'
+        '500':
+          $ref: '#/components/responses/HTTP500'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+    post:
+      summary: 批量交接未完成审批或替换直属下属负责人
+      description: 审批交接需要费用管理员授权。直属负责人替换要求原负责人、新负责人和受影响人员均处于管理范围内。
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema: {type: integer, format: int64}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind, target_id]
+              properties:
+                kind: {type: string, enum: [approvals, subordinates]}
+                target_id: {type: integer, format: int64, minimum: 1}
+      responses:
+        '200':
+          description: 批量交接成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [count]
+                    properties:
+                      count: {type: integer, minimum: 0}
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '404':
+          $ref: '#/components/responses/HTTP404'
+        '500':
+          $ref: '#/components/responses/HTTP500'
+  /oa-api/people/{id}/term-shops:
+    get:
+      summary: 查询员工绑定店铺及可选目标店铺
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema: {type: integer, format: int64}
+      - in: query
+        name: q
+        schema: {type: string}
+        description: 匹配店铺名称、平台或正式店铺 ID；空值只读取已绑定和待交接店铺。
+      - in: query
+        name: effective_date
+        schema: {type: string, format: date}
+      responses:
+        '200':
+          description: 查询成功
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [bound, items]
+                    properties:
+                      bound:
+                        type: array
+                        items: {$ref: '#/components/schemas/PersonnelTermShop'}
+                      items:
+                        type: array
+                        maxItems: 40
+                        items: {$ref: '#/components/schemas/PersonnelTermShop'}
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '404':
+          $ref: '#/components/responses/HTTP404'
+        '500':
+          $ref: '#/components/responses/HTTP500'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+  /oa-api/people/{id}/deactivate:
+    post:
+      summary: 核对交接后停用账号
+      description: 交接清单必须可结办；主站 access.manage 与范围授权仍在主站校验。
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema: {type: integer, format: int64}
+      responses:
+        '204': {description: 已停用}
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '404':
+          $ref: '#/components/responses/HTTP404'
+        '409':
+          $ref: '#/components/responses/HTTP409'
+        '422': {description: 业务状态或主站字段校验失败}
+        '500':
+          $ref: '#/components/responses/HTTP500'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+  /oa-api/people/{id}/membership:
+    post:
+      summary: 变更组织归属并登记生效异动
+      description: 需要 OA 人员管理范围和主站授予的人员修改权限。当前北京时间日期生效。
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema: {type: integer, format: int64}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [team]
+              properties:
+                department: {type: string}
+                team:
+                  type: string
+                  description: ungrouped 表示移至未分配池，其余值须同时提供部门。
+      responses:
+        '204': {description: 组织归属已保存}
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '404':
+          $ref: '#/components/responses/HTTP404'
+        '409':
+          $ref: '#/components/responses/HTTP409'
+        '422': {description: 业务状态或主站字段校验失败}
+        '500':
+          $ref: '#/components/responses/HTTP500'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+  /oa-api/people/{id}/change:
+    post:
+      summary: 登记人员变更
+      description: 支持 hire、confirm、salary_change、leave_plan、leave、rehire、shop_transfer 与 handover。离职前必须完成影响检查。组织调整请使用 membership。
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: integer
+          format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PersonChange'
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Person'
+                required:
+                - data
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '404':
+          $ref: '#/components/responses/HTTP404'
+        '409':
+          $ref: '#/components/responses/HTTP409'
+        '422': {description: 业务状态或主站字段校验失败}
+        '500':
+          $ref: '#/components/responses/HTTP500'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+  /oa-api/people/export:
+    get:
+      summary: 导出授权人员名册
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema:
+                type: string
+                format: binary
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '404':
+          $ref: '#/components/responses/HTTP404'
+        '500':
+          $ref: '#/components/responses/HTTP500'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+      description: 导出人员信息和店铺任职两个工作表，含 OA 档案及有效负责人。
+  /oa-api/people/preview:
+    post:
+      summary: 预览人员名册导入
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file:
+                  type: string
+                  format: binary
+              required:
+              - file
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      token:
+                        type: string
+                      items:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/RosterRow'
+                required:
+                - data
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '404':
+          $ref: '#/components/responses/HTTP404'
+        '409':
+          $ref: '#/components/responses/HTTP409'
+        '500':
+          $ref: '#/components/responses/HTTP500'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+      description: 校验 Excel 并返回行级预览和确认 token，未修改档案。
+  /oa-api/people/confirm:
+    post:
+      summary: 确认预览名册导入
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                token:
+                  type: string
+              required:
+              - token
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      count:
+                        type: integer
+                      items:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/RosterRow'
+                required:
+                - data
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '401':
+          $ref: '#/components/responses/HTTP401'
+        '403':
+          $ref: '#/components/responses/HTTP403'
+        '404':
+          $ref: '#/components/responses/HTTP404'
+        '409':
+          $ref: '#/components/responses/HTTP409'
+        '500':
+          $ref: '#/components/responses/HTTP500'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+      description: 使用本人预览 token 确认，返回行级结果。档案版本冲突需重新预览。
+components:
+  securitySchemes:
+    OABrowserSession:
+      type: apiKey
+      in: cookie
+      name: __Host-yb-oa-session
+      description: OA 浏览器会话由 OA 入口验证，核心服务继续校验主站正式会话。
+    MainBearer:
+      type: http
+      scheme: bearer
+      description: 正式纯 API 客户端的 Bearer 凭证，请勿同时发送 OA 会话 Cookie。浏览器仅在迁移入口提交旧凭证。
+  schemas:
+    OARecipientAccount:
+      type: object
+      properties:
+        id: &id001
+          type: string
+        holder: *id001
+        bank: *id001
+        last_four: *id001
+        version: &id002
+          type: integer
+          format: int64
+          minimum: 0
+    OARecipientInput:
+      type: object
+      properties:
+        scope:
+          type: string
+          enum:
+          - personal
+          - supplier
+        holder: *id001
+        bank: *id001
+        account:
+          type: string
+          writeOnly: true
+        version: *id002
+      required:
+      - holder
+      - bank
+      - account
+    OAFinanceExpenseLine:
+      type: object
+      required: [category, occurred_on, amount_cents, tax_cents]
+      properties:
+        category: {type: string, maxLength: 80}
+        occurred_on: {type: string, format: date}
+        amount_cents: {type: integer, format: int64, minimum: 1, maximum: 100000000000}
+        tax_cents: {type: integer, format: int64, minimum: 0, description: Tax included in the line amount}
+        invoice_no: {type: string, maxLength: 64}
+        description: {type: string, maxLength: 1000}
+    OAFinanceDraft:
+      type: object
+      description: Partial application payload. Draft items may contain empty category, date or amount values.
+      properties:
+        request_id: {type: string, readOnly: true}
+        template_id: {type: string}
+        amount_input: {type: string}
+        reason: {type: string}
+        channel: {type: string}
+        holder: {type: string}
+        account: {type: string}
+        bank: {type: string}
+        site: {type: string, readOnly: true}
+        extra: {type: object, additionalProperties: {type: string}}
+        items:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            properties:
+              category: {type: string}
+              occurred_on: {type: string}
+              amount_cents: {type: integer, format: int64}
+              tax_cents: {type: integer, format: int64}
+              invoice_no: {type: string}
+              description: {type: string}
+        item_amounts: {type: array, maxItems: 100, items: {type: string}}
+        item_taxes: {type: array, maxItems: 100, items: {type: string}}
+        evidence:
+          type: array
+          maxItems: 15
+          items:
+            type: object
+            required: [id]
+            properties:
+              id: {type: string}
+              name: {type: string, readOnly: true}
+    OAFinanceDraftEnvelope:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: object
+          required: [draft, version]
+          properties:
+            draft:
+              nullable: true
+              allOf: [{$ref: '#/components/schemas/OAFinanceDraft'}]
+            version: {type: string}
+    OAFinanceActivityItem:
+      type: object
+      required: [id, notification_type, payload, created_at, unread]
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: 处理结果的事件编号。待办由单据状态生成，编号为 0，使用 payload.document_id 标识。
+        notification_type: { type: string, enum: [oa_finance_document] }
+        unread:
+          type: boolean
+          description: 是否为未读处理结果。待办恒为 false。
+        payload:
+          type: object
+          required: [document_id, state, title, kind]
+          properties:
+            document_id: { type: string }
+            state: { type: string, enum: [waiting, approved, returned, rejected, paid] }
+            title: { type: string }
+            kind: { type: string, enum: [approve, pay, revise, result] }
+        created_at:
+          type: string
+          description: 待办使用单据最近流转时间，处理结果使用事件记录时间。
+    # Cost rule evidence fields mirror the core rule-preview contract.
+    CostRulePreviewMatch:
+      type: object
+      properties:
+        rule_id:
+          type: integer
+        rule_name:
+          type: string
+        rule_version:
+          type: integer
+        rule_type:
+          $ref: '#/components/schemas/CostRuleType'
+        priority:
+          type: integer
+        source:
+          type: string
+        governance_status:
+          $ref: '#/components/schemas/CostRuleGovernanceStatus'
+    CostRuleType:
+      type: string
+      enum:
+      - cost_model
+      - fixed_unit_price
+      - area_threshold_surcharge
+      - minimum_billable_area
+      - size_based_formula
+      - manual_quote
+      - special_process_surcharge
+    CostRuleGovernanceStatus:
+      type: string
+      description: Governance/effective-window status for one persisted cost-rule row.
+        This is not an approval-state machine.
+      enum:
+      - inactive
+      - scheduled
+      - effective
+      - expired
+      - no_match
+    CostRulePreviewRequest:
+      type: object
+      properties:
+        model:
+          allOf:
+          - $ref: '#/components/schemas/CostModel'
+          description: Optional unsaved model for read-only simulation. Never saved or
+            bound by this operation.
+        input:
+          $ref: '#/components/schemas/CostInput'
+        category_id:
+          type: integer
+          nullable: true
+        category_code:
+          type: string
+        width:
+          type: number
+          format: double
+          nullable: true
+          description: Width in metres for rule-preview calculations.
+        height:
+          type: number
+          format: double
+          nullable: true
+          description: Height in metres for rule-preview calculations.
+        area:
+          type: number
+          format: double
+          nullable: true
+          description: Billable area in square metres.
+        quantity:
+          type: integer
+          format: int64
+          nullable: true
+        process:
+          type: string
+        notes:
+          type: string
+        erp_i_id:
+          type: string
+          description: ERP item identifier used for exact governed-rule binding.
+        product_i_id:
+          type: string
+          description: Product item identifier used for exact governed-rule binding when
+            ERP i_id is absent.
+    CostInput:
+      type: object
+      description: Structured inputs for one SKU sales unit. Total/layout/face-list areas
+        already include all pieces. Order quantity never multiplies the resulting SKU
+        unit cost. Stored in SKU variant_json.cost_input; patch via cost_input.
+      properties:
+        area_mode:
+          type: string
+          enum:
+          - flat
+          - faces
+          - layout
+          - total
+        width_m:
+          type: number
+          minimum: 0
+        height_m:
+          type: number
+          minimum: 0
+        depth_m:
+          type: number
+          minimum: 0
+        area_m2:
+          type: number
+          minimum: 0
+        thickness_mm:
+          type: number
+          minimum: 0
+        shape:
+          type: string
+          enum:
+          - ''
+          - normal
+          - irregular
+          description: Explicit shape selection. A variant price table requires normal
+            or irregular; missing shape never defaults to normal. Free text is never used
+            to infer shape or its billable area.
+        pieces:
+          type: integer
+          minimum: 1
+          maximum: 100000
+        faces:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/CostFace'
+        processes:
+          type: object
+          description: Explicit slot, punch, laminate, double_sided choices. Missing configured
+            choices require confirmation; prose is never used to guess these values.
+          additionalProperties:
+            type: boolean
+        hole_count:
+          type: integer
+          minimum: 0
+          maximum: 100000
+        process_length_m:
+          type: number
+          minimum: 0
+    CostFace:
+      type: object
+      required:
+      - width_m
+      - height_m
+      - count
+      properties:
+        width_m:
+          type: number
+          minimum: 0
+          exclusiveMinimum: true
+        height_m:
+          type: number
+          minimum: 0
+          exclusiveMinimum: true
+        count:
+          type: integer
+          minimum: 1
+          maximum: 100000
+    CostModel:
+      type: object
+      description: Bounded model configuration, persisted as JSON in formula_expression
+        when rule_type=cost_model. One active model per matched group is allowed at evaluation;
+        multiple models fail closed. Model replaces legacy components in that group. Source
+        names are provenance, not approval.
+      required:
+      - version
+      - material
+      - basis
+      - unit_price
+      - multiplier
+      properties:
+        version:
+          type: integer
+          enum:
+          - 1
+        material:
+          type: string
+          minLength: 1
+        basis:
+          type: string
+          enum:
+          - area
+          - piece
+          - set
+          - manual
+        unit_price:
+          type: number
+          minimum: 0
+        multiplier:
+          type: number
+          minimum: 0
+          exclusiveMinimum: true
+        minimum:
+          type: number
+          minimum: 0
+        small_area_threshold:
+          type: number
+          minimum: 0
+        small_area_surcharge:
+          type: number
+          minimum: 0
+        thickness_prices:
+          type: array
+          maxItems: 32
+          items:
+            type: object
+            required:
+            - thickness_mm
+            - unit_price
+            properties:
+              thickness_mm:
+                type: number
+                minimum: 0
+                exclusiveMinimum: true
+              unit_price:
+                type: number
+                minimum: 0
+        variant_prices:
+          type: array
+          maxItems: 32
+          description: Optional replacement unit prices by exact thickness and explicit
+            shape. Mutually exclusive with thickness_prices. A single row with thickness_mm=0
+            means no thickness distinction and cannot coexist with other rows. A null
+            price remains unquoted; zero explicitly means free. When configured, unit_price
+            is ignored and unmatched thickness, missing shape or an unquoted cell requires
+            manual review. Existing models without this table keep their prior calculation
+            for unchanged inputs.
+          items:
+            type: object
+            required:
+            - thickness_mm
+            - normal_price
+            - irregular_price
+            properties:
+              thickness_mm:
+                type: number
+                minimum: 0
+              normal_price:
+                type: number
+                minimum: 0
+                nullable: true
+              irregular_price:
+                type: number
+                minimum: 0
+                nullable: true
+        processes:
+          type: array
+          maxItems: 8
+          items:
+            type: object
+            required:
+            - code
+            - unit
+            - unit_price
+            - multiplier
+            properties:
+              code:
+                type: string
+                enum:
+                - slot
+                - punch
+                - laminate
+                - double_sided
+              unit:
+                type: string
+                enum:
+                - sku
+                - piece
+                - hole
+                - metre
+                - area
+              unit_price:
+                type: number
+                minimum: 0
+              multiplier:
+                type: number
+                minimum: 0
+                exclusiveMinimum: true
+    Error:
+      description: >
+        默认沿用 error 字符串。请求头 X-OA-Error-Format 为 v2 时使用对象，
+        并在 X-Trace-ID 响应头返回同一个请求追踪号。发送方可用追踪号查询日志。
+      oneOf:
+        - $ref: '#/components/schemas/OALegacyError'
+        - $ref: '#/components/schemas/OAStandardError'
+    OALegacyError:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+        code: { type: string, example: INVOICE_ALREADY_CLAIMED }
+        trace_id: { type: string }
+    OAStandardError:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, trace_id]
+          properties:
+            code: { type: string, example: INVOICE_ALREADY_CLAIMED }
+            message: { type: string, example: 发票号码已被其他单据占用，请核对明细 }
+            trace_id: { type: string, example: '3000a3f9ac8e426fbb507a025468cc84' }
+    Actor:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int64
+        department_id:
+          type: integer
+          format: int64
+        team_id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        department:
+          type: string
+        team:
+          type: string
+        employee_no:
+          type: integer
+          nullable: true
+        activated:
+          type: boolean
+        super_admin:
+          type: boolean
+        roles:
+          type: array
+          items:
+            type: string
+        actions:
+          type: object
+          additionalProperties:
+            type: boolean
+        people_departments:
+          type: array
+          items:
+            type: integer
+            format: int64
+        people_teams:
+          type: array
+          items:
+            type: integer
+            format: int64
+    Freshness:
+      type: object
+      properties:
+        source_committed_at:
+          type: string
+          description: 北京时间，YYYY-MM-DD HH:mm:ss
+          example: '2026-11-18 10:30:15'
+        lag_seconds:
+          type: integer
+      nullable: true
+    Feedback:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int64
+        shop_id:
+          type: string
+        sku:
+          type: string
+        note:
+          type: string
+        adjusted_on:
+          type: string
+          format: date
+        task_id:
+          type: integer
+          format: int64
+          nullable: true
+    TaskLink:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int64
+        task_no:
+          type: string
+        status:
+          type: string
+    ShopBindingView:
+      type: object
+      required: [version, editable, match, shops]
+      properties:
+        version:
+          type: integer
+          minimum: 0
+        editable:
+          type: boolean
+        match:
+          type: string
+          enum: [matched, missing_employee, unmatched]
+        shops:
+          type: array
+          items:
+            type: object
+            required: [shop_id, shop_name, platform, selectable, baseline, visible]
+            properties:
+              shop_id:
+                type: string
+              shop_name:
+                type: string
+              platform:
+                type: string
+              selectable:
+                type: boolean
+              baseline:
+                type: boolean
+              override:
+                type: string
+                enum: [granted, revoked]
+              visible:
+                type: boolean
+                description: 范围开放状态；默认经营查询仍应用平台范围
+    OrderResult:
+      type: object
+      properties:
+        scope_state:
+          type: string
+          enum:
+          - unassigned
+          description: 当前账号未映射到可访问店铺，或个人查询未匹配唯一人员归属；有范围但无成交时不返回该字段
+        rows:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        freshness:
+          $ref: '#/components/schemas/Freshness'
+        stale:
+          type: boolean
+        has_more:
+          type: boolean
+    PersonnelHRStatus:
+      type: string
+      enum: [active, probation, regular, leaving, left, disabled]
+    PersonnelEmergencyContact:
+      type: object
+      properties:
+        name: {type: string, maxLength: 100}
+        relationship: {type: string, maxLength: 60}
+        phone: {type: string, maxLength: 40}
+      description: 人员档案仅本人和范围内人员管理者可读；仅范围内人员管理者可修改。
+    PersonnelTermShop:
+      type: object
+      required: [shop_id, shop_name, platform, selectable, bound, handover]
+      properties:
+        shop_id: {type: string}
+        shop_name: {type: string}
+        platform: {type: string}
+        selectable: {type: boolean}
+        bound: {type: boolean}
+        handover: {type: boolean}
+    PersonnelFinanceHandover:
+      type: object
+      properties:
+        pending_approval_count: {type: integer, minimum: 0}
+        future_approval_count: {type: integer, minimum: 0}
+        pending_approvals:
+          type: array
+          description: 仅费用管理员可见单据标识。
+          items:
+            type: object
+            properties:
+              id: {type: string}
+              template_name: {type: string}
+              current: {type: boolean}
+        pending_payments:
+          type: integer
+          minimum: 0
+          description: 付款经办人可处理的共享待付单数，排除本人单据。
+        payment_covered: {type: boolean}
+        bound_template_count: {type: integer, minimum: 0}
+        bound_templates:
+          type: array
+          items:
+            type: object
+            properties:
+              id: {type: string}
+              name: {type: string}
+        subordinates:
+          type: array
+          items:
+            type: object
+            properties:
+              id: {type: integer, format: int64}
+              name: {type: string}
+              employee_no: {type: integer, nullable: true}
+        out_of_scope_subordinates: {type: integer, minimum: 0}
+        can_transfer_approvals: {type: boolean}
+        ready: {type: boolean}
+    Person:
+      type: object
+      properties:
+        confirmed:
+          type: string
+          description: YYYY-MM-DD；空值表示无已生效的转正记录。
+        hr_status: {$ref: '#/components/schemas/PersonnelHRStatus'}
+        mobile: {type: string}
+        email: {type: string}
+        emergency_contact: {$ref: '#/components/schemas/PersonnelEmergencyContact'}
+        id:
+          type: integer
+          format: int64
+        department_id:
+          type: integer
+          format: int64
+        team_id:
+          type: integer
+          format: int64
+        manager_id:
+          type: integer
+          format: int64
+          description: 当前有效直属负责人 ID，0 表示未解析到有效负责人。
+        name:
+          type: string
+        department:
+          type: string
+        team:
+          type: string
+        status:
+          type: string
+        employment_type:
+          type: string
+        joined:
+          type: string
+        left:
+          type: string
+        management:
+          type: string
+        employee_no:
+          type: integer
+          nullable: true
+        roles:
+          type: array
+          items:
+            type: string
+        version:
+          type: integer
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/PersonChange'
+        terms:
+          type: array
+          items:
+            type: object
+            properties:
+              shop_id:
+                type: string
+              from:
+                type: string
+                format: date
+              to:
+                type: string
+              pending_handover:
+                type: boolean
+        manager_override_id:
+          type: integer
+          format: int64
+          description: 个人档案的负责人覆盖 ID，0 表示使用组织配置。
+        manager_name:
+          type: string
+        manager_source:
+          type: string
+          enum:
+          - ''
+          - person
+          - team
+          - department
+        job_title:
+          type: string
+        job_level:
+          type: string
+        cost_center:
+          type: string
+        profile_version:
+          type: integer
+          format: int64
+          minimum: 0
+    PersonChange:
+      type: object
+      properties:
+        note:
+          type: string
+          maxLength: 300
+          description: 调薪异动备注，仅 salary_change 使用。
+        operation_id: {type: string, readOnly: true}
+        id: {type: integer, format: int64, readOnly: true}
+        recorded_at: {type: string, readOnly: true}
+        recorded: {type: boolean, readOnly: true}
+        shop_ids:
+          type: array
+          maxItems: 100
+          uniqueItems: true
+          items: {type: string}
+        from_shop_ids:
+          type: array
+          maxItems: 100
+          uniqueItems: true
+          items: {type: string}
+        job_title: {type: string, readOnly: true}
+        job_level: {type: string, readOnly: true}
+        previous_job_title: {type: string, readOnly: true}
+        previous_job_level: {type: string, readOnly: true}
+        org_from: {type: string, readOnly: true}
+        org_to: {type: string, readOnly: true}
+        kind:
+          type: string
+        shop_id:
+          type: string
+        from_shop_id:
+          type: string
+        management:
+          type: string
+        employment_type:
+          type: string
+        effective_date:
+          type: string
+          format: date
+        department_id:
+          type: integer
+          format: int64
+        team_id:
+          type: integer
+          format: int64
+        target_id:
+          type: integer
+          format: int64
+        manager_id:
+          type: integer
+          format: int64
+        actor_id:
+          type: integer
+          format: int64
+        roles:
+          type: array
+          items:
+            type: string
+        version:
+          type: integer
+    RosterRow:
+      type: object
+      properties:
+        sheet:
+          type: string
+        name:
+          type: string
+        error:
+          type: string
+        employment_type:
+          type: string
+        previous_name:
+          type: string
+        new_name:
+          type: string
+        result:
+          type: string
+        failure:
+          type: string
+        shop_id:
+          type: string
+        from:
+          type: string
+        row:
+          type: integer
+        version:
+          type: integer
+        employee_no:
+          type: integer
+        previous_employee_no:
+          type: integer
+        id:
+          type: integer
+          format: int64
+        profile:
+          $ref: '#/components/schemas/PersonProfileUpdate'
+        previous_profile:
+          description: 档案差异预览对应的现有字段。
+          $ref: '#/components/schemas/PersonProfileUpdate'
+    FinanceApprovalNode:
+      type: object
+      required: [mode, approvers]
+      properties:
+        name: { type: string, maxLength: 120 }
+        mode:
+          type: string
+          enum: [AND, OR]
+          description: AND 为全体同意，OR 为任意一人同意。退回或拒绝结束当前审批。
+        approvers:
+          type: array
+          minItems: 1
+          maxItems: 12
+          uniqueItems: true
+          items: { type: string, pattern: '^(manager|fixed:[1-9][0-9]*)$' }
+    FinanceSourceReference:
+      type: object
+      required: [kind, number]
+      properties:
+        kind: { type: string, enum: [travel, loan, erp_purchase, contract, other] }
+        number: { type: string, minLength: 1, maxLength: 160 }
+        url: { type: string, format: uri, maxLength: 1024, description: 可选 HTTPS 链接，不允许内嵌凭据。服务端不会访问该地址。 }
+    Template:
+      type: object
+      properties:
+        approval_nodes:
+          type: array
+          maxItems: 12
+          description: 配置后使用此审批链。较旧模板继续使用 nodes。
+          items: { $ref: '#/components/schemas/FinanceApprovalNode' }
+        amount_rules:
+          type: array
+          maxItems: 12
+          description: 按最低金额升序且区间不得重叠。命中区间后追加一组审批人，边界均含，不填最高金额表示不限。
+          items:
+            type: object
+            required: [min_cents, approvers]
+            properties:
+              min_cents: { type: integer, format: int64, minimum: 0, maximum: 100000000000 }
+              max_cents: { type: integer, format: int64, minimum: 0, maximum: 100000000000 }
+              mode: { type: string, enum: [AND, OR], default: AND }
+              approvers:
+                type: array
+                minItems: 1
+                maxItems: 12
+                uniqueItems: true
+                items: { type: string, pattern: '^(manager|fixed:[1-9][0-9]*)$' }
+        field_definitions:
+          type: array
+          maxItems: 30
+          description: 逐字段定义数据类型。fields 和 required 由此派生，extra 的值仍为字符串。
+          items:
+            type: object
+            required: [name, type, required]
+            properties:
+              name: { type: string, maxLength: 120 }
+              type: { type: string, enum: [text, number, date, select] }
+              required: { type: boolean }
+              options:
+                type: array
+                description: 仅单选字段提供选项。
+                minItems: 1
+                maxItems: 60
+                uniqueItems: true
+                items: { type: string, maxLength: 120 }
+        cc_after_approval:
+          type: array
+          uniqueItems: true
+          maxItems: 16
+          items: { type: integer, format: int64, minimum: 1 }
+        cc_after_payment:
+          type: array
+          uniqueItems: true
+          maxItems: 16
+          items: { type: integer, format: int64, minimum: 1 }
+        id:
+          type: string
+        name:
+          type: string
+        type:
+          type: string
+        evidence:
+          type: string
+        extra:
+          type: string
+        channels:
+          type: array
+          items:
+            type: string
+        fields:
+          type: array
+          items:
+            type: string
+        required:
+          type: array
+          items:
+            type: string
+        nodes:
+          type: array
+          items:
+            type: string
+          description: manager 使用有效直属负责人，fixed:<用户ID> 使用指定在职人员。
+        threshold_cents:
+          type: integer
+          format: int64
+        version:
+          type: integer
+    Application:
+      type: object
+      properties:
+        items: {type: array, minItems: 1, maxItems: 100, items: {$ref: '#/components/schemas/OAFinanceExpenseLine'}, description: 报销明细金额含税，申请总额由服务端汇总。}
+        source_reference:
+          $ref: '#/components/schemas/FinanceSourceReference'
+        request_id:
+          type: string
+        template_id:
+          type: string
+        reason:
+          type: string
+        channel:
+          type: string
+        holder:
+          type: string
+        account:
+          type: string
+        bank:
+          type: string
+        site:
+          type: string
+          enum:
+          - main
+          - asset
+        amount_cents:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 100000000000
+        extra:
+          type: object
+          additionalProperties:
+            type: string
+        files:
+          type: array
+          items:
+            type: string
+          minItems: 1
+          maxItems: 15
+      required:
+      - request_id
+      - template_id
+      - amount_cents
+      - reason
+      - channel
+      - holder
+      - account
+      - bank
+      - files
+      - site
+    Payment:
+      type: object
+      properties:
+        amount_cents:
+          type: integer
+          format: int64
+          description: 核准金额，单位为分。历史批准单据缺核准金额时使用其申请额。
+        date:
+          type: string
+          format: date
+        receipt:
+          type: string
+        bank_reference:
+          type: string
+          minLength: 1
+          description: 真实银行或付款平台交易流水号，服务端校验 UTF-8 字节数不超过 128。
+      required:
+      - amount_cents
+      - date
+      - receipt
+      - bank_reference
+    Document:
+      type: object
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/OAFinanceExpenseLine'}}
+        source_reference:
+          $ref: '#/components/schemas/FinanceSourceReference'
+        approval_steps:
+          type: array
+          description: 审批节点快照。route 保留每步首位人员的历史兼容表示。
+          items:
+            type: object
+            required: [name, mode, approver_ids]
+            properties:
+              name: { type: string }
+              mode: { type: string, enum: [AND, OR] }
+              approver_ids:
+                type: array
+                items: { type: integer, format: int64 }
+        pending_approver_ids:
+          type: array
+          description: 当前节点尚未表决的人。
+          items: { type: integer, format: int64 }
+        request_id:
+          type: string
+        template_id:
+          type: string
+        reason:
+          type: string
+        channel:
+          type: string
+        holder:
+          type: string
+        account:
+          type: string
+        bank:
+          type: string
+        site:
+          type: string
+        amount_cents:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 100000000000
+        extra:
+          type: object
+          additionalProperties:
+            type: string
+        files:
+          type: array
+          items:
+            type: string
+          nullable: true
+        id:
+          type: string
+        applicant_id:
+          type: integer
+          format: int64
+        template:
+          $ref: '#/components/schemas/Template'
+        state:
+          type: string
+          enum:
+          - waiting
+          - returned
+          - rejected
+          - approved
+          - paid
+          - withdrawn
+          - voided
+        route:
+          type: array
+          items:
+            type: integer
+            format: int64
+        current:
+          type: integer
+        version:
+          type: integer
+        history:
+          type: array
+          items:
+            type: object
+            properties:
+              actor_id:
+                type: integer
+                format: int64
+              action:
+                type: string
+                enum:
+                - submit
+                - resubmit
+                - withdraw
+                - approve
+                - return
+                - reject
+                - void
+                - payment
+              comment:
+                type: string
+              at:
+                type: string
+                format: date-time
+              operator_id:
+                type: integer
+                format: int64
+              operator_name:
+                type: string
+              operator_no:
+                type: integer
+              operator_department:
+                type: string
+              node_name:
+                type: string
+              before_amount_cents:
+                type: integer
+                format: int64
+              after_amount_cents:
+                type: integer
+                format: int64
+              before_state:
+                type: string
+                enum:
+                - waiting
+                - returned
+                - rejected
+                - approved
+                - paid
+                - withdrawn
+                - voided
+              after_state:
+                type: string
+                enum:
+                - waiting
+                - returned
+                - rejected
+                - approved
+                - paid
+                - withdrawn
+                - voided
+              created_at:
+                type: string
+                format: date-time
+              adjustment_reason:
+                type: string
+              bank_reference:
+                type: string
+              receipt:
+                type: string
+              payment_date:
+                type: string
+                format: date
+          description: 新动作在单据事务中追加不可变审计记录。历史单据缺失的快照及审计字段保持未记录。
+        payment:
+          type: object
+          properties:
+            amount_cents:
+              type: integer
+              format: int64
+            date:
+              type: string
+              format: date
+            receipt:
+              type: string
+            bank_reference:
+              type: string
+              description: 登记时录入的真实交易流水，历史记录可能缺失。
+          nullable: true
+        applicant_name:
+          type: string
+        applicant_employee_no:
+          type: integer
+        department_id:
+          type: integer
+          format: int64
+        department_name:
+          type: string
+        team_name:
+          type: string
+        submitted_at:
+          type: string
+          format: date-time
+        approved_at:
+          type: string
+          format: date-time
+        approved_amount_cents:
+          type: integer
+          format: int64
+          description: 核准金额，单位为分。历史记录可能缺失。
+        route_nodes:
+          type: array
+          items:
+            type: string
+    PersonProfileUpdate:
+      type: object
+      required:
+      - version
+      - manager_id
+      - joined
+      - job_title
+      - job_level
+      - cost_center
+      properties:
+        employment_type:
+          type: string
+          enum: ['', full_time, part_time, outsourced]
+          description: OA 档案用工分类。空字符串清除覆盖，恢复使用现有用工记录。
+        emergency_contact: {$ref: '#/components/schemas/PersonnelEmergencyContact'}
+        effective_date:
+          type: string
+          format: date
+          description: 岗位、职级及直属负责人异动登记日期，必须为今日或过去。
+        version:
+          type: integer
+          format: int64
+          minimum: 0
+        manager_id:
+          type: integer
+          format: int64
+          minimum: 0
+        joined:
+          type: string
+          description: YYYY-MM-DD，不能晚于北京时间今日，空字符串表示未填写。
+        job_title:
+          type: string
+          maxLength: 100
+        job_level:
+          type: string
+          maxLength: 100
+        cost_center:
+          type: string
+          maxLength: 100
+    OrgManager:
+      type: object
+      required:
+      - kind
+      - id
+      - name
+      - department_id
+      - version
+      - manager_id
+      properties:
+        kind:
+          type: string
+          enum:
+          - department
+          - team
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        department_id:
+          type: integer
+          format: int64
+        version:
+          type: integer
+          format: int64
+          minimum: 0
+        manager_id:
+          type: integer
+          format: int64
+          minimum: 0
+        manager_name:
+          type: string
+    FinanceResubmission:
+      type: object
+      required:
+      - amount_cents
+      - reason
+      - channel
+      - holder
+      - bank
+      - files
+      properties:
+        items: {type: array, minItems: 1, maxItems: 100, items: {$ref: '#/components/schemas/OAFinanceExpenseLine'}}
+        reason:
+          type: string
+        channel:
+          type: string
+        holder:
+          type: string
+        account:
+          type: string
+        bank:
+          type: string
+        amount_cents:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 100000000000
+        extra:
+          type: object
+          additionalProperties:
+            type: string
+        files:
+          type: array
+          items:
+            type: string
+          minItems: 1
+          maxItems: 15
+      description: 继续使用原申请编号、归属和模板版本。同付款渠道未填写 account 时保留原账号。
+    FinanceDecision:
+      type: object
+      description: 多人节点必须提交单据版本。当前会签节点的不同人员可基于该节点内的同一版本提交同意。核减、退回、拒绝须提交最新版本。同一已接受请求重试不会重复写入。
+      required:
+      - decision
+      - current
+      properties:
+        decision:
+          type: string
+          enum:
+          - approve
+          - return
+          - reject
+        comment:
+          type: string
+          description: 退回和拒绝必须填写意见。
+        current:
+          type: integer
+          minimum: 0
+        version:
+          type: integer
+          minimum: 1
+          description: 当前文档版本，核减时必填。
+        approved_amount_cents:
+          type: integer
+          format: int64
+          minimum: 1
+          description: 费用管理员核减时填写，必须小于当前核准金额。
+        adjustment_reason:
+          type: string
+          description: 核减时必填。
+    FinanceRecord:
+      type: object
+      required:
+      - id
+      - applicant_id
+      - applicant_name
+      - applicant_employee_no
+      - department_name
+      - team_name
+      - site
+      - template_name
+      - expense_type
+      - channel
+      - submitted_date
+      - approved_date
+      - paid_date
+      - state
+      - requested_cents
+      - approved_cents
+      - paid_cents
+      properties:
+        id:
+          type: string
+        applicant_id:
+          type: string
+        applicant_name:
+          type: string
+        applicant_employee_no:
+          type: string
+        department_name:
+          type: string
+        team_name:
+          type: string
+        site:
+          type: string
+        expense_type:
+          type: string
+          description: 归一化的费用类型，历史缺失时为空字符串。
+          enum:
+          - reimbursement
+          - payment
+          - ''
+        template_name:
+          type: string
+        channel:
+          type: string
+        submitted_date:
+          type: string
+        approved_date:
+          type: string
+        paid_date:
+          type: string
+        state:
+          type: string
+          enum:
+          - waiting
+          - returned
+          - rejected
+          - approved
+          - paid
+          - withdrawn
+          - voided
+        requested_cents:
+          type: string
+          pattern: ^[0-9]+$
+        approved_cents:
+          type: string
+          pattern: ^[0-9]*$
+        paid_cents:
+          type: string
+          pattern: ^[0-9]*$
+        purpose_summary:
+          type: string
+          description: 仅报表提供，最多 240 字符。
+        payee:
+          type: string
+          description: 仅报表提供，收款人或供应商名称。
+        approval_status:
+          type: string
+          enum:
+          - waiting
+          - returned
+          - rejected
+          - withdrawn
+          - approved
+        payment_status:
+          type: string
+          enum:
+          - not_due
+          - pending
+          - paid
+          - voided
+        payment_operator_id:
+          type: string
+        payment_operator_name:
+          type: string
+      description: 查询专用元数据。日期使用 YYYY-MM-DD；空字符串表示未知或不适用。所有金额为十进制分字符串。
+    FinanceTotals:
+      type: object
+      required:
+      - count
+      - requested_cents
+      - approved_cents
+      - paid_cents
+      - unpaid_cents
+      - in_flight_cents
+      properties:
+        count:
+          type: integer
+          format: int64
+          minimum: 0
+        requested_cents:
+          type: string
+          pattern: ^[0-9]+$
+        approved_cents:
+          type: string
+          pattern: ^[0-9]+$
+        paid_cents:
+          type: string
+          pattern: ^[0-9]+$
+        unpaid_cents:
+          type: string
+          pattern: ^[0-9]+$
+          description: 筛选范围内当前已批准待付款的核准金额。
+        in_flight_cents:
+          type: string
+          pattern: ^[0-9]+$
+          description: 筛选范围内当前待审批或退回待修改的申请金额。
+    FinanceGroup:
+      allOf:
+      - $ref: '#/components/schemas/FinanceTotals'
+      - type: object
+        required:
+        - key
+        - label
+        properties:
+          key:
+            type: string
+          label:
+            type: string
+    FinanceReport:
+      type: object
+      required:
+      - items
+      - summary
+      - groups
+      - total
+      - count
+      - page
+      - size
+      - start
+      - end
+      - basis
+      - group_by
+      - amount_cents
+      properties:
+        page_size: {type: integer, minimum: 1, maximum: 100}
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/FinanceRecord'
+        summary:
+          $ref: '#/components/schemas/FinanceTotals'
+        groups:
+          type: array
+          items:
+            $ref: '#/components/schemas/FinanceGroup'
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+        count:
+          type: integer
+          format: int64
+          minimum: 0
+          description: 符合条件的记录总数，与 total 一致。
+        page:
+          type: integer
+        size:
+          type: integer
+        start:
+          type: string
+          format: date
+        end:
+          type: string
+          format: date
+        basis:
+          type: string
+          enum:
+          - submitted
+          - approved
+          - paid
+        group_by:
+          type: string
+          enum:
+          - department
+          - team
+          - person
+          - site
+          - template
+          - channel
+          - status
+          - payee
+          default: department
+        amount_cents:
+          type: string
+          pattern: ^[0-9]+$
+          description: 与 summary.paid_cents 一致，单位为分。
+  responses:
+    ShopBindingResult:
+      description: 当前经营店铺绑定及可选目录
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data:
+                $ref: '#/components/schemas/ShopBindingView'
+    HTTP503:
+      description: 数据、授权或扩展服务暂不可用
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    HTTP401:
+      description: 主站会话缺失或失效
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    HTTP403:
+      description: 当前账号或数据范围无权访问
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    HTTP400:
+      description: 参数、文件或请求状态不合法
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    HTTP504:
+      description: 订单源查询超时
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    HTTP404:
+      description: 资源不存在
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    HTTP409:
+      description: 版本、状态或幂等冲突
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    HTTP500:
+      description: 扩展操作失败
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'

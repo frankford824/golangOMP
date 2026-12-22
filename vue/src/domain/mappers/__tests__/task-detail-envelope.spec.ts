@@ -2,6 +2,16 @@ import { describe, expect, it } from 'vitest'
 import { mergeDetailEnvelopeIntoTaskRaw } from '@/domain/mappers/task-detail-envelope'
 
 describe('mergeDetailEnvelopeIntoTaskRaw', () => {
+  it('promotes the current flat reference list over a stale task snapshot', () => {
+    const currentReferences = [{ ref_id: 'current-ref', filename: '补充.png' }]
+    const out = mergeDetailEnvelopeIntoTaskRaw({
+      task: { id: 9, reference_file_refs: [{ ref_id: 'legacy-ref', filename: '旧图.png' }] },
+      reference_file_refs: currentReferences,
+    })
+
+    expect(out.reference_file_refs).toEqual(currentReferences)
+  })
+
   it('merges task_detail into task root for category, design, note from remark, and filing', () => {
     const out = mergeDetailEnvelopeIntoTaskRaw({
       task: { id: '603', task_no: 'RW-1' },
@@ -50,17 +60,12 @@ describe('mergeDetailEnvelopeIntoTaskRaw', () => {
     expect(refs[0].download_url).toBe('https://top')
   })
 
-  it('merges top-level workflow status and actor read-model fields into task root', () => {
+  it('merges the v8 design status and actor read-model fields into task root', () => {
     const out = mergeDetailEnvelopeIntoTaskRaw({
       task: {
         id: '612',
         designer_id: 198,
         task_status: 'InProgress',
-      },
-      workflow: {
-        sub_status: {
-          design: { code: 'in_progress' },
-        },
       },
       design_sub_status: 'in_progress',
       designer_name: '设计超级管理员',
@@ -70,15 +75,25 @@ describe('mergeDetailEnvelopeIntoTaskRaw', () => {
       current_handler_name: '设计超级管理员',
     })
 
-    expect(out.workflow).toEqual({
-      sub_status: {
-        design: { code: 'in_progress' },
-      },
-    })
+    expect(out.workflow).toBeUndefined()
     expect(out.design_sub_status).toBe('in_progress')
     expect(out.designer_name).toBe('设计超级管理员')
     expect(out.assignee_name).toBe('设计超级管理员')
     expect(out.current_handler_name).toBe('设计超级管理员')
+  })
+
+  it('preserves workflow sub-status for design rework compatibility', () => {
+    const workflow = {
+      sub_status: {
+        design: { code: 'rework_required' },
+      },
+    }
+    const out = mergeDetailEnvelopeIntoTaskRaw({
+      task: { id: '613', task_status: 'Blocked' },
+      workflow,
+    })
+
+    expect(out.workflow).toEqual(workflow)
   })
 
   it('forwards top-level sku_items and asset_versions from detail envelope', () => {

@@ -2,6 +2,7 @@ package handler
 
 import (
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -18,26 +19,47 @@ func parseTaskFilterQuery(c *gin.Context) (service.TaskFilter, *domain.AppError)
 	mineFilterEnabled := strings.EqualFold(strings.TrimSpace(c.Query("filter")), "mine")
 	filter := service.TaskFilter{
 		TaskQueryFilterDefinition: domain.TaskQueryFilterDefinition{
-			Statuses:                     parseTaskStatuses(c, "status"),
-			Priorities:                   priorities,
-			TaskTypes:                    parseTaskTypes(c, "task_type"),
-			SourceModes:                  parseTaskSourceModes(c, "source_mode"),
-			BusinessLanes:                parseTaskBusinessLanes(c, "business_lane"),
-			WorkflowLanes:                parseWorkflowLanes(c, "workflow_lane"),
-			MainStatuses:                 parseTaskMainStatuses(c, "main_status"),
-			SubStatusCodes:               parseTaskSubStatusCodes(c, "sub_status_code"),
-			CoordinationStatuses:         parseCoordinationStatuses(c, "coordination_status"),
-			OwnerDepartments:             readQueryList(c, "owner_department"),
-			OwnerOrgTeams:                readQueryList(c, "owner_org_team"),
-			WarehouseBlockingReasonCodes: parseWorkflowReasonCodes(c, "warehouse_blocking_reason_code"),
+			Statuses:         parseTaskStatuses(c, "status"),
+			Priorities:       priorities,
+			TaskTypes:        parseTaskTypes(c, "task_type"),
+			SourceModes:      parseTaskSourceModes(c, "source_mode"),
+			BusinessLanes:    parseTaskBusinessLanes(c, "business_lane"),
+			OwnerDepartments: readQueryList(c, "owner_department"),
+			OwnerOrgTeams:    readQueryList(c, "owner_org_team"),
 		},
-		Keyword: c.Query("keyword"),
+		Keyword:    c.Query("keyword"),
+		AuditState: domain.TaskAuditState(strings.TrimSpace(c.Query("audit_state"))),
 	}
 
-	if raw := c.Query("sub_status_scope"); raw != "" {
-		scope := domain.TaskSubStatusScope(raw)
-		filter.SubStatusScope = &scope
+	filter.Nodes = readQueryList(c, "nodes")
+	filter.PersonRole = strings.TrimSpace(c.Query("person_role"))
+	for key, dst := range map[string]**int64{
+		"person_id": &filter.PersonID, "owner_department_id": &filter.OwnerDepartmentID,
+		"owner_team_id": &filter.OwnerTeamID,
+	} {
+		if raw := c.Query(key); raw != "" {
+			id, err := parseInt64(raw)
+			if err != nil || id <= 0 {
+				return service.TaskFilter{}, domain.NewAppError(domain.ErrCodeInvalidRequest, key+" must be a positive integer", nil)
+			}
+			*dst = &id
+		}
 	}
+	if raw := c.Query("auditor_id"); raw != "" {
+		id, err := parseInt64(raw)
+		if err != nil || id <= 0 {
+			return service.TaskFilter{}, domain.NewAppError(domain.ErrCodeInvalidRequest, "auditor_id must be a positive integer", nil)
+		}
+		filter.AuditorID = &id
+	}
+	if raw := c.Query("name_only"); raw != "" {
+		value, err := parseBool(raw)
+		if err != nil {
+			return service.TaskFilter{}, domain.NewAppError(domain.ErrCodeInvalidRequest, "name_only must be true/false/1/0", nil)
+		}
+		filter.NameOnly = value
+	}
+
 	if raw := c.Query("creator_id"); raw != "" {
 		id, err := parseInt64(raw)
 		if err != nil {
@@ -50,7 +72,9 @@ func parseTaskFilterQuery(c *gin.Context) (service.TaskFilter, *domain.AppError)
 		if appErr != nil {
 			return service.TaskFilter{}, appErr
 		}
-		// "mine" includes tasks where the actor is creator, assigned designer, or current handler.
+		// "mine" is the actor's active queue: own-created tasks plus current
+		// handler/designer responsibility. Repository filtering excludes terminal
+		// records, pre-cutover legacy backlog, and stale designer participation.
 		filter.MineActorID = &actorID
 	}
 	if raw := c.Query("designer_id"); raw != "" {
@@ -67,13 +91,6 @@ func parseTaskFilterQuery(c *gin.Context) (service.TaskFilter, *domain.AppError)
 		}
 		filter.DesignerEmpty = &value
 	}
-	if raw := c.Query("need_outsource"); raw != "" {
-		value, err := parseBool(raw)
-		if err != nil {
-			return service.TaskFilter{}, domain.NewAppError(domain.ErrCodeInvalidRequest, "need_outsource must be true/false/1/0", nil)
-		}
-		filter.NeedOutsource = &value
-	}
 	if raw := c.Query("overdue"); raw != "" {
 		value, err := parseBool(raw)
 		if err != nil {
@@ -81,20 +98,32 @@ func parseTaskFilterQuery(c *gin.Context) (service.TaskFilter, *domain.AppError)
 		}
 		filter.Overdue = &value
 	}
-	if raw := c.Query("warehouse_prepare_ready"); raw != "" {
-		value, err := parseBool(raw)
-		if err != nil {
-			return service.TaskFilter{}, domain.NewAppError(domain.ErrCodeInvalidRequest, "warehouse_prepare_ready must be true/false/1/0", nil)
+	if raw := strings.TrimSpace(c.Query("operational_bucket")); raw != "" {
+		bucket := domain.TaskOperationalBucket(raw)
+		if !bucket.Valid() {
+			return service.TaskFilter{}, domain.NewAppError(domain.ErrCodeInvalidRequest, "operational_bucket_invalid", map[string]interface{}{
+				"field": "operational_bucket",
+				"value": raw,
+			})
 		}
-		filter.WarehousePrepareReady = &value
+		filter.OperationalBucket = bucket
 	}
-	if raw := c.Query("warehouse_receive_ready"); raw != "" {
-		value, err := parseBool(raw)
-		if err != nil {
-			return service.TaskFilter{}, domain.NewAppError(domain.ErrCodeInvalidRequest, "warehouse_receive_ready must be true/false/1/0", nil)
-		}
-		filter.WarehouseReceiveReady = &value
+	createdFrom, appErr := parseTaskCreatedDateBoundary(c.Query("date_from"), false)
+	if appErr != nil {
+		return service.TaskFilter{}, appErr
 	}
+	createdTo, appErr := parseTaskCreatedDateBoundary(c.Query("date_to"), true)
+	if appErr != nil {
+		return service.TaskFilter{}, appErr
+	}
+	if createdFrom != nil && createdTo != nil && createdFrom.After(*createdTo) {
+		return service.TaskFilter{}, domain.NewAppError(domain.ErrCodeInvalidRequest, "date_from must not be after date_to", map[string]interface{}{
+			"date_from": strings.TrimSpace(c.Query("date_from")),
+			"date_to":   strings.TrimSpace(c.Query("date_to")),
+		})
+	}
+	filter.CreatedFrom = createdFrom
+	filter.CreatedTo = createdTo
 	if raw := c.Query("page"); raw != "" {
 		page, err := parseInt(raw)
 		if err != nil {
@@ -109,8 +138,38 @@ func parseTaskFilterQuery(c *gin.Context) (service.TaskFilter, *domain.AppError)
 		}
 		filter.PageSize = pageSize
 	}
+	if raw := strings.TrimSpace(c.Query("sort")); raw != "" {
+		field := strings.TrimPrefix(raw, "-")
+		switch field {
+		case "updated_at", "task_no", "due_at", "created_at":
+			filter.Sort = raw
+		default:
+			return service.TaskFilter{}, domain.NewAppError(domain.ErrCodeInvalidRequest, "unsupported sort field", map[string]interface{}{"sort": raw})
+		}
+	}
 
 	return filter, nil
+}
+
+func parseTaskCreatedDateBoundary(raw string, endOfDay bool) (*time.Time, *domain.AppError) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	if parsed, err := time.Parse(time.RFC3339, raw); err == nil {
+		return &parsed, nil
+	}
+	location := time.FixedZone("Asia/Shanghai", 8*60*60)
+	parsed, err := time.ParseInLocation("2006-01-02", raw, location)
+	if err != nil {
+		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "date filter must be YYYY-MM-DD or RFC3339", map[string]interface{}{
+			"value": raw,
+		})
+	}
+	if endOfDay {
+		parsed = parsed.Add(24*time.Hour - time.Nanosecond)
+	}
+	return &parsed, nil
 }
 
 func parseTaskPriorities(c *gin.Context, key string) ([]domain.TaskPriority, *domain.AppError) {
@@ -139,7 +198,7 @@ func parseTaskPriorities(c *gin.Context, key string) ([]domain.TaskPriority, *do
 
 func validListTaskPriority(priority domain.TaskPriority) bool {
 	switch priority {
-	case domain.TaskPriorityLow, domain.TaskPriorityNormal, domain.TaskPriorityHigh, domain.TaskPriorityCritical:
+	case domain.TaskPriorityNormal, domain.TaskPriorityHigh, domain.TaskPriorityDrawing:
 		return true
 	default:
 		return false
@@ -173,56 +232,11 @@ func parseTaskSourceModes(c *gin.Context, key string) []domain.TaskSourceMode {
 	return out
 }
 
-func parseTaskMainStatuses(c *gin.Context, key string) []domain.TaskMainStatus {
-	values := readQueryList(c, key)
-	out := make([]domain.TaskMainStatus, 0, len(values))
-	for _, value := range values {
-		out = append(out, domain.TaskMainStatus(value))
-	}
-	return out
-}
-
-func parseWorkflowLanes(c *gin.Context, key string) []domain.WorkflowLane {
-	values := readQueryList(c, key)
-	out := make([]domain.WorkflowLane, 0, len(values))
-	for _, value := range values {
-		out = append(out, domain.WorkflowLane(value))
-	}
-	return out
-}
-
 func parseTaskBusinessLanes(c *gin.Context, key string) []domain.TaskBusinessLane {
 	values := readQueryList(c, key)
 	out := make([]domain.TaskBusinessLane, 0, len(values))
 	for _, value := range values {
 		out = append(out, domain.TaskBusinessLane(value))
-	}
-	return out
-}
-
-func parseTaskSubStatusCodes(c *gin.Context, key string) []domain.TaskSubStatusCode {
-	values := readQueryList(c, key)
-	out := make([]domain.TaskSubStatusCode, 0, len(values))
-	for _, value := range values {
-		out = append(out, domain.TaskSubStatusCode(value))
-	}
-	return out
-}
-
-func parseCoordinationStatuses(c *gin.Context, key string) []domain.ProcurementCoordinationStatus {
-	values := readQueryList(c, key)
-	out := make([]domain.ProcurementCoordinationStatus, 0, len(values))
-	for _, value := range values {
-		out = append(out, domain.ProcurementCoordinationStatus(value))
-	}
-	return out
-}
-
-func parseWorkflowReasonCodes(c *gin.Context, key string) []domain.WorkflowReasonCode {
-	values := readQueryList(c, key)
-	out := make([]domain.WorkflowReasonCode, 0, len(values))
-	for _, value := range values {
-		out = append(out, domain.WorkflowReasonCode(value))
 	}
 	return out
 }

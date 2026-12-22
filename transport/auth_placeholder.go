@@ -2,6 +2,8 @@ package transport
 
 import (
 	"context"
+	"crypto/subtle"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
@@ -14,14 +16,16 @@ import (
 )
 
 const (
-	authorizationHeader      = "Authorization"
-	debugActorIDHeader       = "X-Debug-Actor-Id"
-	debugActorRolesHeader    = "X-Debug-Actor-Roles"
-	workflowActorIDHeader    = "X-Workflow-Actor-Id"
-	workflowActorRolesHeader = "X-Workflow-Actor-Roles"
-	workflowAuthModeHeader   = "X-Workflow-Auth-Mode"
-	workflowReadinessHeader  = "X-Workflow-API-Readiness"
-	workflowRolesHeader      = "X-Workflow-Required-Roles"
+	authorizationHeader          = "Authorization"
+	debugActorIDHeader           = "X-Debug-Actor-Id"
+	debugActorRolesHeader        = "X-Debug-Actor-Roles"
+	workflowActorIDHeader        = "X-Workflow-Actor-Id"
+	workflowActorRolesHeader     = "X-Workflow-Actor-Roles"
+	workflowAuthModeHeader       = "X-Workflow-Auth-Mode"
+	workflowReadinessHeader      = "X-Workflow-API-Readiness"
+	workflowRolesHeader          = "X-Workflow-Required-Roles"
+	workflowPermissionsHeader    = "X-Workflow-Required-Permissions"
+	erpBridgeInternalTokenHeader = "X-ERP-Bridge-Internal-Token"
 )
 
 // debugActorHeadersEnabled gates X-Debug-Actor-* identity injection. It is
@@ -40,6 +44,108 @@ type RequestActorResolver interface {
 
 type PermissionLogWriter interface {
 	RecordRouteAccess(ctx context.Context, entry domain.PermissionLog)
+}
+
+type EffectiveAccessResolver interface {
+	EffectiveAccess(ctx context.Context, userID int64) (*domain.EffectiveAccess, *domain.AppError)
+}
+
+func withCapabilityAccess(permissionLogger PermissionLogWriter, resolver EffectiveAccessResolver, readiness domain.APIReadiness, permissions ...domain.PermissionCode) gin.HandlerFunc {
+	meta := domain.NewCapabilityRouteAccessMeta(readiness, permissions...)
+	return func(c *gin.Context) {
+		c.Header(workflowReadinessHeader, string(readiness))
+		codes := make([]string, 0, len(permissions))
+		for _, permission := range permissions {
+			codes = append(codes, string(permission))
+		}
+		c.Header(workflowPermissionsHeader, strings.Join(codes, ","))
+
+		actor, ok := domain.RequestActorFromContext(c.Request.Context())
+		if !ok || !domain.IsSessionBackedRequestActor(actor) || actor.ID <= 0 {
+			recordRouteAccess(permissionLogger, c, actor, meta, false, "session-backed actor required for capability access")
+			err := domain.NewAppError(domain.ErrCodeUnauthorized, "Session-backed authentication is required for this route.", nil)
+			err.TraceID = c.GetString(traceIDKey)
+			c.AbortWithStatusJSON(http.StatusUnauthorized, domain.APIErrorResponse{Error: err})
+			return
+		}
+		if resolver == nil {
+			err := domain.NewAppError(domain.ErrCodeInternalError, "Effective access resolver is unavailable.", nil)
+			err.TraceID = c.GetString(traceIDKey)
+			c.AbortWithStatusJSON(http.StatusInternalServerError, domain.APIErrorResponse{Error: err})
+			return
+		}
+		effective, appErr := resolver.EffectiveAccess(c.Request.Context(), actor.ID)
+		if appErr != nil {
+			appErr.TraceID = c.GetString(traceIDKey)
+			c.AbortWithStatusJSON(transportHTTPStatusFromCode(appErr.Code), domain.APIErrorResponse{Error: appErr})
+			return
+		}
+		granted := len(permissions) == 0
+		for _, required := range permissions {
+			if effective.Has(required) {
+				granted = true
+				break
+			}
+		}
+		if !granted {
+			recordRouteAccess(permissionLogger, c, actor, meta, false, "required capability was not granted")
+			err := domain.NewAppError(domain.ErrCodePermissionDenied, "Actor does not have a required capability.", gin.H{"required_permissions": permissions})
+			err.TraceID = c.GetString(traceIDKey)
+			c.AbortWithStatusJSON(http.StatusForbidden, domain.APIErrorResponse{Error: err})
+			return
+		}
+		actor.Permissions = effective.Permissions
+		actor.AccessPolicyRevision = effective.PolicyRevision
+		actor.EffectiveAccess = effective
+		ctx := domain.WithRequestActor(c.Request.Context(), actor)
+		ctx = domain.WithRouteAccessMeta(ctx, meta)
+		c.Request = c.Request.WithContext(ctx)
+		recordRouteAccess(permissionLogger, c, actor, meta, true, "effective capability matched")
+		c.Next()
+	}
+}
+
+// withERPBridgeInternalOrCapabilityAccess keeps the normal session/capability
+// contract for browser callers while allowing MAIN background workers to call
+// same-host Bridge mutation routes. The internal credential is accepted only
+// from a real loopback peer and only on routes that explicitly opt in to this
+// middleware.
+func withERPBridgeInternalOrCapabilityAccess(permissionLogger PermissionLogWriter, resolver EffectiveAccessResolver, readiness domain.APIReadiness, permissions ...domain.PermissionCode) gin.HandlerFunc {
+	capabilityAccess := withCapabilityAccess(permissionLogger, resolver, readiness, permissions...)
+	return func(c *gin.Context) {
+		expected := strings.TrimSpace(os.Getenv("ERP_BRIDGE_INTERNAL_TOKEN"))
+		provided := strings.TrimSpace(c.GetHeader(erpBridgeInternalTokenHeader))
+		if expected == "" || provided == "" || !requestRemoteIsLoopback(c.Request.RemoteAddr) ||
+			subtle.ConstantTimeCompare([]byte(expected), []byte(provided)) != 1 {
+			capabilityAccess(c)
+			return
+		}
+
+		meta := domain.NewCapabilityRouteAccessMeta(readiness, permissions...)
+		c.Header(workflowReadinessHeader, string(readiness))
+		codes := make([]string, 0, len(permissions))
+		for _, permission := range permissions {
+			codes = append(codes, string(permission))
+		}
+		c.Header(workflowPermissionsHeader, strings.Join(codes, ","))
+		ctx := domain.WithRouteAccessMeta(c.Request.Context(), meta)
+		c.Request = c.Request.WithContext(ctx)
+		internalActor := domain.RequestActor{
+			Source:   domain.RequestActorSourceSystemFallback,
+			AuthMode: domain.AuthModeDebugHeaderRoleEnforced,
+		}
+		recordRouteAccess(permissionLogger, c, internalActor, meta, true, "same-host ERP Bridge internal credential matched")
+		c.Next()
+	}
+}
+
+func requestRemoteIsLoopback(remoteAddr string) bool {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(remoteAddr))
+	if err != nil {
+		host = strings.Trim(strings.TrimSpace(remoteAddr), "[]")
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func injectRequestActorPlaceholder() gin.HandlerFunc {
@@ -62,8 +168,12 @@ func injectRequestActorWithFallback(resolver RequestActorResolver, enableSystemF
 		}
 
 		bearerToken := parseBearerToken(c.GetHeader(authorizationHeader))
-		if resolver != nil && bearerToken != "" {
-			resolvedActor, appErr := resolver.ResolveRequestActor(c.Request.Context(), bearerToken)
+		if resolver != nil && bearerToken != "" && !deferBearerToDedicatedMachineAuth(c.Request.URL.Path) {
+			ctx := c.Request.Context()
+			if (c.Request.Method == http.MethodPut && c.FullPath() == "/v1/auth/password") || (c.Request.Method == http.MethodPost && (c.FullPath() == "/v1/me/change-password" || c.FullPath() == "/v1/auth/logout")) {
+				ctx = domain.WithPasswordChangeRequest(ctx)
+			}
+			resolvedActor, appErr := resolver.ResolveRequestActor(ctx, bearerToken)
 			if appErr != nil {
 				appErr.TraceID = c.GetString(traceIDKey)
 				c.AbortWithStatusJSON(transportHTTPStatusFromCode(appErr.Code), domain.APIErrorResponse{Error: appErr})
@@ -103,6 +213,12 @@ func injectRequestActorWithFallback(resolver RequestActorResolver, enableSystemF
 
 		c.Next()
 	}
+}
+
+func deferBearerToDedicatedMachineAuth(path string) bool {
+	path = strings.TrimSpace(path)
+	return strings.HasPrefix(path, "/v1/integration/asset-sync/") ||
+		strings.HasPrefix(path, "/api/cost/")
 }
 
 func withAccessMeta(readiness domain.APIReadiness, roles ...domain.Role) gin.HandlerFunc {

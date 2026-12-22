@@ -2,10 +2,12 @@ package asset_center
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"workflow/domain"
 	"workflow/repo"
@@ -13,7 +15,7 @@ import (
 
 const (
 	MaxBatchSearchTerms       = 200
-	batchSearchPageSize       = 80
+	batchSearchPageSize       = 100
 	BatchSearchStatusMatched  = "matched"
 	BatchSearchStatusNotFound = "not_found"
 	BatchSearchStatusError    = "error"
@@ -32,16 +34,19 @@ type BatchSearchResponse struct {
 }
 
 type BatchSearchResult struct {
-	Term       string       `json:"term"`
-	Status     string       `json:"status"`
-	Message    string       `json:"message"`
-	Candidates int          `json:"candidates"`
-	Asset      *AssetDetail `json:"asset,omitempty"`
+	Term          string        `json:"term"`
+	Status        string        `json:"status"`
+	Message       string        `json:"message"`
+	Candidates    int           `json:"candidates"`
+	PackageFolder string        `json:"package_folder,omitempty"`
+	Asset         *AssetDetail  `json:"asset,omitempty"`
+	Assets        []AssetDetail `json:"assets,omitempty"`
 }
 
 type scoredBatchSearchAsset struct {
-	row   *repo.TaskAssetSearchRow
-	score int
+	detail    *AssetDetail
+	score     int
+	createdAt time.Time
 }
 
 func (s *Service) BatchSearch(ctx context.Context, req BatchSearchRequest) (*BatchSearchResponse, *domain.AppError) {
@@ -71,15 +76,7 @@ func (s *Service) BatchSearch(ctx context.Context, req BatchSearchRequest) (*Bat
 }
 
 func (s *Service) batchSearchOne(ctx context.Context, term, formatFilter, assetKind string) BatchSearchResult {
-	rows, _, err := s.searchRepo.Search(ctx, domain.AssetSearchQuery{
-		Keyword:        term,
-		Source:         domain.AssetResourceSourceSystem,
-		Page:           1,
-		Size:           batchSearchPageSize,
-		IsArchived:     domain.AssetArchiveFilterFalse,
-		TaskStatus:     domain.AssetTaskStatusFilterAll,
-		FormatCategory: batchSearchFormatCategory(formatFilter),
-	})
+	rows, err := s.batchSearchRows(ctx, term, formatFilter)
 	if err != nil {
 		return BatchSearchResult{
 			Term:       term,
@@ -98,13 +95,38 @@ func (s *Service) batchSearchOne(ctx context.Context, term, formatFilter, assetK
 		if score <= 0 {
 			continue
 		}
-		candidates = append(candidates, scoredBatchSearchAsset{row: row, score: score})
+		detail := s.buildAssetDetail(row, nil)
+		if detail == nil {
+			continue
+		}
+		candidates = append(candidates, scoredBatchSearchAsset{detail: detail, score: score, createdAt: detail.CreatedAt})
+	}
+	externalRows, externalErr := s.batchSearchExternalRows(ctx, term, formatFilter)
+	if externalErr != nil {
+		return BatchSearchResult{
+			Term:       term,
+			Status:     BatchSearchStatusError,
+			Message:    "搜索失败",
+			Candidates: 0,
+		}
+	}
+	if matchesBatchSearchExternalAssetKind(assetKind) {
+		for _, detail := range externalRows {
+			if !matchesBatchSearchDetailFormat(detail, formatFilter) {
+				continue
+			}
+			score := scoreBatchSearchDetail(detail, term)
+			if score <= 0 {
+				continue
+			}
+			candidates = append(candidates, scoredBatchSearchAsset{detail: detail, score: score, createdAt: detail.UpdatedAt})
+		}
 	}
 	if len(candidates) == 0 {
 		return BatchSearchResult{
 			Term:       term,
 			Status:     BatchSearchStatusNotFound,
-			Message:    batchSearchNoMatchMessage(len(rows), formatFilter, assetKind),
+			Message:    batchSearchNoMatchMessage(len(rows)+len(externalRows), formatFilter, assetKind),
 			Candidates: 0,
 		}
 	}
@@ -112,19 +134,111 @@ func (s *Service) batchSearchOne(ctx context.Context, term, formatFilter, assetK
 		if candidates[i].score != candidates[j].score {
 			return candidates[i].score > candidates[j].score
 		}
-		ai := candidates[i].row.Asset
-		aj := candidates[j].row.Asset
-		if ai == nil || aj == nil {
-			return ai != nil
-		}
-		return ai.CreatedAt.After(aj.CreatedAt)
+		return candidates[i].createdAt.After(candidates[j].createdAt)
 	})
+	candidates = dedupeBatchSearchExternalFileCandidates(candidates)
+	assets := make([]AssetDetail, 0, len(candidates))
+	for _, candidate := range candidates {
+		if candidate.detail == nil {
+			continue
+		}
+		assets = append(assets, *candidate.detail)
+	}
+	if len(assets) == 0 {
+		return BatchSearchResult{
+			Term:       term,
+			Status:     BatchSearchStatusNotFound,
+			Message:    batchSearchNoMatchMessage(len(rows), formatFilter, assetKind),
+			Candidates: 0,
+		}
+	}
 	return BatchSearchResult{
-		Term:       term,
-		Status:     BatchSearchStatusMatched,
-		Message:    "已匹配",
-		Candidates: len(candidates),
-		Asset:      buildAssetDetail(candidates[0].row, nil),
+		Term:          term,
+		Status:        BatchSearchStatusMatched,
+		Message:       "已匹配",
+		Candidates:    len(assets),
+		PackageFolder: batchSearchPackageFolder(candidates, term),
+		Asset:         &assets[0],
+		Assets:        assets,
+	}
+}
+
+func batchSearchPackageFolder(candidates []scoredBatchSearchAsset, term string) string {
+	folder := sanitizeBatchFilename(strings.TrimSpace(term))
+	if folder == "" {
+		return ""
+	}
+	systemByScope := map[string]int{}
+	for _, candidate := range candidates {
+		if candidate.detail == nil {
+			continue
+		}
+		detail := candidate.detail
+		if detail.SourceType == string(domain.AssetResourceSourceExternal) {
+			continue
+		}
+		scope := firstNonEmptyExcelPackage(detail.ScopeSKUCode, detail.SKUCode, detail.PrimarySKUCode)
+		key := strconv.FormatInt(detail.TaskID, 10) + "|" + strings.ToUpper(strings.TrimSpace(scope))
+		systemByScope[key]++
+		if productionPackageSetIntent(detail.FileName, detail.OriginalFilename, detail.ProductName) {
+			return folder
+		}
+	}
+	for _, count := range systemByScope {
+		if count >= 2 {
+			return folder
+		}
+	}
+	return ""
+}
+
+func (s *Service) batchSearchRows(ctx context.Context, term, formatFilter string) ([]*repo.TaskAssetSearchRow, error) {
+	var allRows []*repo.TaskAssetSearchRow
+	for page := 1; ; page++ {
+		rows, total, err := s.searchRepo.Search(ctx, domain.AssetSearchQuery{
+			Keyword:        term,
+			Source:         domain.AssetResourceSourceSystem,
+			Page:           page,
+			Size:           batchSearchPageSize,
+			IsArchived:     domain.AssetArchiveFilterFalse,
+			TaskStatus:     domain.AssetTaskStatusFilterAll,
+			FormatCategory: batchSearchFormatCategory(formatFilter),
+		})
+		if err != nil {
+			return nil, err
+		}
+		allRows = append(allRows, rows...)
+		if len(rows) == 0 || int64(len(allRows)) >= total || len(rows) < batchSearchPageSize {
+			return allRows, nil
+		}
+	}
+}
+
+func (s *Service) batchSearchExternalRows(ctx context.Context, term, formatFilter string) ([]*AssetDetail, error) {
+	return s.batchSearchExternalRowsWithArchive(ctx, term, formatFilter, false)
+}
+
+func (s *Service) batchSearchExternalRowsWithArchive(ctx context.Context, term, formatFilter string, includeOSSArchive bool) ([]*AssetDetail, error) {
+	if s == nil || s.externalSvc == nil || !s.externalSvc.Enabled() {
+		return []*AssetDetail{}, nil
+	}
+	var allRows []*AssetDetail
+	for page := 1; ; page++ {
+		rows, total, appErr := s.searchExternalRows(ctx, domain.AssetSearchQuery{
+			Keyword:                   term,
+			Source:                    domain.AssetResourceSourceExternal,
+			Page:                      page,
+			Size:                      batchSearchPageSize,
+			FormatCategory:            batchSearchFormatCategory(formatFilter),
+			IncludeExternalOSSArchive: includeOSSArchive,
+		})
+		if appErr != nil {
+			return nil, fmt.Errorf("%s: %s", appErr.Code, appErr.Message)
+		}
+		allRows = append(allRows, rows...)
+		if len(rows) == 0 || int64(len(allRows)) >= total || len(rows) < batchSearchPageSize {
+			return allRows, nil
+		}
 	}
 }
 
@@ -145,9 +259,43 @@ func normalizeBatchSearchTerms(raw []string) []string {
 	return terms
 }
 
+func dedupeBatchSearchExternalFileCandidates(candidates []scoredBatchSearchAsset) []scoredBatchSearchAsset {
+	if len(candidates) < 2 {
+		return candidates
+	}
+	seen := map[string]struct{}{}
+	out := make([]scoredBatchSearchAsset, 0, len(candidates))
+	for _, candidate := range candidates {
+		key := batchSearchExternalFileFingerprint(candidate.detail)
+		if key != "" {
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+		}
+		out = append(out, candidate)
+	}
+	return out
+}
+
+func batchSearchExternalFileFingerprint(asset *AssetDetail) string {
+	if asset == nil || asset.SourceType != string(domain.AssetResourceSourceExternal) {
+		return ""
+	}
+	size := int64(0)
+	if asset.FileSize != nil {
+		size = *asset.FileSize
+	}
+	name := strings.ToLower(strings.TrimSpace(firstNonEmptyExcelPackage(asset.FileName, asset.OriginalFilename)))
+	if name == "" || size <= 0 {
+		return ""
+	}
+	return name + "|" + strconv.FormatInt(size, 10)
+}
+
 func normalizeBatchSearchFormat(value string) string {
 	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "jpg_png", "jpg", "png", "webp", "image", "design", "pdf", "archive", "all":
+	case "jpg_png", "jpg", "png", "tif", "webp", "image", "design", "pdf", "archive", "all":
 		return strings.ToLower(strings.TrimSpace(value))
 	default:
 		return "jpg_png"
@@ -159,13 +307,13 @@ func normalizeBatchSearchAssetKind(value string) string {
 	case "auto", "all", "delivery", "reference", "source", "preview", "other":
 		return strings.ToLower(strings.TrimSpace(value))
 	default:
-		return "auto"
+		return "delivery"
 	}
 }
 
 func batchSearchFormatCategory(formatFilter string) domain.AssetFormatCategoryFilter {
 	switch formatFilter {
-	case "jpg_png", "jpg", "png", "webp", "image":
+	case "jpg_png", "jpg", "png", "tif", "webp", "image":
 		return domain.AssetFormatCategoryImage
 	case "design":
 		return domain.AssetFormatCategoryDesign
@@ -197,6 +345,8 @@ func matchesBatchSearchFormat(row *repo.TaskAssetSearchRow, formatFilter string)
 		return ext == "jpg" || mimeType == "image/jpeg"
 	case "png":
 		return ext == "png" || mimeType == "image/png"
+	case "tif":
+		return ext == "tif" || ext == "tiff" || mimeType == "image/tif" || mimeType == "image/tiff"
 	case "webp":
 		return ext == "webp" || mimeType == "image/webp"
 	case "image":
@@ -230,6 +380,15 @@ func matchesBatchSearchAssetKind(row *repo.TaskAssetSearchRow, assetKind string)
 			kind != domain.TaskAssetTypeDesignThumb
 	default:
 		return string(kind) == assetKind
+	}
+}
+
+func matchesBatchSearchExternalAssetKind(assetKind string) bool {
+	switch assetKind {
+	case "reference", "preview", "other":
+		return false
+	default:
+		return true
 	}
 }
 
@@ -286,11 +445,78 @@ func scoreBatchSearchAsset(row *repo.TaskAssetSearchRow, term string) int {
 	return score
 }
 
+func scoreBatchSearchDetail(asset *AssetDetail, term string) int {
+	if asset == nil {
+		return 0
+	}
+	normalizedTerm := strings.ToUpper(strings.TrimSpace(term))
+	if normalizedTerm == "" {
+		return 0
+	}
+	resourceID := strings.ToUpper(strings.TrimSpace(asset.ResourceID))
+	fileName := strings.ToUpper(strings.TrimSpace(asset.FileName + " " + asset.OriginalFilename))
+	originPath := strings.ToUpper(strings.TrimSpace(asset.OriginPath + " " + asset.ProductName))
+
+	score := 0
+	if resourceID == normalizedTerm {
+		score += 110
+	}
+	if fileName != "" && strings.Contains(fileName, normalizedTerm) {
+		score += 100
+		if strings.HasPrefix(fileName, normalizedTerm) {
+			score += 20
+		}
+	}
+	if originPath != "" && strings.Contains(originPath, normalizedTerm) {
+		score += 45
+	}
+	if asset.SourceType == string(domain.AssetResourceSourceExternal) {
+		score += 30
+	}
+	if score == 0 && fileName != "" {
+		score = 1
+	}
+	return score
+}
+
 func batchSearchNoMatchMessage(totalRows int, formatFilter, assetKind string) string {
 	if totalRows == 0 {
 		return "未找到匹配资产"
 	}
 	return "找到了资产，但没有符合当前格式或资源类型筛选的可下载资源"
+}
+
+func matchesBatchSearchDetailFormat(asset *AssetDetail, formatFilter string) bool {
+	if asset == nil {
+		return false
+	}
+	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(firstNonEmptyExcelPackage(asset.FileName, asset.OriginalFilename))), ".")
+	if ext == "jpeg" {
+		ext = "jpg"
+	}
+	mimeType := strings.ToLower(strings.TrimSpace(asset.MimeType))
+	switch formatFilter {
+	case "all":
+		return true
+	case "jpg_png":
+		return ext == "jpg" || ext == "png" || mimeType == "image/jpeg" || mimeType == "image/png"
+	case "jpg":
+		return ext == "jpg" || mimeType == "image/jpeg"
+	case "png":
+		return ext == "png" || mimeType == "image/png"
+	case "webp":
+		return ext == "webp" || mimeType == "image/webp"
+	case "image":
+		return batchSearchImageExt(ext) || strings.HasPrefix(mimeType, "image/")
+	case "design":
+		return batchSearchDesignExt(ext)
+	case "pdf":
+		return ext == "pdf" || mimeType == "application/pdf"
+	case "archive":
+		return batchSearchArchiveExt(ext) || strings.Contains(mimeType, "zip") || strings.Contains(mimeType, "rar") || strings.Contains(mimeType, "7z")
+	default:
+		return true
+	}
 }
 
 func batchSearchImageExt(ext string) bool {

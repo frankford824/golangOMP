@@ -13,26 +13,59 @@ import (
 type costPreviewComputation struct {
 	Response    *domain.CostRulePreviewResponse
 	MatchedRule *domain.CostRule
+	MatchTrace  *domain.CostRuleMatchTrace
 }
 
+const maxAutomaticEstimatedCost = 9999.999
+
 func previewCostRules(req domain.CostRulePreviewRequest, rules []*domain.CostRule) costPreviewComputation {
+	if result, ok := costModelPreview(req, rules); ok {
+		return result
+	}
 	req = withTextDerivedCostRuleDimensions(req)
+	return previewCostRulesResolvedDimensions(req, rules)
+}
+
+func previewCostRulesResolvedDimensions(req domain.CostRulePreviewRequest, rules []*domain.CostRule) costPreviewComputation {
+	if result, ok := costModelPreview(req, rules); ok {
+		return result
+	}
 	sortedRules := make([]*domain.CostRule, 0, len(rules))
+	sampleRules := make([]*domain.CostRule, 0, len(rules))
 	for _, rule := range rules {
 		if rule == nil {
 			continue
 		}
+		if isUncertifiedSampleCostRule(rule) {
+			sampleRules = append(sampleRules, rule)
+			continue
+		}
 		sortedRules = append(sortedRules, rule)
 	}
-	sort.SliceStable(sortedRules, func(i, j int) bool {
-		if sortedRules[i].Priority == sortedRules[j].Priority {
-			if sortedRules[i].RuleVersion == sortedRules[j].RuleVersion {
-				return sortedRules[i].RuleID < sortedRules[j].RuleID
-			}
-			return sortedRules[i].RuleVersion > sortedRules[j].RuleVersion
+	if len(sortedRules) == 0 && len(sampleRules) > 0 {
+		sortCostRules(sampleRules)
+		matched := sampleRules[0]
+		applied := make([]domain.CostRulePreviewMatch, 0, len(sampleRules))
+		for _, rule := range sampleRules {
+			applied = append(applied, *previewMatchFromRule(rule))
 		}
-		return sortedRules[i].Priority < sortedRules[j].Priority
-	})
+		return costPreviewComputation{
+			Response: &domain.CostRulePreviewResponse{
+				MatchedRule:          previewMatchFromRule(matched),
+				MatchedRuleID:        previewMatchRuleID(matched),
+				MatchedRuleVersion:   previewMatchRuleVersion(matched),
+				AppliedRules:         applied,
+				RuleSource:           matched.Source,
+				GovernanceStatus:     previewGovernanceStatus(matched),
+				RequiresManualReview: true,
+				Explanation:          fmt.Sprintf("%s：当前命中的是未核定样例规则（来源 %s），系统已阻止自动写入成本；请人工确认成本或配置正式生产规则。", matched.RuleName, matched.Source),
+				ERPIID:               strings.TrimSpace(req.ERPIID),
+				ProductIID:           strings.TrimSpace(req.ProductIID),
+			},
+			MatchedRule: matched,
+		}
+	}
+	sortCostRules(sortedRules)
 
 	area := previewArea(req)
 	areaThresholdBasis := previewAreaThresholdBasis(req, area)
@@ -69,25 +102,25 @@ func previewCostRules(req domain.CostRulePreviewRequest, rules []*domain.CostRul
 			case area <= 0:
 				manualReview = true
 				applied = append(applied, match)
-				explanations = append(explanations, fmt.Sprintf("%s requires width/height/area input before minimum billable area can be applied", rule.RuleName))
+				explanations = append(explanations, fmt.Sprintf("%s：需要先填写宽、高或面积，才能应用最低计价面积。", rule.RuleName))
 			case area < *rule.MinArea:
 				area = *rule.MinArea
 				applied = append(applied, match)
-				explanations = append(explanations, fmt.Sprintf("%s adjusted billable area to %.4f", rule.RuleName, area))
+				explanations = append(explanations, fmt.Sprintf("%s：本次按最低计价面积 %.4f ㎡计算。", rule.RuleName, area))
 			}
 		case domain.CostRuleTypeFixedUnitPrice:
 			baseCharge, ok := applyFixedUnitPrice(rule, area, quantity)
 			if !ok {
 				manualReview = true
 				applied = append(applied, match)
-				explanations = append(explanations, fmt.Sprintf("%s requires width/height/area input before fixed-price estimation can run", rule.RuleName))
+				explanations = append(explanations, fmt.Sprintf("%s：需要先填写宽、高或面积，才能计算固定单价。", rule.RuleName))
 				continue
 			}
 			estimated += *baseCharge
 			hasFixedUnitPrice = true
 			fixedUnitTaxMultiplier = taxMultiplierOrOne(rule.TaxMultiplier)
 			applied = append(applied, match)
-			explanations = append(explanations, fmt.Sprintf("%s applied fixed price %.3f", rule.RuleName, *baseCharge))
+			explanations = append(explanations, fmt.Sprintf("%s：固定单价部分为 ¥%.3f。", rule.RuleName, *baseCharge))
 		case domain.CostRuleTypeAreaThresholdSurcharge:
 			switch {
 			case rule.AreaThreshold == nil || rule.SurchargeAmount == nil:
@@ -95,7 +128,7 @@ func previewCostRules(req domain.CostRulePreviewRequest, rules []*domain.CostRul
 			case area <= 0 || areaThresholdBasis <= 0:
 				manualReview = true
 				applied = append(applied, match)
-				explanations = append(explanations, fmt.Sprintf("%s requires width/height/area input before threshold surcharge can be evaluated", rule.RuleName))
+				explanations = append(explanations, fmt.Sprintf("%s：需要先填写宽、高或面积，才能判断是否产生小面积附加费。", rule.RuleName))
 			case areaThresholdBasis < *rule.AreaThreshold:
 				extra := (*rule.SurchargeAmount) * area * float64(quantity)
 				if rule.TaxMultiplier != nil && *rule.TaxMultiplier > 0 {
@@ -105,17 +138,17 @@ func previewCostRules(req domain.CostRulePreviewRequest, rules []*domain.CostRul
 				}
 				estimated += extra
 				applied = append(applied, match)
-				explanations = append(explanations, fmt.Sprintf("%s increased unit price by %.3f and applied %.3f because threshold area %.4f < %.4f", rule.RuleName, *rule.SurchargeAmount, extra, areaThresholdBasis, *rule.AreaThreshold))
+				explanations = append(explanations, fmt.Sprintf("%s：单价增加 ¥%.3f，本次附加 ¥%.3f（实际面积 %.4f ㎡，低于 %.4f ㎡阈值）。", rule.RuleName, *rule.SurchargeAmount, extra, areaThresholdBasis, *rule.AreaThreshold))
 			}
 		case domain.CostRuleTypeSpecialProcessPrice:
-			if rule.SpecialProcessPrice != nil && containsProcessKeyword(req.Process, req.Notes, rule.SpecialProcessKeyword) {
+			if rule.SpecialProcessPrice != nil && containsProcessKeyword(req.Process, strings.Join(nonEmptyStrings(req.CategoryCode, req.Notes), " "), rule.SpecialProcessKeyword) {
 				extra := (*rule.SpecialProcessPrice) * float64(quantity)
 				estimated += extra
 				applied = append(applied, match)
-				explanations = append(explanations, fmt.Sprintf("%s added process surcharge %.3f", rule.RuleName, extra))
+				explanations = append(explanations, fmt.Sprintf("%s：特殊工艺附加 ¥%.3f。", rule.RuleName, extra))
 			}
 		case domain.CostRuleTypeSizeBasedFormula:
-			calculated, explanation, ok := applySizeBasedFormula(rule, quantity, req.Process, req.Notes)
+			calculated, explanation, ok := applySizeBasedFormula(rule, area, quantity, req.Process, req.Notes)
 			if ok {
 				estimated += calculated
 				applied = append(applied, match)
@@ -123,23 +156,41 @@ func previewCostRules(req domain.CostRulePreviewRequest, rules []*domain.CostRul
 			} else {
 				manualReview = true
 				applied = append(applied, match)
-				explanations = append(explanations, fmt.Sprintf("%s requires manual review because the size-based formula skeleton is not fully executable yet", rule.RuleName))
+				explanations = append(explanations, fmt.Sprintf("%s：当前尺寸公式还不能自动完成计算，需要人工确认。", rule.RuleName))
 			}
 		case domain.CostRuleTypeManualQuote:
 			manualReview = true
 			applied = append(applied, match)
-			explanations = append(explanations, fmt.Sprintf("%s is marked as manual_quote", rule.RuleName))
+			explanations = append(explanations, fmt.Sprintf("%s：此规则要求人工报价。", rule.RuleName))
 		}
 	}
-
+	if !hasFixedUnitPrice {
+		onlyExtras := true
+		for _, r := range sortedRules {
+			if r.RuleType == domain.CostRuleTypeSizeBasedFormula {
+				onlyExtras = false
+			}
+		}
+		if onlyExtras {
+			manualReview = true
+			explanations = append(explanations, "缺少基础计价规则，不能只把工艺附加费当作完整成本")
+		}
+	}
+	blockedByAmountGuard := estimated > maxAutomaticEstimatedCost
+	if blockedByAmountGuard {
+		manualReview = true
+		explanations = append(explanations, fmt.Sprintf("试算金额 ¥%.3f 超过自动写入上限 ¥10,000，已转人工复核，未写入自动成本。", estimated))
+	}
 	var estimatedPtr *float64
-	if len(applied) > 0 && (!manualReview || estimated > 0) {
+	// A partial number is unsafe when a required input is missing. For example,
+	// a punched PP-sticker without area must not persist only the punching fee.
+	if len(applied) > 0 && !manualReview && !blockedByAmountGuard {
 		estimatedCopy := roundCostAmount(estimated)
 		estimatedPtr = &estimatedCopy
 	}
 	if len(applied) == 0 {
 		manualReview = true
-		explanations = append(explanations, "No active cost rule matched the requested category and input snapshot.")
+		explanations = append(explanations, "没有找到可用于当前款式和输入条件的成本规则，需要人工确认。")
 	}
 
 	return costPreviewComputation{
@@ -153,9 +204,31 @@ func previewCostRules(req domain.CostRulePreviewRequest, rules []*domain.CostRul
 			GovernanceStatus:     previewGovernanceStatus(matchedRule),
 			RequiresManualReview: manualReview,
 			Explanation:          strings.Join(explanations, " "),
+			ERPIID:               strings.TrimSpace(req.ERPIID),
+			ProductIID:           strings.TrimSpace(req.ProductIID),
 		},
 		MatchedRule: matchedRule,
 	}
+}
+
+func sortCostRules(rules []*domain.CostRule) {
+	sort.SliceStable(rules, func(i, j int) bool {
+		if rules[i].Priority == rules[j].Priority {
+			if rules[i].RuleVersion == rules[j].RuleVersion {
+				return rules[i].RuleID < rules[j].RuleID
+			}
+			return rules[i].RuleVersion > rules[j].RuleVersion
+		}
+		return rules[i].Priority < rules[j].Priority
+	})
+}
+
+func isUncertifiedSampleCostRule(rule *domain.CostRule) bool {
+	if rule == nil {
+		return false
+	}
+	source := strings.ToLower(strings.TrimSpace(rule.Source))
+	return strings.HasSuffix(source, "_sample") || strings.HasPrefix(source, "sample_")
 }
 
 func roundCostAmount(value float64) float64 {
@@ -170,17 +243,35 @@ func taxMultiplierOrOne(value *float64) float64 {
 }
 
 func withTextDerivedCostRuleDimensions(req domain.CostRulePreviewRequest) domain.CostRulePreviewRequest {
-	if req.Area != nil || (req.Width != nil && req.Height != nil) {
-		return req
-	}
-	extracted := extractCostDimensionsFromText(strings.Join(nonEmptyStrings(req.Process, req.Notes), " "))
-	if req.Width == nil {
+	extracted := extractCostDimensionsFromText(req.Notes)
+	if extracted.WidthM != nil {
 		req.Width = cloneFloat64Ptr(extracted.WidthM)
 	}
-	if req.Height == nil {
+	if extracted.HeightM != nil {
 		req.Height = cloneFloat64Ptr(extracted.HeightM)
 	}
-	if req.Area == nil {
+	if extracted.AreaM2 != nil {
+		// For box/layout work, an explicitly supplied area is the billable total.
+		// Product text commonly contains only one-face dimensions (for example,
+		// 30x30cm), so those dimensions must not overwrite a positive total area.
+		// Flat products keep the existing text-first behavior that corrects stale
+		// numeric payloads from older task records.
+		if req.Area == nil || *req.Area <= 0 || !costPreviewUsesBillableAreaForThreshold(req) {
+			req.Area = cloneFloat64Ptr(extracted.AreaM2)
+		}
+	}
+	return req
+}
+
+func withMissingTextDerivedCostRuleDimensions(req domain.CostRulePreviewRequest) domain.CostRulePreviewRequest {
+	extracted := extractCostDimensionsFromText(req.Notes)
+	if (req.Width == nil || *req.Width <= 0) && extracted.WidthM != nil {
+		req.Width = cloneFloat64Ptr(extracted.WidthM)
+	}
+	if (req.Height == nil || *req.Height <= 0) && extracted.HeightM != nil {
+		req.Height = cloneFloat64Ptr(extracted.HeightM)
+	}
+	if (req.Area == nil || *req.Area <= 0) && extracted.AreaM2 != nil {
 		req.Area = cloneFloat64Ptr(extracted.AreaM2)
 	}
 	return req

@@ -2,13 +2,18 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
+	"github.com/redis/go-redis/v9"
 
 	"workflow/domain"
 	"workflow/repo"
@@ -17,6 +22,8 @@ import (
 type ProductManagementService interface {
 	List(ctx context.Context, filter repo.ProductManagementListFilter) ([]*domain.ProductManagementRecord, domain.PaginationMeta, *domain.AppError)
 	ListComboTree(ctx context.Context, filter repo.ProductManagementListFilter) (*domain.ProductManagementComboTreeResponse, *domain.AppError)
+	CostDashboard(ctx context.Context) (*domain.ProductCostDashboardResponse, *domain.AppError)
+	ReconcileCost(ctx context.Context, recordID int64) (*domain.ProductCostReconciliation, *domain.AppError)
 	GetByTaskID(ctx context.Context, taskID int64) ([]*domain.ProductManagementRecord, *domain.AppError)
 	ListImageCandidates(ctx context.Context, actor domain.RequestActor, recordID int64) ([]*domain.ProductManagementImageCandidate, *domain.AppError)
 	ReparseImage(ctx context.Context, actor domain.RequestActor, recordID int64) (*domain.ProductManagementRecord, *domain.AppError)
@@ -32,31 +39,47 @@ type ProductManagementService interface {
 
 type ProductManagementServiceOption func(*productManagementService)
 
+type productManagementFinalizedResourceRepo interface {
+	ListFlatResourceItems(ctx context.Context, params domain.ResourceGroupListParams) ([]domain.FlatResourceItem, int64, error)
+}
+
 type productManagementService struct {
-	records      repo.ProductManagementRepo
-	taskAssets   repo.TaskAssetRepo
-	assetSearch  repo.TaskAssetSearchRepo
-	taskEvents   repo.TaskEventRepo
-	skuCombos    repo.SKUComboRepo
-	txRunner     repo.TxRunner
-	erpBridge    ERPBridgeService
-	ossDirect    *OSSDirectService
-	uploadClient UploadServiceClient
-	imageProxy   *ERPImageProxySigner
-	now          func() time.Time
-	refreshEvery time.Duration
-	refreshMu    sync.Mutex
-	lastRefresh  time.Time
+	records                        repo.ProductManagementRepo
+	taskAssets                     repo.TaskAssetRepo
+	assetSearch                    repo.TaskAssetSearchRepo
+	finalizedResources             productManagementFinalizedResourceRepo
+	erpSetResources                productManagementERPSetResources
+	erpSetRenderSlot               chan struct{}
+	taskEvents                     repo.TaskEventRepo
+	skuCombos                      repo.SKUComboRepo
+	costRuns                       repo.CostRecalculationRunRepo
+	txRunner                       repo.TxRunner
+	erpBridge                      ERPBridgeService
+	ossDirect                      *OSSDirectService
+	uploadClient                   UploadServiceClient
+	imageProxy                     *ERPImageProxySigner
+	imagePublications              *ERPProductImages
+	notifications                  taskNotificationService
+	cache                          productManagementCache
+	now                            func() time.Time
+	refreshEvery                   time.Duration
+	costDashboardCacheTTL          time.Duration
+	costLegacyAliasFallbackEnabled bool
+	refreshMu                      sync.Mutex
+	lastRefresh                    time.Time
 }
 
 func NewProductManagementService(records repo.ProductManagementRepo, taskAssets repo.TaskAssetRepo, assetSearch repo.TaskAssetSearchRepo, txRunner repo.TxRunner, opts ...ProductManagementServiceOption) ProductManagementService {
 	s := &productManagementService{
-		records:      records,
-		taskAssets:   taskAssets,
-		assetSearch:  assetSearch,
-		txRunner:     txRunner,
-		now:          time.Now,
-		refreshEvery: 30 * time.Second,
+		records:                        records,
+		taskAssets:                     taskAssets,
+		erpSetRenderSlot:               make(chan struct{}, 1),
+		assetSearch:                    assetSearch,
+		txRunner:                       txRunner,
+		now:                            time.Now,
+		refreshEvery:                   30 * time.Second,
+		costDashboardCacheTTL:          5 * time.Minute,
+		costLegacyAliasFallbackEnabled: true,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -85,6 +108,19 @@ func WithProductManagementERPImageProxy(imageProxy *ERPImageProxySigner) Product
 	}
 }
 
+func WithProductManagementERPImagePublications(images *ERPProductImages) ProductManagementServiceOption {
+	return func(s *productManagementService) {
+		s.imagePublications = images
+	}
+}
+
+func WithProductManagementFinalizedResources(resources productManagementFinalizedResourceRepo) ProductManagementServiceOption {
+	return func(s *productManagementService) {
+		s.finalizedResources = resources
+		s.erpSetResources, _ = resources.(productManagementERPSetResources)
+	}
+}
+
 func WithProductManagementTaskEventRepo(taskEvents repo.TaskEventRepo) ProductManagementServiceOption {
 	return func(s *productManagementService) {
 		s.taskEvents = taskEvents
@@ -94,6 +130,36 @@ func WithProductManagementTaskEventRepo(taskEvents repo.TaskEventRepo) ProductMa
 func WithProductManagementSKUComboRepo(skuCombos repo.SKUComboRepo) ProductManagementServiceOption {
 	return func(s *productManagementService) {
 		s.skuCombos = skuCombos
+	}
+}
+
+func WithProductManagementNotificationService(notifications taskNotificationService) ProductManagementServiceOption {
+	return func(s *productManagementService) {
+		s.notifications = notifications
+	}
+}
+
+type productManagementCache interface {
+	Get(context.Context, string) *redis.StringCmd
+	Set(context.Context, string, interface{}, time.Duration) *redis.StatusCmd
+	Del(context.Context, ...string) *redis.IntCmd
+}
+
+func WithProductManagementRedis(cache productManagementCache) ProductManagementServiceOption {
+	return func(s *productManagementService) {
+		s.cache = cache
+	}
+}
+
+func WithProductManagementCostRecalculationRunRepo(costRuns repo.CostRecalculationRunRepo) ProductManagementServiceOption {
+	return func(s *productManagementService) {
+		s.costRuns = costRuns
+	}
+}
+
+func WithProductManagementCostLegacyAliasFallbackEnabled(enabled bool) ProductManagementServiceOption {
+	return func(s *productManagementService) {
+		s.costLegacyAliasFallbackEnabled = enabled
 	}
 }
 
@@ -121,7 +187,7 @@ func (s *productManagementService) ListComboTree(ctx context.Context, filter rep
 		return nil, appErr
 	}
 	groups := s.productManagementComboGroups(ctx, items)
-	if displayScope == "single" {
+	if displayScope == "single" || hasExactProductManagementIdentifier(items, filter.Keyword) {
 		groups = productManagementSingleGroups(items)
 	}
 	summary, appErr := s.productManagementComboSyncSummary(ctx)
@@ -136,6 +202,158 @@ func (s *productManagementService) ListComboTree(ctx context.Context, filter rep
 	}, nil
 }
 
+func (s *productManagementService) CostDashboard(ctx context.Context) (*domain.ProductCostDashboardResponse, *domain.AppError) {
+	if cached, ok := s.getCostDashboardCache(ctx); ok {
+		return cached, nil
+	}
+	if appErr := s.refreshReadModel(ctx); appErr != nil {
+		return nil, appErr
+	}
+	result, err := s.records.CostDashboard(ctx)
+	if err != nil {
+		return nil, infraAppError("get product cost dashboard", err)
+	}
+	s.decorateCostDashboardPolicy(result)
+	s.setCostDashboardCache(ctx, result)
+	return result, nil
+}
+
+func (s *productManagementService) ReconcileCost(ctx context.Context, recordID int64) (*domain.ProductCostReconciliation, *domain.AppError) {
+	if recordID <= 0 {
+		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "product management record id must be positive", nil)
+	}
+	record, err := s.records.GetByID(ctx, recordID)
+	if errors.Is(err, repo.ErrNotFound) || record == nil {
+		return nil, domain.ErrNotFound
+	}
+	if err != nil {
+		return nil, infraAppError("get product cost reconciliation record", err)
+	}
+	checkedAt := s.now().UTC()
+	result := &domain.ProductCostReconciliation{
+		ProductManagementRecordID: record.ID,
+		SKUCode:                   strings.TrimSpace(record.SKUCode),
+		SystemCostPrice:           cloneFloat64Ptr(record.CostPrice),
+		Status:                    domain.ProductCostReconciliationUnavailable,
+		CheckedAt:                 checkedAt,
+		Message:                   "ERP 实际成本暂不可核对",
+		SystemTrace:               cloneProductManagementCostTrace(record.CostTrace),
+	}
+	if s.erpBridge == nil {
+		result.Message = "ERP 成本核对服务未配置；系统计算成本未被修改"
+		return result, nil
+	}
+	if result.SKUCode == "" {
+		result.Message = "当前记录缺少 SKU 编码，无法读取 ERP 实际成本"
+		return result, nil
+	}
+	product, appErr := s.erpBridge.GetProductByID(ctx, result.SKUCode)
+	if appErr != nil || product == nil {
+		if appErr != nil && strings.TrimSpace(appErr.Message) != "" {
+			result.Message = "ERP 实际成本读取失败：" + strings.TrimSpace(appErr.Message)
+		} else {
+			result.Message = "ERP 未返回该 SKU；系统计算成本未被修改"
+		}
+		return result, nil
+	}
+	result.ERPCostPrice = cloneFloat64Ptr(product.CostPrice)
+	result.ERPProductIID = strings.TrimSpace(product.IID)
+	result.ERPProductName = strings.TrimSpace(firstNonEmptyString(product.ProductName, product.Name))
+	switch {
+	case result.SystemCostPrice == nil && result.ERPCostPrice == nil:
+		result.Status = domain.ProductCostReconciliationSystemMissing
+		result.Message = "系统与 ERP 均没有成本，需先补齐计价输入或人工成本"
+	case result.SystemCostPrice == nil:
+		result.Status = domain.ProductCostReconciliationSystemMissing
+		result.Message = "ERP 已有实际成本，但系统没有可解释的成本快照"
+	case result.ERPCostPrice == nil:
+		result.Status = domain.ProductCostReconciliationERPMissing
+		result.Message = "系统已有计算成本，但 ERP 未返回成本"
+	default:
+		delta := *result.ERPCostPrice - *result.SystemCostPrice
+		result.CostDelta = &delta
+		if math.Abs(delta) <= productManagementERPBaseCostTolerance {
+			result.Status = domain.ProductCostReconciliationMatched
+			result.Message = "系统计算成本与 ERP 实际成本一致"
+		} else {
+			result.Status = domain.ProductCostReconciliationMismatch
+			result.Message = "ERP 实际成本与系统计算成本不一致；两边均保留，不会被本次核对静默覆盖"
+		}
+	}
+	return result, nil
+}
+
+func cloneProductManagementCostTrace(trace *domain.ProductManagementCostTrace) *domain.ProductManagementCostTrace {
+	if trace == nil {
+		return nil
+	}
+	copied := *trace
+	copied.InputSnapshot = append(json.RawMessage(nil), trace.InputSnapshot...)
+	copied.CalculationSnapshot = append(json.RawMessage(nil), trace.CalculationSnapshot...)
+	return &copied
+}
+
+func (s *productManagementService) decorateCostDashboardPolicy(result *domain.ProductCostDashboardResponse) {
+	if result == nil {
+		return
+	}
+	result.LegacyFallbackEnabled = s.costLegacyAliasFallbackEnabled
+	if s.costLegacyAliasFallbackEnabled {
+		result.LegacyFallbackMode = "warn"
+		result.LegacyFallbackWarning = "未关联款式仍会按名称猜价，请优先把款式关联到定价规则，降低后续成本偏差。"
+	} else {
+		result.LegacyFallbackMode = "disabled"
+		result.LegacyFallbackWarning = "未关联款式猜价已关闭，未关联记录会进入算不出来的成本问题。"
+	}
+}
+
+func (s *productManagementService) getCostDashboardCache(ctx context.Context) (*domain.ProductCostDashboardResponse, bool) {
+	if s.cache == nil {
+		return nil, false
+	}
+	raw, err := s.cache.Get(ctx, s.costDashboardCacheKey()).Bytes()
+	if err != nil {
+		return nil, false
+	}
+	var cached domain.ProductCostDashboardResponse
+	if err := json.Unmarshal(raw, &cached); err != nil {
+		return nil, false
+	}
+	return &cached, true
+}
+
+func (s *productManagementService) setCostDashboardCache(ctx context.Context, result *domain.ProductCostDashboardResponse) {
+	if s.cache == nil || result == nil || s.costDashboardCacheTTL <= 0 {
+		return
+	}
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return
+	}
+	_ = s.cache.Set(ctx, s.costDashboardCacheKey(), raw, s.costDashboardCacheTTL).Err()
+}
+
+func (s *productManagementService) invalidateCostDashboardCache(ctx context.Context) {
+	invalidateProductManagementCostDashboardCache(ctx, s.cache)
+}
+
+func invalidateProductManagementCostDashboardCache(ctx context.Context, cache productManagementCache) {
+	if cache == nil {
+		return
+	}
+	_ = cache.Del(ctx,
+		"omp:perf:product-management:cost-dashboard:v1:legacy=true",
+		"omp:perf:product-management:cost-dashboard:v1:legacy=false",
+	).Err()
+}
+
+func (s *productManagementService) costDashboardCacheKey() string {
+	if s.costLegacyAliasFallbackEnabled {
+		return "omp:perf:product-management:cost-dashboard:v1:legacy=true"
+	}
+	return "omp:perf:product-management:cost-dashboard:v1:legacy=false"
+}
+
 func (s *productManagementService) listComboTreeByComboGroups(ctx context.Context, filter repo.ProductManagementListFilter) (*domain.ProductManagementComboTreeResponse, *domain.AppError) {
 	if appErr := s.refreshReadModel(ctx); appErr != nil {
 		return nil, appErr
@@ -144,8 +362,6 @@ func (s *productManagementService) listComboTreeByComboGroups(ctx context.Contex
 	if appErr != nil {
 		return nil, appErr
 	}
-	actor, _ := domain.RequestActorFromContext(ctx)
-	s.decorateRecords(ctx, actor, items)
 	groups := s.productManagementComboGroups(ctx, items)
 	comboGroups := make([]domain.ProductManagementComboGroup, 0, len(groups))
 	for _, group := range groups {
@@ -156,6 +372,8 @@ func (s *productManagementService) listComboTreeByComboGroups(ctx context.Contex
 	page, pageSize := normalizeProductManagementPage(filter.Page, filter.PageSize)
 	pagedGroups := paginateProductManagementComboGroups(comboGroups, page, pageSize)
 	data := productManagementRecordsFromComboGroups(pagedGroups)
+	actor, _ := domain.RequestActorFromContext(ctx)
+	s.decorateRecords(ctx, actor, data)
 	summary, appErr := s.productManagementComboSyncSummary(ctx)
 	if appErr != nil {
 		return nil, appErr
@@ -216,6 +434,54 @@ func (s *productManagementService) GetByTaskID(ctx context.Context, taskID int64
 	actor, _ := domain.RequestActorFromContext(ctx)
 	s.decorateRecords(ctx, actor, items)
 	return items, nil
+}
+
+// GetByTaskIDs is consumed by the task-resource read model. Production uses
+// the repository batch path; the fallback keeps test doubles and alternative
+// repositories functional without turning the resource list into a hard
+// dependency on a concrete MySQL implementation.
+func (s *productManagementService) GetByTaskIDs(ctx context.Context, taskIDs []int64) ([]*domain.ProductManagementRecord, *domain.AppError) {
+	ids := uniqueProductManagementTaskIDs(taskIDs)
+	if len(ids) == 0 {
+		return []*domain.ProductManagementRecord{}, nil
+	}
+	var (
+		items []*domain.ProductManagementRecord
+		err   error
+	)
+	if batch, ok := s.records.(interface {
+		GetByTaskIDs(context.Context, []int64) ([]*domain.ProductManagementRecord, error)
+	}); ok {
+		items, err = batch.GetByTaskIDs(ctx, ids)
+	} else {
+		for _, taskID := range ids {
+			var taskItems []*domain.ProductManagementRecord
+			taskItems, err = s.records.GetByTaskID(ctx, taskID)
+			if err != nil {
+				break
+			}
+			items = append(items, taskItems...)
+		}
+	}
+	if err != nil {
+		return nil, infraAppError("list task product profiles", err)
+	}
+	return items, nil
+}
+func uniqueProductManagementTaskIDs(values []int64) []int64 {
+	seen := make(map[int64]struct{}, len(values))
+	items := make([]int64, 0, len(values))
+	for _, value := range values {
+		if value <= 0 {
+			continue
+		}
+		if _, ok := seen[value]; ok {
+			continue
+		}
+		seen[value] = struct{}{}
+		items = append(items, value)
+	}
+	return items
 }
 
 func (s *productManagementService) ListImageCandidates(ctx context.Context, actor domain.RequestActor, recordID int64) ([]*domain.ProductManagementImageCandidate, *domain.AppError) {
@@ -369,51 +635,95 @@ func (s *productManagementService) AutoSyncImagesAfterTaskClosed(ctx context.Con
 		return nil
 	}
 	assetsByTaskID := make(map[int64][]*domain.TaskAsset)
+	var retry *domain.AppError
 	for _, record := range records {
 		if record == nil || strings.TrimSpace(record.SKUCode) == "" {
 			continue
 		}
-		patch := s.autoImagePatchWithCache(ctx, record, assetsByTaskID)
-		if patch.ImageSource == domain.ProductManagementImageSourceDelivery {
-			patch.ImageSource = domain.ProductManagementImageSourceAutoOnClose
-			patch.ImageSyncSource = domain.ProductManagementImageSourceAutoOnClose
+		if manualImage(record) {
+			continue
 		}
-		if patch.ImageSource == domain.ProductManagementImageSourceMissing {
-			patch.ImageSyncStatus = domain.ProductManagementERPSyncStatusWaitingImage
-			if err := s.txRunner.RunInTx(ctx, func(tx repo.Tx) error {
-				if err := s.records.UpdateImage(ctx, tx, record.ID, patch); err != nil {
-					return err
-				}
-				return s.appendProductManagementTaskEvent(ctx, tx, record.TaskID, domain.TaskEventERPImageAwaitingUpload, actorID,
-					fmt.Sprintf("未找到最终成品图，SKU %s 待人工上传 ERP 商品图", strings.TrimSpace(record.SKUCode)),
-					record, patch.ImageMissingReason)
-			}); err != nil {
-				return infraAppError("mark product management image awaiting upload", err)
+		if s.imagePublications != nil {
+			sku := strings.TrimSpace(record.SKUCode)
+			current, e := s.imagePublications.current(ctx, sku)
+			if e != nil {
+				retry = infraAppError("check existing ERP image before finalization", e)
+				continue
 			}
-			continue
+			allowed, e := s.imagePublications.allowFinalImage(ctx, taskID, sku, current)
+			if e != nil {
+				retry = infraAppError("verify existing ERP image owner", e)
+				continue
+			}
+			if !allowed {
+				continue
+			}
 		}
-		patch.ImageSyncStatus = domain.ProductManagementERPSyncStatusSyncing
-		if err := s.txRunner.RunInTx(ctx, func(tx repo.Tx) error {
-			return s.records.UpdateImage(ctx, tx, record.ID, patch)
-		}); err != nil {
-			return infraAppError("prepare closed task erp image sync", err)
+		var imageErr *domain.AppError
+		group, groupErr := s.erpImageSetForRecord(ctx, record)
+		switch {
+		case groupErr != nil:
+			imageErr = domain.NewAppError(domain.ErrCodeInvalidStateTransition, "套装图片未同步："+groupErr.Error(), nil)
+		case group != nil:
+			now := s.now()
+			if err := s.txRunner.RunInTx(ctx, func(tx repo.Tx) error {
+				return s.records.UpdateImageSyncStatus(ctx, tx, record.ID, repo.ProductManagementSyncPatch{
+					ImageStatus:       domain.ProductManagementERPSyncStatusSyncing,
+					LastERPCheckedAt:  &now,
+					SyncCooldownUntil: record.SyncCooldownUntil,
+				})
+			}); err != nil {
+				return infraAppError("prepare closed task ERP set image sync", err)
+			}
+			imageErr = s.syncFinalizedERPImageSet(ctx, record, group)
+		default:
+			candidates, candidateErr := s.finalizedImageCandidatesForRecord(ctx, record, assetsByTaskID)
+			if candidateErr != nil {
+				return infraAppError("resolve finalized product image for closed task", candidateErr)
+			}
+			patch := imagePatchFromCandidate(firstProductManagementImageCandidate(candidates))
+			if patch.ImageSource == domain.ProductManagementImageSourceDelivery {
+				patch.ImageSource = domain.ProductManagementImageSourceAutoOnClose
+				patch.ImageSyncSource = domain.ProductManagementImageSourceAutoOnClose
+			}
+			if patch.ImageSource == domain.ProductManagementImageSourceMissing {
+				patch.ImageSyncStatus = domain.ProductManagementERPSyncStatusWaitingImage
+				if err := s.txRunner.RunInTx(ctx, func(tx repo.Tx) error {
+					if err := s.records.UpdateImage(ctx, tx, record.ID, patch); err != nil {
+						return err
+					}
+					return s.appendProductManagementTaskEvent(ctx, tx, record.TaskID, domain.TaskEventERPImageAwaitingUpload, actorID,
+						fmt.Sprintf("未找到最终成品图，SKU %s 待人工上传 ERP 商品图", strings.TrimSpace(record.SKUCode)),
+						record, patch.ImageMissingReason)
+				}); err != nil {
+					return infraAppError("mark product management image awaiting upload", err)
+				}
+				continue
+			}
+			patch.ImageSyncStatus = domain.ProductManagementERPSyncStatusSyncing
+			if err := s.txRunner.RunInTx(ctx, func(tx repo.Tx) error {
+				return s.records.UpdateImage(ctx, tx, record.ID, patch)
+			}); err != nil {
+				return infraAppError("prepare closed task erp image sync", err)
+			}
+			record.ImageSource = patch.ImageSource
+			record.ImageSelectionMode = patch.ImageSelectionMode
+			record.ImageAssetID = patch.ImageAssetID
+			record.ImageAssetVersionID = patch.ImageAssetVersionID
+			record.ImageFilename = patch.ImageFilename
+			record.ImageMimeType = patch.ImageMimeType
+			record.ImageMissingReason = patch.ImageMissingReason
+			record.ImageSyncSource = patch.ImageSyncSource
+			record.ImageSyncStatus = patch.ImageSyncStatus
+			if s.erpBridge == nil {
+				msg := "ERP 图片同步服务未配置，可稍后手动重试"
+				s.markProductManagementImageSyncFailed(ctx, record, msg)
+				_ = s.appendProductManagementTaskEventInTx(ctx, record, domain.TaskEventERPImageAutoSyncFailed, actorID, fmt.Sprintf("ERP 图片自动同步失败：SKU %s，%s", strings.TrimSpace(record.SKUCode), msg), msg)
+				continue
+			}
+			imageErr = s.syncImageRecordToERP(ctx, record)
 		}
-		record.ImageSource = patch.ImageSource
-		record.ImageSelectionMode = patch.ImageSelectionMode
-		record.ImageAssetID = patch.ImageAssetID
-		record.ImageAssetVersionID = patch.ImageAssetVersionID
-		record.ImageFilename = patch.ImageFilename
-		record.ImageMimeType = patch.ImageMimeType
-		record.ImageMissingReason = patch.ImageMissingReason
-		record.ImageSyncSource = patch.ImageSyncSource
-		record.ImageSyncStatus = patch.ImageSyncStatus
-		if s.erpBridge == nil {
-			msg := "ERP 图片同步服务未配置，可稍后手动重试"
-			s.markProductManagementImageSyncFailed(ctx, record, msg)
-			_ = s.appendProductManagementTaskEventInTx(ctx, record, domain.TaskEventERPImageAutoSyncFailed, actorID, fmt.Sprintf("ERP 图片自动同步失败：SKU %s，%s", strings.TrimSpace(record.SKUCode), msg), msg)
-			continue
-		}
-		if appErr := s.syncImageRecordToERP(ctx, record); appErr != nil {
+		if appErr := imageErr; appErr != nil {
 			msg := truncateProductManagementSyncError(appErr.Message)
 			if isProductManagementERPImageSyncRetryable(appErr) {
 				s.markProductManagementImageSyncRetrying(ctx, record, msg)
@@ -426,7 +736,7 @@ func (s *productManagementService) AutoSyncImagesAfterTaskClosed(ctx context.Con
 		s.markProductManagementImageSyncSucceeded(ctx, record)
 		_ = s.appendProductManagementTaskEventInTx(ctx, record, domain.TaskEventERPImageAutoSynced, actorID, fmt.Sprintf("ERP 图片已自动同步：SKU %s", strings.TrimSpace(record.SKUCode)), domain.ProductManagementImageSourceLabel(record.ImageSource))
 	}
-	return nil
+	return retry
 }
 
 func (s *productManagementService) queueProductManagementSync(ctx context.Context, actor domain.RequestActor, recordID int64, force bool, scope string) (*domain.ProductManagementRecord, *domain.AppError) {
@@ -487,6 +797,11 @@ func (s *productManagementService) refreshReadModel(ctx context.Context) *domain
 		return infraAppError("refresh product management read model", err)
 	}
 	s.lastRefresh = now
+	// Intentionally do NOT invalidate the cost dashboard cache here. This is the
+	// throttled (30s) background refresh triggered by ordinary product-center
+	// traffic; invalidating on every refresh would defeat the 5-minute weakly
+	// consistent cache. Cache invalidation stays on cost recalculation apply,
+	// where the underlying dashboard facts actually change.
 	return nil
 }
 
@@ -541,7 +856,15 @@ func (s *productManagementService) syncBaseRecordToERP(ctx context.Context, reco
 	if strings.TrimSpace(record.SKUCode) == "" {
 		return domain.NewAppError(domain.ErrCodeInvalidRequest, "SKU is required for ERP product sync", nil)
 	}
-	productName := firstNonEmptyString(strings.TrimSpace(record.ProductName), strings.TrimSpace(record.SKUCode))
+	review, manual := false, false
+	if record.CostTrace != nil {
+		review = record.CostTrace.RequiresManualReview
+		manual = record.CostTrace.ManualCostOverride
+	}
+	productName := truncateERPShortName(
+		firstNonEmptyString(strings.TrimSpace(record.ProductName), strings.TrimSpace(record.SKUCode)),
+		ERPProductNameMaxLength,
+	)
 	productIID := firstNonEmptyString(strings.TrimSpace(record.ERPIID), strings.TrimSpace(record.ProductIID))
 	shortName := productManagementERPShortName(productName, productIID, record.SKUCode)
 	payload := domain.ERPProductUpsertPayload{
@@ -560,12 +883,16 @@ func (s *productManagementService) syncBaseRecordToERP(ctx context.Context, reco
 			Remark: "产品管理同步 ERP 基础资料",
 		},
 	}
-	if record.CostPrice != nil && *record.CostPrice > 0 {
-		cost := *record.CostPrice
-		payload.CostPrice = &cost
+	payload.CostPrice = confirmedERPCostPrice(record.CostPrice, review, manual)
+	_, upsertErr := s.erpBridge.UpsertProduct(ctx, payload)
+	readbackErr := s.verifyERPBaseReadback(ctx, record, payload)
+	if readbackErr == nil {
+		return nil
 	}
-	_, appErr := s.erpBridge.UpsertProduct(ctx, payload)
-	return appErr
+	if upsertErr != nil {
+		return upsertErr
+	}
+	return readbackErr
 }
 
 func (s *productManagementService) syncImageRecordToERP(ctx context.Context, record *domain.ProductManagementRecord) *domain.AppError {
@@ -576,16 +903,72 @@ func (s *productManagementService) syncImageRecordToERP(ctx context.Context, rec
 	if skuCode == "" {
 		return domain.NewAppError(domain.ErrCodeInvalidRequest, "SKU is required for ERP image sync", nil)
 	}
+	group, err := s.erpImageSetForRecord(ctx, record)
+	if err != nil {
+		return domain.NewAppError(domain.ErrCodeInvalidStateTransition, "套装图片未同步："+err.Error(), nil)
+	}
+	if group != nil {
+		return s.syncFinalizedERPImageSet(ctx, record, group)
+	}
+	if productManagementImageSourceRequiresFinalized(record.ImageSource) {
+		candidates, err := s.finalizedImageCandidatesForRecord(ctx, record, nil)
+		if err != nil {
+			return infraAppError("resolve finalized product image for ERP sync", err)
+		}
+		candidate := firstProductManagementImageCandidate(candidates)
+		if candidate == nil {
+			return domain.NewAppError(domain.ErrCodeInvalidStateTransition, "当前 SKU 尚无已定稿成品图，ERP 图片同步已阻止", nil)
+		}
+		patch := imagePatchFromCandidate(candidate)
+		if productManagementImagePatchChanged(record, patch) {
+			if s.txRunner == nil {
+				return domain.NewAppError(domain.ErrCodeInternalError, "ERP 图片权威版本无法保存", nil)
+			}
+			if err := s.txRunner.RunInTx(ctx, func(tx repo.Tx) error {
+				return s.records.UpdateImage(ctx, tx, record.ID, patch)
+			}); err != nil {
+				return infraAppError("persist finalized product image before ERP sync", err)
+			}
+			applyProductManagementImagePatch(record, patch)
+		}
+	}
 	imageURL, appErr := s.resolveERPImageURL(ctx, record)
 	if appErr != nil {
 		return appErr
 	}
-	productIID, lookupErr := s.resolveProductManagementStyleIID(ctx, record)
+	if s.imagePublications != nil {
+		var automaticTaskID int64
+		if !manualImage(record) && record.ImageSelectionMode == domain.ProductManagementImageSelectionAuto {
+			automaticTaskID = record.TaskID
+		}
+		if err := s.imagePublications.publishProduct(ctx, skuCode, imageURL, automaticTaskID); err != nil {
+			message := err.Error()
+			if errors.Is(err, errERPImageReadbackPending) {
+				message = "ERP 图片回读校验未通过：" + message
+			}
+			return domain.NewAppError(domain.ErrCodeInvalidStateTransition, message, nil)
+		}
+		return nil
+	}
+	currentERPProduct, productIID, lookupErr := s.resolveProductManagementERPProduct(ctx, record)
 	if lookupErr != nil {
 		return lookupErr
 	}
-	productName := firstNonEmptyString(strings.TrimSpace(record.ProductName), skuCode)
-	shortName := productManagementERPShortName(productName, productIID, skuCode)
+	productName := truncateERPShortName(
+		firstNonEmptyString(
+			strings.TrimSpace(currentERPProduct.ProductName),
+			strings.TrimSpace(currentERPProduct.Name),
+			strings.TrimSpace(record.ProductName),
+			skuCode,
+		),
+		ERPProductNameMaxLength,
+	)
+	shortName := truncateERPShortName(firstNonEmptyString(
+		strings.TrimSpace(currentERPProduct.ProductShortName),
+		strings.TrimSpace(currentERPProduct.ShortName),
+		productManagementERPShortName(productName, productIID, skuCode),
+	), ERPProductNameMaxLength)
+	pair := s.imageProxy.displayPair(imageURL)
 	payload := domain.ERPProductUpsertPayload{
 		ProductID:        skuCode,
 		SKUID:            skuCode,
@@ -595,9 +978,9 @@ func (s *productManagementService) syncImageRecordToERP(ctx context.Context, rec
 		ProductName:      productName,
 		ShortName:        shortName,
 		ProductShortName: shortName,
-		Pic:              imageURL,
-		PicBig:           imageURL,
-		SKUPic:           imageURL,
+		Pic:              pair.Pic,
+		PicBig:           pair.PicBig,
+		SKUPic:           pair.Pic,
 		Operation:        "product_management_image_sync",
 		Source:           "product_management",
 		TaskContext: &domain.ERPTaskFilingContext{
@@ -609,26 +992,31 @@ func (s *productManagementService) syncImageRecordToERP(ctx context.Context, rec
 	if appErr != nil {
 		return appErr
 	}
-	return s.verifyERPImageReadback(ctx, record)
+	// Cost is checked for preservation, never sent by this image-only operation.
+	preserved := payload
+	preserved.CostPrice = currentERPProduct.CostPrice
+	return s.verifyERPImageReadback(ctx, record, imageURL, preserved)
 }
 
-func (s *productManagementService) resolveProductManagementStyleIID(ctx context.Context, record *domain.ProductManagementRecord) (string, *domain.AppError) {
+func (s *productManagementService) resolveProductManagementERPProduct(ctx context.Context, record *domain.ProductManagementRecord) (*domain.ERPProduct, string, *domain.AppError) {
 	if s == nil || s.erpBridge == nil {
-		return "", domain.NewAppError(domain.ErrCodeInvalidStateTransition, "ERP 图片同步服务未配置，无法确认 SKU 是否已建档", nil)
+		return nil, "", domain.NewAppError(domain.ErrCodeInvalidStateTransition, "ERP 图片同步服务未配置，无法确认 SKU 是否已建档", nil)
 	}
 	skuCode := strings.TrimSpace(record.SKUCode)
 	product, appErr := s.erpBridge.GetProductByID(ctx, skuCode)
 	if appErr != nil {
-		return "", domain.NewAppError(domain.ErrCodeInvalidStateTransition, "ERP 图片同步前未找到该 SKU："+appErr.Message, nil)
+		return nil, "", domain.NewAppError(domain.ErrCodeInvalidStateTransition, "ERP 图片同步前未找到该 SKU："+appErr.Message, nil)
 	}
-	productIID := firstNonEmptyString(strings.TrimSpace(record.ERPIID), strings.TrimSpace(record.ProductIID))
-	if product != nil {
-		productIID = firstNonEmptyString(productIID, strings.TrimSpace(product.IID))
+	if product == nil {
+		return nil, "", domain.NewAppError(domain.ErrCodeInvalidStateTransition, "ERP 图片同步前未找到该 SKU", nil)
 	}
+	// Image sync is not an instruction to reclassify a product. Local task
+	// snapshots may predate manual ERP corrections; never fall back to them.
+	productIID := strings.TrimSpace(product.IID)
 	if productIID == "" {
-		return "", domain.NewAppError(domain.ErrCodeInvalidStateTransition, "ERP 图片同步缺少款式编码，请先确认该 SKU 已在聚水潭建档", nil)
+		return nil, "", domain.NewAppError(domain.ErrCodeInvalidStateTransition, "ERP 图片同步缺少款式编码，请先确认该 SKU 已在聚水潭建档", nil)
 	}
-	return productIID, nil
+	return product, productIID, nil
 }
 
 var productManagementERPImageReadbackRetryDelays = []time.Duration{
@@ -639,7 +1027,86 @@ var productManagementERPImageReadbackRetryDelays = []time.Duration{
 
 var productManagementERPImageReadbackSleep = time.Sleep
 
-func (s *productManagementService) verifyERPImageReadback(ctx context.Context, record *domain.ProductManagementRecord) *domain.AppError {
+var productManagementERPBaseReadbackRetryDelays = []time.Duration{
+	300 * time.Millisecond,
+	800 * time.Millisecond,
+	1500 * time.Millisecond,
+}
+
+var productManagementERPBaseReadbackSleep = time.Sleep
+
+const productManagementERPBaseCostTolerance = 0.0005
+
+func (s *productManagementService) verifyERPBaseReadback(ctx context.Context, record *domain.ProductManagementRecord, payload domain.ERPProductUpsertPayload) *domain.AppError {
+	if s == nil || s.erpBridge == nil || record == nil {
+		return domain.NewAppError(domain.ErrCodeInvalidStateTransition, "ERP 基础资料回读校验失败：同步服务未配置", nil)
+	}
+	sku := strings.TrimSpace(firstNonEmptyString(payload.SKUCode, payload.SKUID, record.SKUCode))
+	if sku == "" {
+		return domain.NewAppError(domain.ErrCodeInvalidRequest, "SKU is required for ERP base readback", nil)
+	}
+	maxAttempts := 1 + len(productManagementERPBaseReadbackRetryDelays)
+	var lastMessage string
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		product, appErr := s.erpBridge.GetProductByID(ctx, sku)
+		if appErr != nil {
+			lastMessage = strings.TrimSpace(appErr.Message)
+		} else if product == nil {
+			lastMessage = "ERP 未返回该 SKU 商品资料"
+		} else if mismatches := productManagementERPBaseReadbackMismatches(product, payload); len(mismatches) > 0 {
+			lastMessage = strings.Join(mismatches, "；")
+		} else {
+			return nil
+		}
+		if attempt < maxAttempts {
+			productManagementERPBaseReadbackSleep(productManagementERPBaseReadbackRetryDelays[attempt-1])
+		}
+	}
+	if lastMessage == "" {
+		lastMessage = "ERP 基础资料状态未知"
+	}
+	return domain.NewAppError(domain.ErrCodeInvalidStateTransition, "ERP 基础资料回读校验未通过："+lastMessage, nil)
+}
+
+func productManagementERPBaseReadbackMismatches(product *domain.ERPProduct, payload domain.ERPProductUpsertPayload) []string {
+	if product == nil {
+		return []string{"ERP 未返回该 SKU 商品资料"}
+	}
+	var mismatches []string
+	expectedSKU := strings.TrimSpace(firstNonEmptyString(payload.SKUCode, payload.SKUID, payload.ProductID))
+	actualSKU := strings.TrimSpace(firstNonEmptyString(product.SKUCode, product.SKUID, product.ProductID))
+	if expectedSKU != "" && actualSKU != "" && actualSKU != expectedSKU {
+		mismatches = append(mismatches, fmt.Sprintf("ERP 返回 SKU %s，与系统 SKU %s 不一致", actualSKU, expectedSKU))
+	}
+	expectedIID := strings.TrimSpace(payload.IID)
+	actualIID := strings.TrimSpace(product.IID)
+	if expectedIID != "" {
+		if actualIID == "" {
+			mismatches = append(mismatches, "ERP 未返回款式编码")
+		} else if actualIID != expectedIID {
+			mismatches = append(mismatches, fmt.Sprintf("ERP 款式编码 %s，与系统款式编码 %s 不一致", actualIID, expectedIID))
+		}
+	}
+	expectedName := strings.TrimSpace(firstNonEmptyString(payload.ProductName, payload.Name))
+	actualName := strings.TrimSpace(firstNonEmptyString(product.ProductName, product.Name))
+	if expectedName != "" {
+		if actualName == "" {
+			mismatches = append(mismatches, "ERP 未返回商品名称")
+		} else if actualName != expectedName {
+			mismatches = append(mismatches, "ERP 商品名称与系统商品名称不一致")
+		}
+	}
+	if payload.CostPrice != nil {
+		if product.CostPrice == nil {
+			mismatches = append(mismatches, "ERP 未返回成本价")
+		} else if math.Abs(*product.CostPrice-*payload.CostPrice) > productManagementERPBaseCostTolerance {
+			mismatches = append(mismatches, fmt.Sprintf("ERP 成本 %.4f，与系统成本 %.4f 不一致", *product.CostPrice, *payload.CostPrice))
+		}
+	}
+	return mismatches
+}
+
+func (s *productManagementService) verifyERPImageReadback(ctx context.Context, record *domain.ProductManagementRecord, expectedImageURL string, preserved ...domain.ERPProductUpsertPayload) *domain.AppError {
 	if s == nil || s.erpBridge == nil || record == nil {
 		return domain.NewAppError(domain.ErrCodeInvalidStateTransition, "ERP 图片回读校验失败：同步服务未配置", nil)
 	}
@@ -657,13 +1124,36 @@ func (s *productManagementService) verifyERPImageReadback(ctx context.Context, r
 			lastMessage = "ERP 未返回该 SKU 商品资料"
 		} else {
 			imageURL := strings.TrimSpace(product.ImageURL)
-			if isAbsoluteHTTPURL(imageURL) {
-				return nil
+			matches := isAbsoluteHTTPURL(imageURL) && productManagementERPImageURLsMatch(expectedImageURL, imageURL)
+			if product.ImageFields != nil {
+				expected := domain.ERPProductImageFields{Pic: expectedImageURL, PicBig: expectedImageURL}
+				if len(preserved) > 0 && preserved[0].Pic != "" && preserved[0].PicBig != "" {
+					expected.Pic, expected.PicBig = preserved[0].Pic, preserved[0].PicBig
+				}
+				matches = erpImagePairMatches(expected, product.ImageFields)
 			}
-			if imageURL == "" {
+			if matches {
+				var mismatches []string
+				if len(preserved) > 0 {
+					mismatches = productManagementERPBaseReadbackMismatches(product, preserved[0])
+					expectedShortName := strings.TrimSpace(firstNonEmptyString(preserved[0].ProductShortName, preserved[0].ShortName))
+					actualShortName := strings.TrimSpace(firstNonEmptyString(product.ProductShortName, product.ShortName))
+					if expectedShortName != "" && expectedShortName != actualShortName {
+						mismatches = append(mismatches, "ERP 商品简称在图片同步后发生变化")
+					}
+				}
+				if len(mismatches) == 0 {
+					return nil
+				}
+				lastMessage = "图片已更新，但商品资料保护校验失败：" + strings.Join(mismatches, "；")
+			} else if imageURL == "" {
 				lastMessage = "ERP 尚未返回商品图"
 			} else {
-				lastMessage = "ERP 返回的图片地址不是公网地址"
+				if !isAbsoluteHTTPURL(imageURL) {
+					lastMessage = "ERP 返回的图片地址不是公网地址"
+				} else {
+					lastMessage = "ERP 返回的图片与本次同步图片不一致"
+				}
 			}
 		}
 		if attempt < maxAttempts {
@@ -684,7 +1174,9 @@ func isProductManagementERPImageReadbackPending(appErr *domain.AppError) bool {
 	if !strings.HasPrefix(msg, "ERP 图片回读校验未通过：") {
 		return false
 	}
-	return strings.Contains(msg, "ERP 尚未返回商品图") || strings.Contains(msg, "ERP 返回的图片地址不是公网地址")
+	return strings.Contains(msg, "ERP 尚未返回商品图") ||
+		strings.Contains(msg, "ERP 返回的图片地址不是公网地址") ||
+		strings.Contains(msg, "ERP 返回的图片与本次同步图片不一致")
 }
 
 func isProductManagementERPImageSyncRetryable(appErr *domain.AppError) bool {
@@ -740,6 +1232,12 @@ func (s *productManagementService) resolveERPImageURL(ctx context.Context, recor
 	if storageKey == "" {
 		return "", domain.NewAppError(domain.ErrCodeInvalidStateTransition, "ERP 图片资产缺少 OSS 存储地址", nil)
 	}
+	if s.imagePublications != nil {
+		if proxyURL := s.imageProxy.BuildImageURL(asset); proxyURL != nil {
+			return *proxyURL, nil
+		}
+		return "", domain.NewAppError(domain.ErrCodeInvalidStateTransition, "商品图代理无法为本 SKU 的已选版本签名", nil)
+	}
 	if isAbsoluteHTTPURL(storageKey) {
 		return storageKey, nil
 	}
@@ -792,7 +1290,7 @@ func (s *productManagementService) markProductManagementSyncSucceeded(ctx contex
 		imageSyncedAt = nil
 	}
 	_ = s.txRunner.RunInTx(ctx, func(tx repo.Tx) error {
-		return s.records.UpdateSyncStatus(ctx, tx, record.ID, repo.ProductManagementSyncPatch{
+		if err := s.records.UpdateSyncStatus(ctx, tx, record.ID, repo.ProductManagementSyncPatch{
 			Status:            domain.ProductManagementERPSyncStatusSynced,
 			BaseStatus:        domain.ProductManagementERPSyncStatusSynced,
 			ImageStatus:       imageStatus,
@@ -804,7 +1302,28 @@ func (s *productManagementService) markProductManagementSyncSucceeded(ctx contex
 			LastSyncError:     "",
 			BaseSyncError:     "",
 			ImageSyncError:    imageErr,
-		})
+		}); err != nil {
+			return err
+		}
+		if err := s.records.MarkBaseSyncProjectionSynced(ctx, tx, record.TaskID, record.TaskSKUItemID, now); err != nil {
+			return err
+		}
+		if s.costRuns != nil {
+			if err := s.costRuns.MarkERPResultForProductManagementRecord(ctx, tx, record.ID, domain.CostRunItemStatusERPSynced, ""); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (s *productManagementService) MarkTaskSKUItemBaseSyncSucceeded(ctx context.Context, taskID int64, taskSKUItemID int64) error {
+	if taskID <= 0 || taskSKUItemID <= 0 {
+		return fmt.Errorf("task_id and task_sku_item_id are required")
+	}
+	now := s.now()
+	return s.txRunner.RunInTx(ctx, func(tx repo.Tx) error {
+		return s.records.MarkBaseSyncProjectionSynced(ctx, tx, taskID, &taskSKUItemID, now)
 	})
 }
 
@@ -842,7 +1361,7 @@ func (s *productManagementService) markProductManagementBaseSyncSucceeded(ctx co
 		next := now.Add(5 * time.Minute)
 		cooldown = &next
 	}
-	_ = s.txRunner.RunInTx(ctx, func(tx repo.Tx) error {
+	if err := s.txRunner.RunInTx(ctx, func(tx repo.Tx) error {
 		if err := s.records.UpdateBaseSyncStatus(ctx, tx, record.ID, repo.ProductManagementSyncPatch{
 			Status:            domain.ProductManagementERPSyncStatusSynced,
 			BaseStatus:        domain.ProductManagementERPSyncStatusSynced,
@@ -855,8 +1374,19 @@ func (s *productManagementService) markProductManagementBaseSyncSucceeded(ctx co
 		}); err != nil {
 			return err
 		}
-		return s.records.MarkBaseSyncProjectionSynced(ctx, tx, record.TaskID, record.TaskSKUItemID, now)
-	})
+		if err := s.records.MarkBaseSyncProjectionSynced(ctx, tx, record.TaskID, record.TaskSKUItemID, now); err != nil {
+			return err
+		}
+		if s.costRuns != nil {
+			if err := s.costRuns.MarkERPResultForProductManagementRecord(ctx, tx, record.ID, domain.CostRunItemStatusERPSynced, ""); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return
+	}
+	s.clearProductManagementBaseSyncDedupe(record)
 }
 
 func (s *productManagementService) markProductManagementBaseSyncFailed(ctx context.Context, record *domain.ProductManagementRecord, message string) {
@@ -870,16 +1400,78 @@ func (s *productManagementService) markProductManagementBaseSyncFailed(ctx conte
 		cooldown = &next
 	}
 	msg := truncateProductManagementSyncError(message)
-	_ = s.txRunner.RunInTx(ctx, func(tx repo.Tx) error {
-		return s.records.UpdateBaseSyncStatus(ctx, tx, record.ID, repo.ProductManagementSyncPatch{
+	if err := s.txRunner.RunInTx(ctx, func(tx repo.Tx) error {
+		if err := s.records.UpdateBaseSyncStatus(ctx, tx, record.ID, repo.ProductManagementSyncPatch{
 			Status:            domain.ProductManagementERPSyncStatusFailed,
 			BaseStatus:        domain.ProductManagementERPSyncStatusFailed,
 			LastERPCheckedAt:  &now,
 			SyncCooldownUntil: cooldown,
 			LastSyncError:     msg,
 			BaseSyncError:     msg,
-		})
-	})
+		}); err != nil {
+			return err
+		}
+		if s.costRuns != nil {
+			if err := s.costRuns.MarkERPResultForProductManagementRecord(ctx, tx, record.ID, domain.CostRunItemStatusERPFailed, msg); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return
+	}
+	s.notifyProductManagementBaseSyncFailed(record, msg)
+}
+
+func (s *productManagementService) notifyProductManagementBaseSyncFailed(record *domain.ProductManagementRecord, message string) {
+	if s == nil || record == nil || s.notifications == nil {
+		return
+	}
+	notifier, ok := s.notifications.(taskSKUSyncFailureNotificationService)
+	if !ok {
+		return
+	}
+	req := domain.SKUSyncFailureNotificationRequest{
+		Source:   domain.SKUSyncFailureSourceProductBaseSync,
+		TaskID:   record.TaskID,
+		TaskNo:   record.TaskNo,
+		RecordID: record.ID,
+		Summary:  message,
+		FailureItems: []domain.SKUSyncFailureItem{{
+			SKUItemID:   derefInt64Ptr(record.TaskSKUItemID),
+			SKUCode:     record.SKUCode,
+			ProductName: record.ProductName,
+			Error:       message,
+		}},
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_ = notifier.NotifyTaskSKUSyncFailure(ctx, req)
+	}()
+}
+
+func (s *productManagementService) clearProductManagementBaseSyncDedupe(record *domain.ProductManagementRecord) {
+	if s == nil || record == nil || s.notifications == nil {
+		return
+	}
+	notifier, ok := s.notifications.(taskSKUSyncFailureNotificationService)
+	if !ok {
+		return
+	}
+	scope := fmt.Sprintf("task_sku_sync_failed:v1:pm_base:%d", record.ID)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_ = notifier.ClearNotificationDedupeScope(ctx, scope)
+	}()
+}
+
+func derefInt64Ptr(value *int64) int64 {
+	if value == nil {
+		return 0
+	}
+	return *value
 }
 
 func (s *productManagementService) markProductManagementImageSyncSucceeded(ctx context.Context, record *domain.ProductManagementRecord) {
@@ -1019,6 +1611,7 @@ func (s *productManagementService) decorateRecords(ctx context.Context, actor do
 		record.CanCrossTaskSelect = isProductManagementAdmin(actor)
 		record.CanForceOverride = isProductManagementAdmin(actor)
 		record.CanSyncERP = canSyncProductManagementERP(actor, record)
+		decorateProductManagementArea(record)
 		if record.ImageAssetID != nil {
 			record.ImagePreviewURL = fmt.Sprintf("/v1/assets/%d/preview", *record.ImageAssetID)
 		}
@@ -1049,6 +1642,140 @@ func (s *productManagementService) decorateRecords(ctx context.Context, actor do
 			record.ImagePreviewURL = ""
 		}
 	}
+}
+
+func decorateProductManagementArea(record *domain.ProductManagementRecord) {
+	if record == nil {
+		return
+	}
+	variant := taskSKUItemVariantObject(record.DimensionVariantJSON)
+	variantSpec := productManagementVariantStringFromObject(variant, "spec_text")
+	variantSize := productManagementVariantStringFromObject(variant, "size_text")
+	record.SpecText = firstNonEmptyString(record.SpecText, variantSpec, record.DimensionTaskSpecText)
+	record.SizeText = firstNonEmptyString(record.SizeText, variantSize, record.DimensionTaskSizeText)
+
+	width := costDimensionCentimetersToMeters(variantFloatFromObject(variant, "width", "width_m"))
+	height := costDimensionCentimetersToMeters(variantFloatFromObject(variant, "height", "height_m"))
+	area := cloneFloat64Ptr(variantFloatFromObject(variant, "area", "area_m2"))
+	quantity := cloneFloat64Ptr(variantFloatFromObject(variant, "quantity", "qty"))
+	source := ""
+	sourceLabel := ""
+	confidence := ""
+	if variantSpec != "" || variantSize != "" || width != nil || height != nil || area != nil || quantity != nil {
+		source = "sku_item_variant"
+		sourceLabel = "SKU 子项规格"
+		confidence = "high"
+	}
+
+	if width == nil {
+		width = costDimensionCentimetersToMeters(record.DimensionTaskWidthM)
+	}
+	if height == nil {
+		height = costDimensionCentimetersToMeters(record.DimensionTaskHeightM)
+	}
+	if area == nil {
+		area = cloneFloat64Ptr(record.DimensionTaskAreaM2)
+	}
+	if quantity == nil {
+		quantity = cloneFloat64Ptr(record.DimensionSKUQuantity)
+	}
+	if quantity == nil {
+		quantity = cloneFloat64Ptr(record.DimensionTaskQuantity)
+	}
+	if source == "" && (record.DimensionTaskSpecText != "" || record.DimensionTaskSizeText != "" || width != nil || height != nil || area != nil || quantity != nil) {
+		source = "task_detail"
+		sourceLabel = "任务规格"
+		confidence = "high"
+	}
+
+	if area == nil && width != nil && height != nil {
+		qty := productManagementAreaQuantityOrDefault(quantity)
+		computedArea := *width * *height * qty
+		area = &computedArea
+	}
+	if area == nil {
+		text := strings.Join(uniqueNonEmptyStrings(
+			record.SizeText,
+			record.SpecText,
+			record.ProductName,
+			record.ProductFamily,
+			record.CategoryName,
+		), " ")
+		extracted := extractCostDimensionsFromText(text)
+		if width == nil {
+			width = cloneFloat64Ptr(extracted.WidthM)
+		}
+		if height == nil {
+			height = cloneFloat64Ptr(extracted.HeightM)
+		}
+		if area == nil {
+			area = cloneFloat64Ptr(extracted.AreaM2)
+		}
+		if area != nil && source == "" {
+			source = "text_extractor"
+			sourceLabel = "规格文本解析"
+			if record.SizeText != "" || record.SpecText != "" {
+				confidence = "medium"
+			} else {
+				confidence = "low"
+			}
+		}
+	}
+
+	trace := &domain.ProductManagementAreaTrace{
+		WidthM:      cloneFloat64Ptr(width),
+		HeightM:     cloneFloat64Ptr(height),
+		Quantity:    cloneFloat64Ptr(quantity),
+		AreaM2:      cloneFloat64Ptr(area),
+		Source:      source,
+		SourceLabel: sourceLabel,
+		Confidence:  confidence,
+	}
+	if trace.AreaM2 != nil {
+		trace.Formula = productManagementAreaFormula(trace.WidthM, trace.HeightM, trace.Quantity, trace.AreaM2)
+	} else {
+		trace.Warning = "缺少可识别尺寸，成本面积待人工核对。"
+		if trace.Source == "" {
+			trace.Source = "missing"
+			trace.SourceLabel = "未识别到尺寸"
+			trace.Confidence = "low"
+		}
+	}
+	record.AreaTrace = trace
+}
+
+func productManagementVariantStringFromObject(obj map[string]interface{}, keys ...string) string {
+	for _, key := range keys {
+		if value, ok := obj[key]; ok {
+			if text, ok := value.(string); ok {
+				if trimmed := strings.TrimSpace(text); trimmed != "" {
+					return trimmed
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func productManagementAreaQuantityOrDefault(quantity *float64) float64 {
+	if quantity != nil && *quantity > 0 {
+		return *quantity
+	}
+	return 1
+}
+
+func productManagementAreaFormula(width, height, quantity, area *float64) string {
+	if area == nil {
+		return ""
+	}
+	if width != nil && height != nil {
+		qty := productManagementAreaQuantityOrDefault(quantity)
+		if quantity != nil && qty > 1 {
+			return fmt.Sprintf("面积 = 宽 %.4g m × 高 %.4g m × 数量 %.4g = %.4g ㎡", *width, *height, qty, *area)
+		}
+		return fmt.Sprintf("面积 = 宽 %.4g m × 高 %.4g m = %.4g ㎡", *width, *height, *area)
+	}
+	return fmt.Sprintf("面积 = %.4g ㎡", *area)
 }
 
 func (s *productManagementService) productManagementComboGroups(ctx context.Context, records []*domain.ProductManagementRecord) []domain.ProductManagementComboGroup {
@@ -1177,6 +1904,24 @@ func productManagementSingleGroups(records []*domain.ProductManagementRecord) []
 		groups = append(groups, productManagementSingleGroup(record))
 	}
 	return groups
+}
+
+func hasExactProductManagementIdentifier(records []*domain.ProductManagementRecord, keyword string) bool {
+	keyword = strings.TrimSpace(keyword)
+	if keyword == "" {
+		return false
+	}
+	for _, record := range records {
+		if record == nil {
+			continue
+		}
+		for _, value := range []string{record.SKUCode, record.TaskNo, record.ProductIID, record.ERPIID} {
+			if strings.EqualFold(strings.TrimSpace(value), keyword) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func productManagementSingleGroup(record *domain.ProductManagementRecord) domain.ProductManagementComboGroup {
@@ -1373,8 +2118,10 @@ func bestAssetsBySource(assets []*domain.TaskAsset, sku string, source domain.Pr
 		if !isProductManagementERPImageAsset(asset) {
 			continue
 		}
-		if strings.TrimSpace(sku) != "" && asset.ScopeSKUCode != nil && strings.TrimSpace(*asset.ScopeSKUCode) != "" && !strings.EqualFold(strings.TrimSpace(*asset.ScopeSKUCode), sku) {
-			continue
+		if strings.TrimSpace(sku) != "" {
+			if asset.ScopeSKUCode == nil || strings.TrimSpace(*asset.ScopeSKUCode) == "" || !strings.EqualFold(strings.TrimSpace(*asset.ScopeSKUCode), sku) {
+				continue
+			}
 		}
 		assetType := domain.NormalizeTaskAssetType(asset.AssetType)
 		switch source {
@@ -1400,6 +2147,175 @@ func bestAssetsBySource(assets []*domain.TaskAsset, sku string, source domain.Pr
 		out = appendNewestTaskAsset(out, asset)
 	}
 	return out
+}
+
+func (s *productManagementService) finalizedImageCandidatesForRecord(ctx context.Context, record *domain.ProductManagementRecord, assetsByTaskID map[int64][]*domain.TaskAsset) ([]*domain.ProductManagementImageCandidate, error) {
+	if record == nil || record.TaskID <= 0 || strings.TrimSpace(record.SKUCode) == "" || s.finalizedResources == nil {
+		return []*domain.ProductManagementImageCandidate{}, nil
+	}
+	flat, _, err := s.finalizedResources.ListFlatResourceItems(ctx, domain.ResourceGroupListParams{
+		TaskID:       record.TaskID,
+		SKUCode:      strings.TrimSpace(record.SKUCode),
+		ResourceRole: domain.ResourceRoleFilterFinal,
+		Page:         1,
+		PageSize:     100,
+		Access:       domain.ResourceGroupAccessFilter{Global: true},
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(flat) == 0 {
+		return []*domain.ProductManagementImageCandidate{}, nil
+	}
+	if s.taskAssets == nil {
+		return nil, errors.New("task asset repository is not configured")
+	}
+	assets, ok := assetsByTaskID[record.TaskID]
+	if assetsByTaskID == nil {
+		ok = false
+	}
+	if !ok {
+		assets, err = s.taskAssets.ListByTaskID(ctx, record.TaskID)
+		if err != nil {
+			return nil, err
+		}
+		if assetsByTaskID != nil {
+			assetsByTaskID[record.TaskID] = assets
+		}
+	}
+	byID := make(map[int64]*domain.TaskAsset, len(assets))
+	previewsBySource := make(map[int64][]*domain.TaskAsset)
+	for _, asset := range assets {
+		if asset == nil {
+			continue
+		}
+		byID[asset.ID] = asset
+		if asset.SourceAssetVersionID != nil && *asset.SourceAssetVersionID > 0 && isProductManagementERPImageAsset(asset) {
+			assetType := domain.NormalizeTaskAssetType(asset.AssetType)
+			if assetType.IsPreview() || assetType.IsDesignThumb() {
+				previewsBySource[*asset.SourceAssetVersionID] = appendNewestTaskAsset(previewsBySource[*asset.SourceAssetVersionID], asset)
+			}
+		}
+	}
+	candidates := make([]*domain.ProductManagementImageCandidate, 0, len(flat))
+	for _, item := range flat {
+		if item.TaskAssetID <= 0 || !strings.EqualFold(strings.TrimSpace(item.SKUCode), strings.TrimSpace(record.SKUCode)) {
+			continue
+		}
+		asset := byID[item.TaskAssetID]
+		if asset == nil || asset.TaskID != record.TaskID || (asset.ScopeSKUCode != nil &&
+			strings.TrimSpace(*asset.ScopeSKUCode) != "" && strings.TrimSpace(*asset.ScopeSKUCode) != strings.TrimSpace(record.SKUCode)) {
+			return nil, fmt.Errorf("定稿图片 %d 与当前 SKU 或任务归属不一致", item.TaskAssetID)
+		}
+		if isProductManagementERPImageAsset(asset) {
+			candidate := candidateFromAsset(asset, record.TaskNo, domain.ProductManagementImageSourceDelivery)
+			if candidate == nil {
+				continue
+			}
+			candidate.SKUCode = strings.TrimSpace(record.SKUCode)
+			candidates = append(candidates, candidate)
+			continue
+		}
+		previews := previewsBySource[item.TaskAssetID]
+		for _, preview := range previews {
+			if preview.TaskID != record.TaskID || (preview.ScopeSKUCode != nil &&
+				strings.TrimSpace(*preview.ScopeSKUCode) != "" && strings.TrimSpace(*preview.ScopeSKUCode) != strings.TrimSpace(record.SKUCode)) {
+				return nil, fmt.Errorf("定稿预览 %d 与当前 SKU 或任务归属不一致", preview.ID)
+			}
+		}
+		sortTaskAssetsNewestFirst(previews)
+		if len(previews) > 0 {
+			candidate := candidateFromAsset(previews[0], record.TaskNo, domain.ProductManagementImageSourceDerivedPreview)
+			if candidate == nil {
+				continue
+			}
+			candidate.SKUCode = strings.TrimSpace(record.SKUCode)
+			candidates = append(candidates, candidate)
+		}
+	}
+	return candidates, nil
+}
+
+func sortTaskAssetsNewestFirst(assets []*domain.TaskAsset) {
+	sort.SliceStable(assets, func(i, j int) bool { return taskAssetNewer(assets[i], assets[j]) })
+}
+
+func firstProductManagementImageCandidate(candidates []*domain.ProductManagementImageCandidate) *domain.ProductManagementImageCandidate {
+	for _, candidate := range candidates {
+		if candidate != nil {
+			return candidate
+		}
+	}
+	return nil
+}
+
+func productManagementImageSourceRequiresFinalized(source domain.ProductManagementImageSource) bool {
+	switch source {
+	case domain.ProductManagementImageSourceDelivery,
+		domain.ProductManagementImageSourceDerivedPreview,
+		domain.ProductManagementImageSourceTaskReference,
+		domain.ProductManagementImageSourceAutoOnClose:
+		return true
+	default:
+		return false
+	}
+}
+
+func applyProductManagementImagePatch(record *domain.ProductManagementRecord, patch repo.ProductManagementImagePatch) {
+	if record == nil {
+		return
+	}
+	record.ImageSource = patch.ImageSource
+	record.ImageSelectionMode = patch.ImageSelectionMode
+	record.ImageAssetID = patch.ImageAssetID
+	record.ImageAssetVersionID = patch.ImageAssetVersionID
+	record.ImageFilename = patch.ImageFilename
+	record.ImageMimeType = patch.ImageMimeType
+	record.ImageMissingReason = patch.ImageMissingReason
+	record.ImageSyncSource = patch.ImageSyncSource
+	record.ImageSyncStatus = patch.ImageSyncStatus
+}
+
+func productManagementERPImageURLsMatch(expected, actual string) bool {
+	expected = strings.TrimSpace(expected)
+	actual = strings.TrimSpace(actual)
+	if expected == "" {
+		return true
+	}
+	expectedURL, expectedErr := url.Parse(expected)
+	actualURL, actualErr := url.Parse(actual)
+	if expectedErr != nil || actualErr != nil || expectedURL.Host == "" || actualURL.Host == "" {
+		return expected == actual
+	}
+	if !strings.EqualFold(expectedURL.Scheme, actualURL.Scheme) ||
+		!strings.EqualFold(expectedURL.Host, actualURL.Host) ||
+		expectedURL.EscapedPath() != actualURL.EscapedPath() {
+		return false
+	}
+	if !strings.HasPrefix(expectedURL.Path, ERPImageProxyPathPrefix+"/") {
+		return true
+	}
+	// Renewing a proxy URL keeps its path. The old signature can still point
+	// at the right asset while returning 403, so confirm that ERP stored both
+	// signature parameters from this write before marking the image synced.
+	expectedQuery, err := url.ParseQuery(expectedURL.RawQuery)
+	if err != nil {
+		return false
+	}
+	actualQuery, err := url.ParseQuery(actualURL.RawQuery)
+	if err != nil {
+		return false
+	}
+	if expectedQuery.Get("size") != actualQuery.Get("size") || len(actualQuery["size"]) > 1 {
+		return false
+	}
+	for _, param := range []string{"exp", "sig"} {
+		want, got := expectedQuery[param], actualQuery[param]
+		if len(want) != 1 || len(got) != 1 || want[0] == "" || want[0] != got[0] {
+			return false
+		}
+	}
+	return true
 }
 
 func appendNewestTaskAsset(items []*domain.TaskAsset, asset *domain.TaskAsset) []*domain.TaskAsset {

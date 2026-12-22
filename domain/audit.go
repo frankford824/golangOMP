@@ -10,7 +10,7 @@ const (
 	TaskEventStatusChanged               = "task.status.changed"
 	TaskEventAuditClaimed                = "task.audit.claimed"
 	TaskEventAuditApproved               = "task.audit.approved"
-	TaskEventAuditRejected               = "task.audit.rejected"
+	TaskEventAuditReturnedToDesign       = "task.audit.returned_to_design"
 	TaskEventAuditTransferred            = "task.audit.transferred"
 	TaskEventAuditHandedOver             = "task.audit.handed_over"
 	TaskEventAuditTakenOver              = "task.audit.taken_over"
@@ -27,22 +27,17 @@ const (
 	TaskEventAssetUploadSessionCancelled = "task.asset.upload_session.cancelled"
 	TaskEventReferenceAssetFormalized    = "task.reference.asset.formalized"
 	TaskEventReferenceAssetFormalizeFail = "task.reference.asset.formalize_failed"
-	TaskEventOutsourceCreated            = "task.outsource.created"
-	TaskEventOutsourceReturned           = "task.outsource.returned"
-	TaskEventOutsourceReviewed           = "task.outsource.reviewed"
-	TaskEventProcurementUpdated          = "task.procurement.updated"
-	TaskEventProcurementAdvanced         = "task.procurement.advanced"
+	TaskEventReferenceReplaced           = "task.reference.replaced"
 	TaskEventFilingTriggered             = "task.filing.triggered"
 	TaskEventERPImageAutoSynced          = "task.erp_image.auto_synced"
 	TaskEventERPImageAutoSyncFailed      = "task.erp_image.auto_sync_failed"
 	TaskEventERPImageAwaitingUpload      = "task.erp_image.awaiting_upload"
-	TaskEventWarehousePrepared           = "task.warehouse.prepared"
-	TaskEventWarehouseReceived           = "task.warehouse.received"
-	TaskEventWarehouseRejected           = "task.warehouse.rejected"
-	TaskEventWarehouseCompleted          = "task.warehouse.completed"
 	TaskEventClosed                      = "task.closed"
+	TaskEventRestored                    = "task.restored"
+	TaskEventCancelled                   = "task.cancelled"
 	TaskEventReminded                    = "task.reminded"
 	TaskEventBatchAssigned               = "task.batch_assigned"
+	TaskEventPlanningSKUCorrected        = "task.planning_sku.corrected"
 )
 
 // AuditRecord records one audit action against a Task (V7 §11).
@@ -74,6 +69,7 @@ type AuditHandover struct {
 	CurrentJudgement string         `db:"current_judgement" json:"current_judgement"`
 	RiskRemark       string         `db:"risk_remark"       json:"risk_remark"`
 	Status           HandoverStatus `db:"status"            json:"status"`
+	AllowedActions   []string       `db:"-"                 json:"allowed_actions"`
 	CreatedAt        time.Time      `db:"created_at"        json:"created_at"`
 	UpdatedAt        time.Time      `db:"updated_at"        json:"updated_at"`
 }

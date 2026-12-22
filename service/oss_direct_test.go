@@ -305,9 +305,74 @@ func TestCreateSingleUploadPlan(t *testing.T) {
 	}
 }
 
+func TestCreateServerUploadPlanUsesInternalEndpoint(t *testing.T) {
+	svc := NewOSSDirectService(OSSDirectConfig{
+		Enabled: true, Endpoint: "oss-cn-hangzhou-internal.aliyuncs.com",
+		PublicEndpoint: "oss-cn-hangzhou.aliyuncs.com", Bucket: "test-bucket",
+		AccessKeyID: "ak", AccessKeySecret: "secret", PartSize: 10 * 1024 * 1024,
+	})
+	plan, err := svc.CreateServerUploadPlan(context.Background(), "packages/test.zip", 1024, "application/zip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(plan.UploadURL, "test-bucket.oss-cn-hangzhou-internal.aliyuncs.com") {
+		t.Fatalf("server upload url = %q, want internal endpoint", plan.UploadURL)
+	}
+	if plan.Endpoint != "oss-cn-hangzhou-internal.aliyuncs.com" {
+		t.Fatalf("server upload endpoint = %q", plan.Endpoint)
+	}
+	browserPlan, err := svc.CreateUploadPlan(context.Background(), "packages/test.zip", 1024, "application/zip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(browserPlan.UploadURL, "test-bucket.oss-cn-hangzhou.aliyuncs.com") {
+		t.Fatalf("browser upload url = %q, want public endpoint", browserPlan.UploadURL)
+	}
+}
+
+func TestBuildUploadSessionObjectKey_IsDeterministicAndSafe(t *testing.T) {
+	svc := newTestOSSDirectService()
+	key := svc.BuildUploadSessionObjectKey("RW-20260710-A-1", "session/unsafe", "参考图.PNG")
+	want := "tasks/RW-20260710-A-1/upload-sessions/session_unsafe/session_unsafe.png"
+	if key != want {
+		t.Fatalf("key = %q, want %q", key, want)
+	}
+	if key != svc.BuildUploadSessionObjectKey("RW-20260710-A-1", "session/unsafe", "参考图.PNG") {
+		t.Fatal("expected deterministic upload-session object key")
+	}
+}
+
+func TestPresignERPImageURLOmitsContentDisposition(t *testing.T) {
+	svc := newTestOSSDirectService()
+	info := svc.PresignERPImageURL("tasks/planning-sku-create/upload-sessions/session/image.png")
+	if info == nil {
+		t.Fatal("PresignERPImageURL() = nil")
+	}
+	if strings.Contains(info.DownloadURL, "response-content-disposition") {
+		t.Fatalf("ERP image URL unexpectedly contains content disposition: %s", info.DownloadURL)
+	}
+	if !strings.Contains(info.DownloadURL, "OSSAccessKeyId=") || !strings.Contains(info.DownloadURL, "Signature=") {
+		t.Fatalf("ERP image URL is not signed: %s", info.DownloadURL)
+	}
+}
+
+func TestCreateUploadPlan_UsesSinglePartAtConfiguredThreshold(t *testing.T) {
+	svc := newTestOSSDirectService()
+	plan, err := svc.CreateUploadPlan(context.Background(), "asset-workbench/uploads/test.png", 10*1024*1024, "image/png")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if plan.Mode != "single_part" {
+		t.Fatalf("expected mode=single_part, got %s", plan.Mode)
+	}
+	if plan.UploadURL == "" || len(plan.Parts) != 0 || plan.UploadID != "" {
+		t.Fatalf("unexpected single-part plan: %+v", plan)
+	}
+}
+
 func TestPresignPartUploadURL_SignsDeclaredContentType(t *testing.T) {
 	svc := newTestOSSDirectService()
-	part := svc.presignPartUploadURL("tasks/T1/assets/A1/v1/delivery/test.psd", "UPLOAD123", 7, "application/octet-stream")
+	part := svc.presignPartUploadURL("tasks/T1/assets/A1/v1/delivery/test.psd", "UPLOAD123", 7, "application/octet-stream", true)
 
 	u, err := url.Parse(part.UploadURL)
 	if err != nil {
@@ -331,10 +396,40 @@ func TestPresignPartUploadURL_SignsDeclaredContentType(t *testing.T) {
 	}
 }
 
+func TestUploadPresignExpiryIsIndependentFromDownloadExpiry(t *testing.T) {
+	now := time.Date(2026, 9, 1, 9, 0, 0, 0, time.UTC)
+	svc := NewOSSDirectService(OSSDirectConfig{
+		Enabled:             true,
+		Endpoint:            "oss-cn-hangzhou.aliyuncs.com",
+		Bucket:              "test-bucket",
+		AccessKeyID:         "test-id",
+		AccessKeySecret:     "test-secret",
+		PresignExpiry:       15 * time.Minute,
+		UploadPresignExpiry: 2 * time.Hour,
+	})
+	svc.nowFn = func() time.Time { return now }
+
+	upload, err := svc.CreateSingleUploadPlan("tasks/T1/upload-sessions/S1/S1.tif", "image/tiff")
+	if err != nil {
+		t.Fatalf("CreateSingleUploadPlan() error = %v", err)
+	}
+	download := svc.PresignDownloadURL("tasks/T1/upload-sessions/S1/S1.tif")
+	if upload.ExpiresAt.Sub(now) != 2*time.Hour {
+		t.Fatalf("upload expiry = %s, want 2h", upload.ExpiresAt.Sub(now))
+	}
+	if download == nil || download.ExpiresAt.Sub(now) != 15*time.Minute {
+		t.Fatalf("download expiry = %+v, want 15m", download)
+	}
+	part := svc.presignPartUploadURL("tasks/T1/upload-sessions/S1/S1.tif", "UPLOAD1", 1, "image/tiff", true)
+	if part.ExpiresAt.Sub(now) != 2*time.Hour {
+		t.Fatalf("multipart part expiry = %s, want 2h", part.ExpiresAt.Sub(now))
+	}
+}
+
 func TestPresignPartUploadURL_BlankContentTypeDefaultsConsistently(t *testing.T) {
 	svc := newTestOSSDirectService()
-	withoutContentType := svc.presignPartUploadURL("tasks/T1/assets/A1/v1/delivery/test.psd", "UPLOAD123", 1, "")
-	withDefaultContentType := svc.presignPartUploadURL("tasks/T1/assets/A1/v1/delivery/test.psd", "UPLOAD123", 1, "application/octet-stream")
+	withoutContentType := svc.presignPartUploadURL("tasks/T1/assets/A1/v1/delivery/test.psd", "UPLOAD123", 1, "", true)
+	withDefaultContentType := svc.presignPartUploadURL("tasks/T1/assets/A1/v1/delivery/test.psd", "UPLOAD123", 1, "application/octet-stream", true)
 
 	withoutURL, err := url.Parse(withoutContentType.UploadURL)
 	if err != nil {
@@ -462,6 +557,70 @@ func TestOSSDirectServiceOpenObjectSuccess(t *testing.T) {
 	}
 	if string(body) != "oss-object-body" {
 		t.Fatalf("body = %q, want oss-object-body", string(body))
+	}
+}
+
+func TestOSSDirectServiceUploadDerivedPreviewSetsPrivateImmutableCache(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut {
+			t.Fatalf("method = %s, want PUT", r.Method)
+		}
+		if got := r.Header.Get("Cache-Control"); got != "private,max-age=86400,immutable" {
+			t.Fatalf("Cache-Control = %q", got)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	svc := NewOSSDirectService(OSSDirectConfig{
+		Enabled: true, Endpoint: strings.TrimPrefix(server.URL, "https://"),
+		PublicEndpoint: strings.TrimPrefix(server.URL, "https://"), Bucket: "test-bucket",
+		AccessKeyID: "test-key", AccessKeySecret: "test-secret",
+	})
+	baseURL, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpClient := server.Client()
+	httpClient.Transport = &rewriteHostTransport{base: baseURL, inner: httpClient.Transport}
+	svc.httpClient = httpClient
+	if err := svc.UploadDerivedPreviewObject(context.Background(), "derived/preview.webp", "image/webp", []byte("preview")); err != nil {
+		t.Fatalf("UploadDerivedPreviewObject() error = %v", err)
+	}
+}
+
+func TestOSSDirectServiceStatObjectReturnsETagAndCRC64(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodHead {
+			t.Fatalf("method = %s, want HEAD", r.Method)
+		}
+		w.Header().Set("Content-Length", "42")
+		w.Header().Set("Content-Type", "image/jpeg")
+		w.Header().Set("ETag", `"etag-value"`)
+		w.Header().Set("X-Oss-Hash-Crc64ecma", "123456789")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	svc := NewOSSDirectService(OSSDirectConfig{
+		Enabled: true, Endpoint: strings.TrimPrefix(server.URL, "https://"),
+		PublicEndpoint: strings.TrimPrefix(server.URL, "https://"), Bucket: "test-bucket",
+		AccessKeyID: "LTAI5tTestKeyID", AccessKeySecret: "TestSecretKeyXYZ",
+	})
+	baseURL, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpClient := server.Client()
+	httpClient.Transport = &rewriteHostTransport{base: baseURL, inner: httpClient.Transport}
+	svc.httpClient = httpClient
+
+	info, exists, err := svc.StatObject(context.Background(), "tasks/final.jpg")
+	if err != nil || !exists {
+		t.Fatalf("StatObject exists=%v err=%v", exists, err)
+	}
+	if info.ContentLength != 42 || info.ETag != "etag-value" || info.CRC64ECMA != "123456789" {
+		t.Fatalf("StatObject info = %+v", info)
 	}
 }
 

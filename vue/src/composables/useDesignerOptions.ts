@@ -1,7 +1,5 @@
 /**
- * 从 usersApi 获取 Designer 角色用户，供创建任务、指派、筛选等场景使用。
- * v0.5 对齐：FRONTEND_ALIGNMENT_v0.5.md 第 D 节
- * 使用 GET /v1/users/designers，不要从通用用户列表过滤 Designer。
+ * 从显式权限候选接口获取设计/审核人员，供创建、指派与交班使用。
  *
  * canonical 响应 envelope：{ data: [{id, username, display_name}], pagination: {...} }
  * 本 composable 解包时对裸数组与 { data, pagination } 两种形态都兼容。
@@ -17,17 +15,11 @@ import type { BaseSelectOption } from '@/components/base/BaseSelect.vue'
 import type { Designer } from '@/mock/designers'
 import { usePermissionsStore } from '@/stores/permissions'
 
-/**
- * 后端 `GET /v1/users/designers` 的守卫白名单（v1.5/v1.6，见 docs/V0_9_MODEL_HANDOFF_MANIFEST.md）。
- * 其他角色（CustomizationOperator / DepartmentAdmin / Auditor / Warehouse / Member 等）
- * 请求必 403；前端在发起前先短路，避免 Network 面板每次路由切换都红一片。
- */
-const DESIGNERS_ALLOWED_ROLES = [
-  'Ops',
-  'Designer',
-  'Admin',
-  'HRAdmin',
-  'SuperAdmin',
+const CANDIDATE_SELECTOR_ACTIONS = [
+  'task.create',
+  'task.assign',
+  'task.reassign',
+  'task.audit_handover',
 ] as const
 
 export type UseDesignerOptionsOpts = {
@@ -39,18 +31,18 @@ export type UseDesignerOptionsOpts = {
   autoLoad?: boolean
   /**
    * 可选更严格门禁：调用方声明「只有持有以下任一 action 才需要设计师下拉」。
-   * 与角色白名单是 AND 关系；未传时仅走角色短路。
+   * 与候选接口能力门禁是 AND 关系。
    */
   requiredActions?: readonly string[]
   /**
    * 可选更严格门禁：调用方声明「只有能访问以下任一 page 才需要设计师下拉」。
-   * 与角色白名单是 AND 关系；未传时仅走角色短路。
+   * 与候选接口能力门禁是 AND 关系。
    */
   requiredPages?: readonly string[]
   /**
    * 工作流泳道（N-F-1）。
    * - undefined / 'normal'：请求 `/v1/users/designers`，与迭代前完全一致。
-   * - 'customization' / 'all'：追加 `?workflow_lane=<value>`，返回对应泳道人员。
+   * - 'customization' / 'audit' / 'all'：追加 `?workflow_lane=<value>`，返回对应泳道人员。
    * 支持传 Ref，便于将来在同一下拉随表单 lane 切换。
    */
   workflowLane?: DesignersLane | Ref<DesignersLane | undefined>
@@ -81,7 +73,7 @@ export function useDesignerOptions(
   const loadError = ref('')
 
   function canLoad(): boolean {
-    if (!permissionsStore.hasAnyRole(DESIGNERS_ALLOWED_ROLES)) return false
+    if (!CANDIDATE_SELECTOR_ACTIONS.some((action) => permissionsStore.hasAction(action))) return false
     if (requiredActions?.length && !requiredActions.some((a) => permissionsStore.hasAction(a))) {
       return false
     }

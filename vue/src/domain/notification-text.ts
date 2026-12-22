@@ -8,6 +8,7 @@ import type {
   TaskClosedPayload,
   TaskPendingAuditPayload,
   TaskRejectedPayload,
+  TaskSKUSyncFailedPayload,
 } from '@/services/v1Types'
 
 export interface NotificationText {
@@ -25,13 +26,9 @@ function businessTeamLabel(value: unknown, fallback = '对应小组'): string {
   const labels: Record<string, string> = {
     design_standard: '设计组',
     design_retouch: '精修组',
-    audit_standard: '常规审核组',
-    audit_a: '常规审核组',
-    audit_customization: '定制审核组',
-    audit_b: '定制审核组',
+    audit_standard: '审核组',
+    audit_customization: '审核组',
     customization_art: '定制美工组',
-    warehouse_main: '云仓组',
-    procurement_main: '采购组',
   }
   if (labels[raw]) return labels[raw]
   if (!raw || raw.includes('_') || raw.includes('.')) return fallback
@@ -46,8 +43,6 @@ function businessModuleLabel(value: unknown, fallback = '相关环节'): string 
     retouch: '精修',
     audit: '审核',
     customization: '定制美工',
-    warehouse: '仓库',
-    procurement: '采购',
   }
   if (labels[raw]) return labels[raw]
   if (!raw || raw.includes('_') || raw.includes('.')) return fallback
@@ -103,6 +98,9 @@ export function formatNotification(
         content: actor ? `${task}已由 ${actor} 结单` : `${task}已结单`,
       }
     }
+    case 'task_design_ready': {
+      return { title:'图已完成',content:`${task}图已完成，请核对计价资料；按面积计价却缺面积的编码会保留待办。` }
+    }
     case 'claim_conflict': {
       const p = safePayload as unknown as ClaimConflictPayload
       const winner = p.winner_user_name ? `（${p.winner_user_name} 已领取）` : ''
@@ -120,11 +118,12 @@ export function formatNotification(
     }
     case 'task_cancelled': {
       const p = safePayload as unknown as TaskCancelledPayload
-      const actor = p.cancelled_by_name ? `${p.cancelled_by_name} ` : ''
+      const actor = String(p.cancelled_by_name ?? '').trim()
       const reason = String(p.cancel_reason ?? '').trim()
+      const message = actor ? `${actor}终止了${task}` : `${task}已终止`
       return {
-        title: '任务已取消',
-        content: reason ? `${task}已被${actor}取消：${reason}` : `${task}已被${actor}取消`,
+        title: '任务已终止',
+        content: reason ? `${message}，原因是${reason}` : message,
       }
     }
     case 'system_broadcast': {
@@ -132,6 +131,15 @@ export function formatNotification(
       const title = String(p.title ?? '').trim() || '系统广播'
       const content = String(p.content ?? '').trim() || '你收到一条系统广播'
       return { title, content }
+    }
+    case 'task_sku_sync_failed': {
+      const p = safePayload as unknown as TaskSKUSyncFailedPayload
+      const count = Number(p.failed_count ?? p.failed_items?.length ?? 0)
+      const summary = String(p.summary ?? '').trim()
+      return {
+        title: 'SKU同步失败',
+        content: summary || `${task}有 ${Number.isFinite(count) && count > 0 ? count : 1} 个SKU同步失败，请查看明细`,
+      }
     }
     default:
       return { title: '系统通知', content: '你收到一条新通知' }

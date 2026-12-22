@@ -24,17 +24,37 @@ interface HomeRouteCandidate {
 const HOME_ROUTE_CANDIDATES: HomeRouteCandidate[] = [
   { name: 'Dashboard', menuKey: 'dashboard' },
   { name: 'TaskList', menuKey: 'task_list' },
-  { name: 'ProductManagement', menuKey: 'product_management' },
+  { name: 'CostRules', menuKey: 'cost_rules' },
   { name: 'AssetsIndex', menuKey: 'resource_management' },
-  { name: 'DataCenter', menuKey: 'report_center' },
-  { name: 'DataCenter', menuKey: 'export_center' },
-  { name: 'AuditLog', menuKey: 'audit_log' },
-  { name: 'DataCenter', menuKey: 'logs_center' },
-  { name: 'Finance', menuKey: 'finance' },
-  { name: 'DataCenter', menuKey: 'kpi' },
-  { name: 'RuleConfig', menuKey: 'rules' },
+  ...(import.meta.env.VITE_OA_FEATURES === 'true' ? [] : [{ name: 'DataCenter', menuKey: 'report_center' }]),
   { name: 'UserManagement', menuKey: 'user_admin' },
 ]
+
+const TASK_LIST_LANDING_QUERY_KEYS = [
+  'tab',
+  'task_category',
+  'status',
+  'q',
+  'task_type',
+  'priority',
+  'creator_id',
+  'owner_department',
+  'owner_org_team',
+  'date_from',
+  'date_to',
+  'overdue',
+] as const
+
+function queryString(value: unknown): string {
+  return Array.isArray(value) ? String(value[0] ?? '') : String(value ?? '')
+}
+
+function hasTaskListLandingScope(query: Record<string, unknown>): boolean {
+  return TASK_LIST_LANDING_QUERY_KEYS.some((key) => {
+    if (!(key in query) || query[key] == null) return false
+    return queryString(query[key]).trim() !== ''
+  })
+}
 
 export function isDashboardEntryRoute(to: RouteLocationNormalizedLoaded): boolean {
   return to.name === 'Dashboard' || to.path === '/'
@@ -44,42 +64,6 @@ export function resolveFirstAccessibleHomeRoute(
   permissionsStore: PermissionStoreLike,
 ): RouteLocationRaw | null {
   for (const candidate of HOME_ROUTE_CANDIDATES) {
-    if (candidate.name === 'TaskList') {
-      const canReviewCustomization =
-        permissionsStore.hasAction?.('task.customization.review') === true ||
-        permissionsStore.hasAction?.('task.customization.effect_review') === true ||
-        permissionsStore.hasMenu('customization_management')
-      const canReviewNormal =
-        permissionsStore.hasAction?.('task.audit.review') === true ||
-        permissionsStore.hasAction?.('task.audit.claim') === true
-      if (canReviewCustomization && !canReviewNormal) {
-        return {
-          name: candidate.name,
-          query: {
-            task_category: 'customization',
-            status: 'PendingCustomizationReview,PendingEffectReview',
-          },
-        }
-      }
-      if (canReviewNormal && !canReviewCustomization) {
-        return {
-          name: candidate.name,
-          query: {
-            task_category: 'normal',
-            status: 'PendingAuditA,PendingAuditB',
-          },
-        }
-      }
-      if (canReviewCustomization && canReviewNormal) {
-        return {
-          name: candidate.name,
-          query: {
-            status: 'PendingAuditA,PendingAuditB,PendingCustomizationReview,PendingEffectReview',
-          },
-        }
-      }
-      return { name: candidate.name }
-    }
     if (permissionsStore.hasMenu(candidate.menuKey)) {
       return { name: candidate.name }
     }
@@ -127,9 +111,28 @@ export function resolvePostLoginLandingRoute(
   if (redirect) {
     const resolvedRedirect = router.resolve(redirect)
     if (resolvedRedirect.matched.length > 0 && canAccessRouteByMeta(resolvedRedirect, permissionsStore)) {
+      const isCreateRedirect =
+        resolvedRedirect.name === 'TaskCreate' ||
+        (resolvedRedirect.name === 'TaskList' && String(resolvedRedirect.query.create ?? '') === '1')
+      const hasDraftID = String(resolvedRedirect.query.draft_id ?? '').trim() !== ''
+      if (isCreateRedirect && !hasDraftID) {
+        return { name: 'TaskList' }
+      }
+      // A shared advanced-query link is intentional. Keep the legacy bare
+      // landing for automatic tab/status redirects without explicit filters.
+      if (resolvedRedirect.name === 'TaskList' && [
+        'person_id', 'nodes', 'creator_id', 'designer_id', 'auditor_id', 'audit_state',
+        'owner_department_id', 'owner_team_id', 'node',
+      ].some(key => queryString(resolvedRedirect.query[key]).trim())) return redirect
+      if (
+        resolvedRedirect.name === 'TaskList' &&
+        hasTaskListLandingScope(resolvedRedirect.query as Record<string, unknown>)
+      ) {
+        return { name: 'TaskList' }
+      }
       return redirect
     }
   }
 
-  return resolveFirstAccessibleHomeRoute(permissionsStore) ?? { name: 'Forbidden' }
+  return resolveFirstAccessibleHomeRoute(permissionsStore) ?? { name: import.meta.env.VITE_OA_FEATURES === 'true' ? 'Me' : 'Forbidden' }
 }

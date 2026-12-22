@@ -143,10 +143,12 @@ func TestAssetFilesHandlerServeFilePassesThroughUpstream404(t *testing.T) {
 	}
 }
 
-func TestAssetFilesHandlerServeFileRedirectsToOSSDirectOnUpstream404(t *testing.T) {
+func TestAssetFilesHandlerServeFileRedirectsToOSSDirectWithoutProbingUpstream(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
+	upstreamCalled := false
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		upstreamCalled = true
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, "not found in upload service")
 	}))
@@ -169,6 +171,9 @@ func TestAssetFilesHandlerServeFileRedirectsToOSSDirectOnUpstream404(t *testing.
 	}
 	if got := rec.Header().Get("Location"); got != "https://oss.example/ref.jpeg?sig=1" {
 		t.Fatalf("Location = %q", got)
+	}
+	if upstreamCalled {
+		t.Fatal("legacy upload-service upstream must not be probed when OSS direct signing is available")
 	}
 }
 
@@ -243,6 +248,94 @@ func TestAssetFilesHandlerServeFileAllowsAuthorizedTaskAssetStorageKey(t *testin
 	}
 	if rec.Body.String() != "ok" {
 		t.Fatalf("body = %q, want ok", rec.Body.String())
+	}
+}
+
+func TestAssetFilesHandlerServeFileAllowsAttachedTaskCreateReferenceViewer(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	const (
+		storageKey = "tasks/task-create-reference/assets/PRECREATE-REFERENCE/v1/derived/reference.zip"
+		refID      = "ref-precreate-1"
+		taskID     = int64(2171)
+		designerID = int64(228)
+	)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/zip")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "zip-bytes")
+	}))
+	defer upstream.Close()
+
+	h := NewAssetFilesHandler(upstream.URL, "oss-token", "nas", zap.NewNop())
+	h.SetFileAccessPolicy(
+		assetFilesTaskRepoStub{tasks: map[int64]*domain.Task{
+			taskID: {ID: taskID, DesignerID: assetFilesInt64Ptr(designerID)},
+		}},
+		assetFilesTaskAssetRepoStub{},
+		assetFilesStorageRefRepoStub{
+			refsByKey: map[string]*domain.AssetStorageRef{
+				storageKey: {
+					RefID:     refID,
+					OwnerType: domain.AssetOwnerTypeTaskCreateReference,
+					OwnerID:   249,
+					RefKey:    storageKey,
+				},
+			},
+			taskIDsByRef: map[string][]int64{refID: {taskID}},
+		},
+		nil,
+	)
+	router := gin.New()
+	router.GET("/v1/assets/files/*path", h.ServeFile)
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/assets/files/"+storageKey, nil)
+	req = req.WithContext(domain.WithRequestActor(req.Context(), assetFilesTaskViewActor(designerID, domain.AccessScopeSelf)))
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 body=%s", rec.Code, rec.Body.String())
+	}
+	if rec.Body.String() != "zip-bytes" {
+		t.Fatalf("body = %q, want zip-bytes", rec.Body.String())
+	}
+}
+
+func TestAssetFilesHandlerServeFileRejectsUnattachedTaskCreateReferenceViewer(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	const storageKey = "tasks/task-create-reference/assets/PRECREATE-REFERENCE/v1/derived/unattached.zip"
+	h := NewAssetFilesHandler("http://example.invalid", "oss-token", "nas", zap.NewNop())
+	h.SetFileAccessPolicy(
+		assetFilesTaskRepoStub{},
+		assetFilesTaskAssetRepoStub{},
+		assetFilesStorageRefRepoStub{refsByKey: map[string]*domain.AssetStorageRef{
+			storageKey: {
+				RefID:     "ref-unattached",
+				OwnerType: domain.AssetOwnerTypeTaskCreateReference,
+				OwnerID:   249,
+				RefKey:    storageKey,
+			},
+		}},
+		nil,
+	)
+	router := gin.New()
+	router.GET("/v1/assets/files/*path", h.ServeFile)
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/assets/files/"+storageKey, nil)
+	req = req.WithContext(domain.WithRequestActor(req.Context(), domain.RequestActor{
+		ID:       228,
+		Username: "designer",
+		Roles:    []domain.Role{domain.RoleDesigner},
+		Source:   domain.RequestActorSourceSessionToken,
+		AuthMode: domain.AuthModeSessionTokenRoleEnforced,
+	}))
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403 body=%s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -369,11 +462,20 @@ func (r assetFilesTaskAssetRepoStub) NextAssetVersionNo(context.Context, repo.Tx
 }
 
 type assetFilesStorageRefRepoStub struct {
-	refsByKey map[string]*domain.AssetStorageRef
+	refsByKey     map[string]*domain.AssetStorageRef
+	taskIDsByRef  map[string][]int64
+	attachedTasks error
 }
 
 func (r assetFilesStorageRefRepoStub) GetByRefKey(_ context.Context, refKey string) (*domain.AssetStorageRef, error) {
 	return r.refsByKey[refKey], nil
+}
+
+func (r assetFilesStorageRefRepoStub) ListAttachedTaskIDsByRefID(_ context.Context, refID string) ([]int64, error) {
+	if r.attachedTasks != nil {
+		return nil, r.attachedTasks
+	}
+	return r.taskIDsByRef[refID], nil
 }
 
 type assetFilesTaskRepoStub struct {
@@ -408,10 +510,6 @@ func (r assetFilesTaskRepoStub) List(context.Context, repo.TaskListFilter) ([]*d
 	return nil, 0, nil
 }
 
-func (r assetFilesTaskRepoStub) ListBoardCandidates(context.Context, repo.TaskBoardCandidateFilter) ([]*domain.TaskListItem, error) {
-	return nil, nil
-}
-
 func (r assetFilesTaskRepoStub) UpdateDetailBusinessInfo(context.Context, repo.Tx, *domain.TaskDetail) error {
 	return nil
 }
@@ -441,14 +539,29 @@ func (r assetFilesTaskRepoStub) UpdateCustomizationState(context.Context, repo.T
 }
 
 func assetFilesSessionActor() domain.RequestActor {
+	return assetFilesTaskViewActor(1, domain.AccessScopeGlobal)
+}
+
+func assetFilesTaskViewActor(id int64, scope domain.AccessScopeMode) domain.RequestActor {
+	assignment := domain.AccessAssignment{
+		UserID: id, RoleID: 71, RoleCode: "task_viewer", ScopeMode: scope, SourceType: "direct",
+	}
 	return domain.RequestActor{
-		ID:       1,
-		Username: "admin",
-		Roles:    []domain.Role{domain.RoleSuperAdmin},
-		Source:   domain.RequestActorSourceSessionToken,
-		AuthMode: domain.AuthModeSessionTokenRoleEnforced,
+		ID: id, Username: "task-viewer", Source: domain.RequestActorSourceSessionToken,
+		AuthMode:    domain.AuthModeSessionTokenRoleEnforced,
+		Permissions: []domain.PermissionCode{domain.PermissionTaskView},
+		EffectiveAccess: &domain.EffectiveAccess{
+			UserID: id, Permissions: []domain.PermissionCode{domain.PermissionTaskView},
+			Assignments: []domain.AccessAssignment{assignment},
+			Sources: []domain.EffectiveAccessNote{{
+				Permission: domain.PermissionTaskView, RoleID: assignment.RoleID,
+				RoleCode: assignment.RoleCode, SourceType: assignment.SourceType, ScopeMode: scope,
+			}},
+		},
 	}
 }
+
+func assetFilesInt64Ptr(value int64) *int64 { return &value }
 
 func TestAssetFilesHandlerServeFileEscapesStorageKeyPath(t *testing.T) {
 	gin.SetMode(gin.TestMode)
@@ -572,4 +685,64 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 	return f(r)
+}
+
+type erpDisplayStub struct {
+	key   string
+	calls int
+	fail  bool
+}
+
+func (s *erpDisplayStub) LegacyObjectKey(context.Context, int64) (string, error) { return s.key, nil }
+func (s *erpDisplayStub) Resolve(_ context.Context, key string, small bool) (string, error) {
+	s.calls++
+	if s.fail || key != s.key {
+		return "", io.ErrUnexpectedEOF
+	}
+	if small {
+		return "erp-product-images/display/v1/480/x.jpg", nil
+	}
+	return "erp-product-images/display/v1/1200/x.jpg", nil
+}
+func TestERPDisplayHistoricalRedirectsAndOriginal(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	s := &erpDisplayStub{key: "tasks/production.jpg"}
+	asset := &domain.TaskAsset{ID: 42, TaskID: 1, FileName: "production.jpg", StorageKey: &s.key}
+	signer := service.NewERPImageProxySigner(service.ERPImageProxyConfig{PublicBaseURL: "https://example.test", SigningSecret: "test"})
+	oss := service.NewOSSDirectService(service.OSSDirectConfig{Enabled: true, Bucket: "bucket", Endpoint: "oss.test", AccessKeyID: "id", AccessKeySecret: "secret"})
+	h := NewAssetFilesHandler("", "", "oss", zap.NewNop(), oss)
+	h.erpDisplays = s
+	h.SetERPImageProxy(assetFilesTaskAssetRepoStub{assets: map[int64]*domain.TaskAsset{42: asset}}, signer)
+	h.SetERPImageLegacyRepo(s)
+	router := gin.New()
+	router.GET(service.ERPImageProxyPathPrefix+"/:version_id", h.ServeERPProductImage)
+	router.GET(service.ERPImageProxyPathPrefix+"/oss/:object_id", h.ServeLegacyERPProductImage)
+	router.GET("/v1/assets/files/*path", h.ServeFile)
+	check := func(raw, path string, status int) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest("GET", raw, nil))
+		u, _ := url.Parse(rec.Header().Get("Location"))
+		if rec.Code != status || u.Path != path {
+			t.Fatalf("redirect=%q status=%d want %q %d", u.Path, rec.Code, path, status)
+		}
+	}
+	for _, link := range []string{*signer.BuildImageURL(asset), *signer.BuildLegacyImageURL(42, s.key)} {
+		s.fail = false
+		before := s.calls
+		check(link+"x", "", 403)
+		check(link+"&size=original", "", 400)
+		if s.calls != before {
+			t.Fatal("invalid request rendered")
+		}
+		check(link, "/erp-product-images/display/v1/1200/x.jpg", 302)
+		check(link+"&size=small", "/erp-product-images/display/v1/480/x.jpg", 302)
+		s.fail = true
+		check(link, "/"+s.key, 302)
+	}
+	before := s.calls
+	check("/v1/assets/files/"+s.key, "/"+s.key, 302)
+	if s.calls != before {
+		t.Fatal("original passed through ERP renderer")
+	}
 }

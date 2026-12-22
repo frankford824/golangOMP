@@ -5,8 +5,9 @@ import {
   formatRetouchRequirementFolderLabel,
   resolveRetouchBatchZipPrefix,
   resolveRetouchSingleAttachmentFilename,
+  RETOUCH_ZIP_REFERENCE_DIR,
   validateRetouchBatchDownloadPlan,
-  MAX_RETouch_BATCH_DOWNLOAD_ASSETS,
+  MAX_RETOUCH_BATCH_DOWNLOAD_ASSETS,
 } from '@/domain/retouch-requirement-batch-download'
 import type { RetouchRequirement } from '@/domain/types/retouch-requirement'
 
@@ -77,6 +78,19 @@ describe('buildRetouchBatchDownloadPlan', () => {
     expect(plan.entries[0].preferredFilename).toBe('pack.psd')
   })
 
+  it('collects source materials from every requirement without adding reference images', () => {
+    const plan = buildRetouchBatchDownloadPlan([
+      ...requirements,
+      sampleRequirement({ id: 12, sourceAssets: [{
+        id: '202',
+        file_role: 'source',
+        current_version: { id: '302', file_name: 'second.png', download_url: 'https://cdn.example/second.png' },
+      } as never] }),
+    ], 'all_sources')
+    expect(plan.entries.map((entry) => entry.assetId)).toEqual([201, 202])
+    expect(plan.entries.every((entry) => entry.zipPath.endsWith('/素材文件'))).toBe(true)
+  })
+
   it('uses SKU and requirement description for retouch batch filenames when available', () => {
     const plan = buildRetouchBatchDownloadPlan(
       [
@@ -113,8 +127,8 @@ describe('buildRetouchBatchDownloadPlan', () => {
 })
 
 describe('validateRetouchBatchDownloadPlan', () => {
-  it('rejects when asset id count exceeds batch limit', () => {
-    const entries = Array.from({ length: MAX_RETouch_BATCH_DOWNLOAD_ASSETS + 1 }, (_, i) => ({
+  it('allows more than the old 100 asset id limit', () => {
+    const entries = Array.from({ length: 125 }, (_, i) => ({
       key: `a-${i}`,
       assetId: i + 1,
       preferredFilename: `f-${i}.jpg`,
@@ -126,8 +140,27 @@ describe('validateRetouchBatchDownloadPlan', () => {
       legacyCount: 0,
       skippedUnavailableCount: 0,
     })
+    expect(validation.ok).toBe(true)
+    expect(validation.assetIdCount).toBe(125)
+  })
+
+  it('rejects when asset id count exceeds the endpoint safety limit', () => {
+    const entries = Array.from({ length: MAX_RETOUCH_BATCH_DOWNLOAD_ASSETS + 1 }, (_, i) => ({
+      key: `a-${i}`,
+      assetId: i + 1,
+      preferredFilename: `f-${i}.jpg`,
+      directory: RETOUCH_ZIP_REFERENCE_DIR,
+      zipPath: `${RETOUCH_ZIP_REFERENCE_DIR}/f-${i}.jpg`,
+    }))
+    const validation = validateRetouchBatchDownloadPlan({
+      entries,
+      assetIdCount: entries.length,
+      legacyCount: 0,
+      skippedUnavailableCount: 0,
+    })
+
     expect(validation.ok).toBe(false)
-    expect(validation.message).toContain('100')
+    expect(validation.message).toContain(String(MAX_RETOUCH_BATCH_DOWNLOAD_ASSETS))
   })
 })
 
@@ -170,5 +203,16 @@ describe('resolveRetouchBatchZipPrefix', () => {
         '刘露充绒字母和聪明门画图',
       ),
     ).toBe('NSKT001024-刘露充绒字母和聪明门画图-需求1-素材文件')
+  })
+
+  it('labels an all-source-material package without mixing reference attachments', () => {
+    expect(
+      resolveRetouchBatchZipPrefix(
+        [sampleRequirement({ skuCode: 'NSKT001024' })],
+        'all_sources',
+        undefined,
+        '批量修图',
+      ),
+    ).toBe('NSKT001024-批量修图-素材文件')
   })
 })

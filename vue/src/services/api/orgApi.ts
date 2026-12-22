@@ -1,5 +1,5 @@
 /**
- * 组织相关 API（筛选下拉、v0.9 组织主数据变更）
+ * 组织相关 API（稳定 ID 筛选与组织主数据维护）。
  */
 import http from '@/services/http'
 import type { Department, Group } from '@/types'
@@ -8,13 +8,18 @@ export interface OrgDepartmentRecord {
   id: string
   name: string
   enabled?: boolean
+  /** 后端 member_count:该部门当前人数(含停用账号),用于树上人数徽标与治理判断 */
+  memberCount?: number
 }
 
 export interface OrgTeamRecord {
   id: string
   name: string
   departmentId: string
+  departmentName?: string
   enabled?: boolean
+  /** 后端 member_count:该小组当前人数(含停用账号) */
+  memberCount?: number
 }
 
 export interface OrgOwnershipOptionsParsed {
@@ -26,22 +31,43 @@ export interface OrgOwnershipOptionsParsed {
   teamRecords: OrgTeamRecord[]
 }
 
+export interface FetchOrgOwnershipOptionsOptions {
+  signal?: AbortSignal
+  includeDisabled?: boolean
+  /** 默认失败时静默返回空列表;置 true 时把网络/解析错误抛给调用方显式提示 */
+  throwOnError?: boolean
+}
+
 function asString(v: unknown): string | undefined {
   if (typeof v === 'string' && v.trim() !== '') return v.trim()
   return undefined
 }
 
-function recordEntityId(rec: Record<string, unknown>): string | undefined {
-  const v = rec.id ?? rec.department_id ?? rec.team_id
-  if (typeof v === 'number' && Number.isFinite(v)) return String(v)
-  if (typeof v === 'string' && v.trim()) return v.trim()
+function recordEntityId(rec: Record<string, unknown>, keys: string[]): string | undefined {
+  for (const key of keys) {
+    const v = rec[key]
+    if (typeof v === 'number' && Number.isFinite(v)) return String(v)
+    if (typeof v === 'string' && v.trim()) return v.trim()
+  }
   return undefined
+}
+
+function recordDepartmentId(rec: Record<string, unknown>): string | undefined {
+  return recordEntityId(rec, ['id', 'department_id', 'departmentId'])
+}
+
+function recordTeamId(rec: Record<string, unknown>): string | undefined {
+  return recordEntityId(rec, ['id', 'team_id', 'teamId'])
 }
 
 function unwrapCreatedRow(body: unknown): Record<string, unknown> {
   const root = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>
   const inner = (root.data && typeof root.data === 'object' ? root.data : root) as Record<string, unknown>
   return inner
+}
+
+function isAbortSignalLike(value: unknown): value is AbortSignal {
+  return !!value && typeof value === 'object' && 'aborted' in value && 'addEventListener' in value
 }
 
 /** 将 GET /v1/org/options 中带 id 的读模型同步为任务侧 / 小组管理用的 Department[]、Group[] */
@@ -87,7 +113,7 @@ export async function createOrgDepartment(payload: {
     enabled: payload.enabled ?? true,
   })
   const row = unwrapCreatedRow(res.data)
-  const id = recordEntityId(row) ?? ''
+  const id = recordDepartmentId(row) ?? ''
   const name = asString(row.name) ?? payload.name.trim()
   if (!id) throw new Error('创建部门成功但未返回 id')
   return { id, name }
@@ -111,53 +137,90 @@ export async function createOrgTeam(payload: {
     enabled: payload.enabled ?? true,
   })
   const row = unwrapCreatedRow(res.data)
-  const id = recordEntityId(row) ?? ''
+  const id = recordTeamId(row) ?? ''
   const name = asString(row.name) ?? payload.name.trim()
   const did = asString(row.department_id ?? row.departmentId) ?? String(payload.department_id)
   if (!id) throw new Error('创建小组成功但未返回 id')
   return { id, name, department_id: did }
 }
 
-/** PUT /v1/org/departments/{id} — v0.9 仅 enabled */
-export async function updateOrgDepartment(id: string | number, enabled: boolean): Promise<void> {
-  await http.put(`/v1/org/departments/${id}`, { enabled })
+export interface UpdateOrgDepartmentPayload {
+  name?: string
+  enabled?: boolean
 }
 
-/** PUT /v1/org/teams/{id} — v0.9 仅 enabled */
-export async function updateOrgTeam(id: string | number, enabled: boolean): Promise<void> {
-  await http.put(`/v1/org/teams/${id}`, { enabled })
+export interface UpdateOrgTeamPayload {
+  name?: string
+  enabled?: boolean
 }
 
-export const orgMoveRequestsApi = {
-  list: (params?: Record<string, unknown>, signal?: AbortSignal) =>
-    http.get('/v1/org-move-requests', { params, signal }),
+/** PUT /v1/org/departments/{id} */
+export async function updateOrgDepartment(
+  id: string | number,
+  payload: UpdateOrgDepartmentPayload | boolean,
+): Promise<void> {
+  await http.put(`/v1/org/departments/${id}`, typeof payload === 'boolean' ? { enabled: payload } : payload)
+}
 
-  /**
-   * POST /v1/departments/{departmentId}/org-move-requests
-   */
-  create: (departmentId: string | number, payload: Record<string, unknown>, signal?: AbortSignal) =>
-    http.post(`/v1/departments/${encodeURIComponent(String(departmentId))}/org-move-requests`, payload, { signal }),
+/** PUT /v1/org/teams/{id} */
+export async function updateOrgTeam(
+  id: string | number,
+  payload: UpdateOrgTeamPayload | boolean,
+): Promise<void> {
+  await http.put(`/v1/org/teams/${id}`, typeof payload === 'boolean' ? { enabled: payload } : payload)
+}
 
-  approve: (id: string, payload: Record<string, unknown> = {}, signal?: AbortSignal) =>
-    http.post(`/v1/org-move-requests/${encodeURIComponent(id)}/approve`, payload, { signal }),
+/** POST /v1/org/departments/{id}/merge — 把 source 部门的用户/小组并入 target 后停用 source */
+export async function mergeOrgDepartment(
+  sourceId: string | number,
+  targetDepartmentId: string | number,
+): Promise<void> {
+  await http.post(`/v1/org/departments/${sourceId}/merge`, {
+    target_department_id: Number(targetDepartmentId),
+  })
+}
 
-  reject: (id: string, payload: Record<string, unknown>, signal?: AbortSignal) =>
-    http.post(`/v1/org-move-requests/${encodeURIComponent(id)}/reject`, payload, { signal }),
+/** POST /v1/org/teams/{id}/merge — 把 source 小组的用户并入 target 小组后停用 source */
+export async function mergeOrgTeam(
+  sourceId: string | number,
+  targetTeamId: string | number,
+): Promise<void> {
+  await http.post(`/v1/org/teams/${sourceId}/merge`, {
+    target_team_id: Number(targetTeamId),
+  })
+}
+
+/** DELETE /v1/org/departments/{id} — 仅允许删除已停用且无成员的部门(硬删除,含其小组) */
+export async function deleteOrgDepartment(id: string | number): Promise<void> {
+  await http.delete(`/v1/org/departments/${id}`)
+}
+
+/** DELETE /v1/org/teams/{id} — 仅允许删除已停用且无成员的小组(硬删除) */
+export async function deleteOrgTeam(id: string | number): Promise<void> {
+  await http.delete(`/v1/org/teams/${id}`)
 }
 
 /**
  * GET /v1/org/options
  * 响应结构兼容多种后端形态；失败时返回空列表，不抛错。
  */
-export async function fetchOrgOwnershipOptions(signal?: AbortSignal): Promise<OrgOwnershipOptionsParsed> {
+export async function fetchOrgOwnershipOptions(
+  signalOrOptions?: AbortSignal | FetchOrgOwnershipOptionsOptions,
+): Promise<OrgOwnershipOptionsParsed> {
   const empty: OrgOwnershipOptionsParsed = {
     departmentOptions: [],
     teamOptions: [],
     departmentRecords: [],
     teamRecords: [],
   }
+  const requestOptions: FetchOrgOwnershipOptionsOptions = isAbortSignalLike(signalOrOptions)
+    ? { signal: signalOrOptions }
+    : (signalOrOptions ?? {})
   try {
-    const res = await http.get<unknown>('/v1/org/options', { signal })
+    const res = await http.get<unknown>('/v1/org/options', {
+      signal: requestOptions.signal,
+      params: requestOptions.includeDisabled ? { include_disabled: true } : undefined,
+    })
     const body = (res.data as { data?: unknown })?.data ?? res.data
     if (!body || typeof body !== 'object') return empty
     const o = body as Record<string, unknown>
@@ -200,7 +263,7 @@ export async function fetchOrgOwnershipOptions(signal?: AbortSignal): Promise<Or
         if (!d || typeof d !== 'object') continue
         const rec = d as Record<string, unknown>
         const deptName = asString(rec.name ?? rec.label ?? rec.title)
-        const teams = rec.teams
+        const teams = Array.isArray(rec.team_items) ? rec.team_items : rec.teams
         if (!Array.isArray(teams)) continue
         for (const t of teams) {
           if (typeof t === 'string') {
@@ -280,35 +343,39 @@ export async function fetchOrgOwnershipOptions(signal?: AbortSignal): Promise<Or
       for (const d of rawDepts) {
         if (typeof d !== 'object' || !d) continue
         const rec = d as Record<string, unknown>
-        const did = recordEntityId(rec)
+        const did = recordDepartmentId(rec)
         const dname = asString(rec.name ?? rec.label ?? rec.title)
         if (did && dname) {
           departmentRecords.push({
             id: did,
             name: dname,
-            enabled: rec.enabled === false ? false : undefined,
+            enabled: rec.enabled === false ? false : true,
+            memberCount: typeof rec.member_count === 'number' ? rec.member_count : undefined,
           })
         }
-        const teams = rec.teams
+        const teams = Array.isArray(rec.team_items) ? rec.team_items : rec.teams
         if (!Array.isArray(teams) || !did) continue
         for (const t of teams) {
           if (typeof t !== 'object' || !t) continue
           const tr = t as Record<string, unknown>
-          const tid = recordEntityId(tr)
+          const tid = recordTeamId(tr)
           const tname = asString(tr.name ?? tr.label ?? tr.team ?? tr.value)
           if (!tid || !tname) continue
           teamRecords.push({
             id: tid,
             name: tname,
             departmentId: did,
-            enabled: tr.enabled === false ? false : undefined,
+            departmentName: dname,
+            enabled: tr.enabled === false ? false : true,
+            memberCount: typeof tr.member_count === 'number' ? tr.member_count : undefined,
           })
         }
       }
     }
 
     return { departmentOptions, teamOptions, departmentRecords, teamRecords }
-  } catch {
+  } catch (error) {
+    if (requestOptions.throwOnError) throw error
     return empty
   }
 }

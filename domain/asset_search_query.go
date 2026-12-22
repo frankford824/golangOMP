@@ -43,19 +43,36 @@ const (
 	AssetFormatCategoryArchive AssetFormatCategoryFilter = "archive"
 )
 
+type AssetSearchTimeBasis string
+
+const (
+	AssetSearchTimeBasisUploadedAt    AssetSearchTimeBasis = "asset_uploaded_at"
+	AssetSearchTimeBasisTaskCreatedAt AssetSearchTimeBasis = "task_created_at"
+)
+
 type AssetSearchQuery struct {
-	Keyword        string
-	ModuleKey      string
-	OwnerTeamCode  string
-	CreatedFrom    *time.Time
-	CreatedTo      *time.Time
-	Page           int
-	Size           int
-	IsArchived     AssetArchiveFilter
-	TaskStatus     AssetTaskStatusFilter
-	Source         AssetResourceSource
-	UsableState    AssetUsableStateFilter
-	FormatCategory AssetFormatCategoryFilter
+	Keyword                string
+	ModuleKey              string
+	OwnerTeamCode          string
+	CreatedFrom            *time.Time
+	CreatedTo              *time.Time
+	TimeBasis              AssetSearchTimeBasis
+	Page                   int
+	Size                   int
+	IsArchived             AssetArchiveFilter
+	TaskStatus             AssetTaskStatusFilter
+	Source                 AssetResourceSource
+	UsableState            AssetUsableStateFilter
+	FormatCategory         AssetFormatCategoryFilter
+	BusinessLane           TaskBusinessLane
+	AssetType              TaskAssetType
+	OperationalVisibleOnly bool
+	// IncludeExternalOSSArchive is internal-only and is used by production
+	// packaging to recover migrated external files that remain available in OSS.
+	IncludeExternalOSSArchive bool
+	// AccessScopeKey is an internal cache partition derived from the resolved
+	// actor and access-policy revision. It is never accepted from public input.
+	AccessScopeKey string
 }
 
 func (q AssetSearchQuery) Normalized() AssetSearchQuery {
@@ -103,5 +120,14 @@ func (q AssetSearchQuery) Normalized() AssetSearchQuery {
 	default:
 		q.FormatCategory = AssetFormatCategoryAll
 	}
+	switch q.TimeBasis {
+	case AssetSearchTimeBasisTaskCreatedAt:
+	default:
+		q.TimeBasis = AssetSearchTimeBasisUploadedAt
+	}
+	if !q.BusinessLane.Valid() {
+		q.BusinessLane = ""
+	}
+	q.AssetType = q.AssetType.Canonical()
 	return q
 }

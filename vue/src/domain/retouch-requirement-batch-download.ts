@@ -15,14 +15,15 @@ import {
 } from '@/utils/batchZipDownload'
 import { resolveApiUserMessage } from '@/utils/api-message-zh'
 
-/** Align with POST /v1/assets/batch-download limit (OpenAPI maxItems: 100). */
-export const MAX_RETouch_BATCH_DOWNLOAD_ASSETS = 100
+/** Align with POST /v1/assets/batch-download maxItems. */
+export const MAX_RETOUCH_BATCH_DOWNLOAD_ASSETS = 500
 
 export const RETOUCH_ZIP_REFERENCE_DIR = '参考图'
 export const RETOUCH_ZIP_SOURCE_DIR = '素材文件'
 
 export type RetouchBatchDownloadScope =
   | 'all_attachments'
+  | 'all_sources'
   | 'requirement_all'
   | 'requirement_references'
   | 'requirement_sources'
@@ -101,7 +102,7 @@ export function resolveRetouchBatchZipPrefix(
   taskBusinessName?: string,
 ): string {
   const selected =
-    scope === 'all_attachments'
+    scope === 'all_attachments' || scope === 'all_sources'
       ? requirements
       : requirementIndex != null && requirementIndex >= 0
         ? [requirements[requirementIndex]].filter(Boolean)
@@ -131,6 +132,7 @@ function resolveRetouchBatchZipSku(requirements: Array<RetouchRequirement | unde
 
 function retouchBatchScopeSuffix(scope: RetouchBatchDownloadScope, requirementIndex?: number): string {
   if (scope === 'all_attachments') return ''
+  if (scope === 'all_sources') return RETOUCH_ZIP_SOURCE_DIR
   const requirementLabel =
     requirementIndex != null && requirementIndex >= 0 ? formatRetouchRequirementFolderLabel(requirementIndex) : ''
   switch (scope) {
@@ -216,7 +218,7 @@ export function buildRetouchBatchDownloadPlan(
 ): RetouchBatchDownloadPlan {
   const entries: RetouchBatchDownloadPlanEntry[] = []
   const indices =
-    scope === 'all_attachments'
+    scope === 'all_attachments' || scope === 'all_sources'
       ? requirements.map((_, index) => index)
       : requirementIndex != null && requirementIndex >= 0
         ? [requirementIndex]
@@ -238,7 +240,7 @@ export function buildRetouchBatchDownloadPlan(
     const includeRefs =
       scope === 'all_attachments' || scope === 'requirement_all' || scope === 'requirement_references'
     const includeSources =
-      scope === 'all_attachments' || scope === 'requirement_all' || scope === 'requirement_sources'
+      scope === 'all_attachments' || scope === 'all_sources' || scope === 'requirement_all' || scope === 'requirement_sources'
 
     if (includeRefs) {
       entries.push(...buildReferenceEntries(item, index, refs, folder))
@@ -288,10 +290,10 @@ export function validateRetouchBatchDownloadPlan(plan: RetouchBatchDownloadPlan)
       totalEntryCount: 0,
     }
   }
-  if (plan.assetIdCount > MAX_RETouch_BATCH_DOWNLOAD_ASSETS) {
+  if (plan.assetIdCount > MAX_RETOUCH_BATCH_DOWNLOAD_ASSETS) {
     return {
       ok: false,
-      message: `当前批量下载最多支持 ${MAX_RETouch_BATCH_DOWNLOAD_ASSETS} 个附件，请分需求下载。`,
+      message: `当前批量下载最多支持 ${MAX_RETOUCH_BATCH_DOWNLOAD_ASSETS} 个附件，请分需求下载。`,
       assetIdCount: plan.assetIdCount,
       totalEntryCount,
     }

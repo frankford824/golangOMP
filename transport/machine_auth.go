@@ -13,11 +13,17 @@ import (
 )
 
 const agentTokenHeader = "X-Agent-Token"
+const externalAssetEventTokenHeader = "X-External-Asset-Event-Token"
+const assetSyncTokenHeader = "X-Asset-Sync-Token"
+const erpBridgeCostTokenHeader = "X-ERP-Bridge-Cost-Token"
 
 // agentAPIToken is the pre-shared secret for the NAS agent machine endpoints
 // (/v1/agent/*). When unset the endpoints reject every request, so deployments
 // must configure AGENT_API_TOKEN before agents can sync.
 var agentAPIToken = strings.TrimSpace(os.Getenv("AGENT_API_TOKEN"))
+var externalAssetEventToken = strings.TrimSpace(os.Getenv("EXTERNAL_ASSETS_EVENT_TOKEN"))
+var assetSyncToken = strings.TrimSpace(os.Getenv("ASSET_SYNC_API_TOKEN"))
+var erpBridgeCostAPIToken = strings.TrimSpace(os.Getenv("ERP_BRIDGE_COST_API_TOKEN"))
 
 // withAgentTokenAuth protects machine-to-machine NAS agent endpoints with a
 // pre-shared token carried in X-Agent-Token (or Authorization: Bearer).
@@ -29,6 +35,57 @@ func withAgentTokenAuth() gin.HandlerFunc {
 		}
 		if agentAPIToken == "" || provided == "" ||
 			subtle.ConstantTimeCompare([]byte(provided), []byte(agentAPIToken)) != 1 {
+			abortUnauthorized(c)
+			return
+		}
+		c.Next()
+	}
+}
+
+// withExternalAssetEventTokenAuth gives the NAS watcher a narrowly scoped
+// credential instead of granting access to the legacy /v1/agent job APIs.
+func withExternalAssetEventTokenAuth() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		provided := strings.TrimSpace(c.GetHeader(externalAssetEventTokenHeader))
+		if provided == "" {
+			provided = parseBearerToken(c.GetHeader(authorizationHeader))
+		}
+		if externalAssetEventToken == "" || provided == "" ||
+			subtle.ConstantTimeCompare([]byte(provided), []byte(externalAssetEventToken)) != 1 {
+			abortUnauthorized(c)
+			return
+		}
+		c.Next()
+	}
+}
+
+// withAssetSyncTokenAuth is a fail-closed credential dedicated to the
+// finalized manifest and download-ticket read APIs.
+func withAssetSyncTokenAuth() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		provided := strings.TrimSpace(c.GetHeader(assetSyncTokenHeader))
+		if provided == "" {
+			provided = parseBearerToken(c.GetHeader(authorizationHeader))
+		}
+		if assetSyncToken == "" || provided == "" ||
+			subtle.ConstantTimeCompare([]byte(provided), []byte(assetSyncToken)) != 1 {
+			abortUnauthorized(c)
+			return
+		}
+		c.Next()
+	}
+}
+
+// withERPBridgeCostTokenAuth protects the read-only /api/cost endpoints with a
+// credential that is intentionally distinct from ERP_BRIDGE_INTERNAL_TOKEN.
+func withERPBridgeCostTokenAuth() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		provided := strings.TrimSpace(c.GetHeader(erpBridgeCostTokenHeader))
+		if provided == "" {
+			provided = parseBearerToken(c.GetHeader(authorizationHeader))
+		}
+		if erpBridgeCostAPIToken == "" || provided == "" ||
+			subtle.ConstantTimeCompare([]byte(provided), []byte(erpBridgeCostAPIToken)) != 1 {
 			abortUnauthorized(c)
 			return
 		}
@@ -50,6 +107,11 @@ func withAssetFileTokenFallback(resolver RequestActorResolver) gin.HandlerFunc {
 		token := ""
 		if cookie, err := c.Cookie(handler.AssetFilesTokenCookie); err == nil {
 			token = strings.TrimSpace(cookie)
+		}
+		if token == "" {
+			if cookie, err := c.Cookie(handler.AssetStreamTokenCookie); err == nil {
+				token = strings.TrimSpace(cookie)
+			}
 		}
 		if token != "" && resolver != nil {
 			if actor, appErr := resolver.ResolveRequestActor(c.Request.Context(), token); appErr == nil && actor != nil && domain.IsSessionBackedRequestActor(*actor) {

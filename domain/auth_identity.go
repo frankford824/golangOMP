@@ -1,6 +1,19 @@
 package domain
 
-import "time"
+import (
+	"context"
+	"time"
+)
+
+type passwordChangeKey struct{}
+
+func WithPasswordChangeRequest(ctx context.Context) context.Context {
+	return context.WithValue(ctx, passwordChangeKey{}, true)
+}
+func IsPasswordChangeRequest(ctx context.Context) bool {
+	v, _ := ctx.Value(passwordChangeKey{}).(bool)
+	return v
+}
 
 type UserStatus string
 type Department string
@@ -21,6 +34,10 @@ const (
 	DepartmentBakeryWH    Department = "烘焙仓储部"
 )
 
+// DefaultDepartments returns the v1.0 official org baseline only. Legacy
+// compatibility departments (设计部 / 采购部 / 仓储部 / 烘焙仓储部) are intentionally
+// excluded so that org-master seeding can never resurrect retired rows; use
+// CompatibilityDepartments when validating historical config/data inputs.
 func DefaultDepartments() []Department {
 	return []Department{
 		DepartmentHR,
@@ -30,7 +47,15 @@ func DefaultDepartments() []Department {
 		DepartmentOperations,
 		DepartmentCloudWarehouse,
 		DepartmentUnassigned,
-		// Compatibility values.
+	}
+}
+
+// CompatibilityDepartments lists retired department names that may still
+// appear in persisted user rows, historical task snapshots, or existing
+// auth_identity.json files. They are accepted as historical inputs but are
+// never seeded into org master again.
+func CompatibilityDepartments() []Department {
+	return []Department{
 		DepartmentDesign,
 		DepartmentProcurement,
 		DepartmentWarehouse,
@@ -38,15 +63,34 @@ func DefaultDepartments() []Department {
 	}
 }
 
+// DefaultOrgDepartmentTeams returns the v1.0 official baseline team layout.
+// Legacy operations groups (运营一组~运营七组) and compatibility departments are
+// intentionally excluded: they only exist as historical rows in org master
+// and must not be re-created by startup seeding.
 func DefaultOrgDepartmentTeams() map[string][]string {
 	return map[string][]string{
-		string(DepartmentHR):               {"默认组", "人事管理组"},
-		string(DepartmentDesignRD):         {"默认组", "研发默认组"},
-		string(DepartmentCustomizationArt): {"默认组", "定制默认组"},
-		string(DepartmentAudit):            {"普通审核组", "定制美工审核组", "常规审核组", "定制审核组"},
-		string(DepartmentOperations):       {"淘系一组", "淘系二组", "天猫一组", "天猫二组", "拼多多南京组", "拼多多池州组", "运营一组", "运营二组", "运营三组", "运营四组", "运营五组", "运营六组", "运营七组"},
-		string(DepartmentCloudWarehouse):   {"默认组", "云仓默认组"},
+		string(DepartmentHR):               {"人事管理组"},
+		string(DepartmentDesignRD):         {"默认组"},
+		string(DepartmentCustomizationArt): {"默认组"},
+		string(DepartmentAudit):            {"普通审核组", "定制审核组"},
+		string(DepartmentOperations):       {"淘系一组", "淘系二组", "天猫一组", "天猫二组", "拼多多南京组", "拼多多池州组"},
+		string(DepartmentCloudWarehouse):   {"默认组"},
 		string(DepartmentUnassigned):       {"未分配池"},
+	}
+}
+
+// CompatibilityOrgDepartmentTeams lists retired org-team rows (keyed by
+// department name) that may still exist in persisted users, historical task
+// snapshots, or legacy org-master rows. They stay accepted for validation and
+// task owner_team compatibility mapping, but are never seeded again.
+func CompatibilityOrgDepartmentTeams() map[string][]string {
+	return map[string][]string{
+		string(DepartmentHR):               {"默认组"},
+		string(DepartmentDesignRD):         {"研发默认组"},
+		string(DepartmentCustomizationArt): {"定制默认组"},
+		string(DepartmentAudit):            {"定制美工审核组", "常规审核组"},
+		string(DepartmentOperations):       {"运营一组", "运营二组", "运营三组", "运营四组", "运营五组", "运营六组", "运营七组"},
+		string(DepartmentCloudWarehouse):   {"云仓默认组"},
 
 		// Compatibility departments.
 		string(DepartmentDesign):      {"设计组", "定制美工组", "设计审核组"},
@@ -54,6 +98,18 @@ func DefaultOrgDepartmentTeams() map[string][]string {
 		string(DepartmentWarehouse):   {"仓储组"},
 		string(DepartmentBakeryWH):    {"烘焙仓储组"},
 	}
+}
+
+// MergedOrgDepartmentTeamsWithCompatibility returns the baseline layout plus
+// every compatibility entry. Use it wherever historical inputs must still be
+// recognized (runtime validation fallback, task owner_team compat mapping);
+// never use it as a seeding source.
+func MergedOrgDepartmentTeamsWithCompatibility() map[string][]string {
+	merged := DefaultOrgDepartmentTeams()
+	for department, teams := range CompatibilityOrgDepartmentTeams() {
+		merged[department] = append(merged[department], teams...)
+	}
+	return merged
 }
 
 // DefaultDepartmentTeams is kept as the task owner_team compatibility source.
@@ -76,28 +132,6 @@ func DefaultTaskTeamMappings() map[string][]string {
 		string(DepartmentProcurement): {"采购仓储组"},
 		string(DepartmentWarehouse):   {"采购仓储组"},
 		string(DepartmentBakeryWH):    {"采购仓储组"},
-	}
-}
-
-// DepartmentDefaultBusinessRoles returns the default business role bundle for
-// department-leader account registration. It intentionally excludes broad
-// cross-domain roles and keeps unassigned/non-business departments empty.
-func DepartmentDefaultBusinessRoles(department Department) []Role {
-	switch department {
-	case DepartmentOperations, DepartmentProcurement:
-		return []Role{RoleOps}
-	case DepartmentCloudWarehouse, DepartmentWarehouse, DepartmentBakeryWH:
-		return []Role{RoleWarehouse}
-	case DepartmentDesignRD:
-		return []Role{RoleDesigner}
-	case DepartmentDesign:
-		return []Role{RoleDesigner, RoleDesignReviewer}
-	case DepartmentCustomizationArt:
-		return []Role{RoleCustomizationOperator}
-	case DepartmentAudit:
-		return []Role{RoleAuditA, RoleAuditB, RoleCustomizationReviewer}
-	default:
-		return []Role{}
 	}
 }
 
@@ -132,7 +166,8 @@ func AllValidTeams() []string {
 const (
 	UserStatusActive   UserStatus = "active"
 	UserStatusDisabled UserStatus = "disabled"
-	UserStatusDeleted  UserStatus = "deleted"
+	// UserStatusDeleted is internal. Public status inputs only accept active and disabled.
+	UserStatusDeleted UserStatus = "deleted"
 )
 
 func (s UserStatus) Valid() bool {
@@ -161,14 +196,18 @@ func (t EmploymentType) Valid() bool {
 }
 
 type User struct {
+	MustChangePassword bool               `db:"must_change_password" json:"must_change_password,omitempty"`
 	ID                 int64              `db:"id"                     json:"id"`
 	Username           string             `db:"username"               json:"username"`
+	EmployeeNo         *int               `db:"employee_no"            json:"employee_no,omitempty"`
 	Account            string             `db:"-"                      json:"account"`
 	DisplayName        string             `db:"display_name"           json:"display_name"`
 	Name               string             `db:"-"                      json:"name"`
 	RealName           string             `db:"-"                      json:"real_name,omitempty"`
 	Department         Department         `db:"department"             json:"department"`
+	DepartmentID       *int64             `db:"department_id"          json:"department_id,omitempty"`
 	Team               string             `db:"team"                   json:"team,omitempty"`
+	TeamID             *int64             `db:"team_id"                json:"team_id,omitempty"`
 	Group              string             `db:"-"                      json:"group,omitempty"`
 	ManagedDepartments []string           `db:"-"                      json:"managed_departments,omitempty"`
 	ManagedTeams       []string           `db:"-"                      json:"managed_teams,omitempty"`
@@ -239,18 +278,15 @@ type DepartmentOption struct {
 	Name      string          `json:"name"`
 	Teams     []string        `json:"teams,omitempty"`
 	TeamItems []OrgTeamOption `json:"team_items,omitempty"`
-	Enabled   bool            `json:"enabled,omitempty"`
+	Enabled   bool            `json:"enabled"`
+	// MemberCount is the number of users currently assigned to this
+	// department (any team, active or disabled accounts). Always emitted so
+	// zero-member legacy departments are visible to org-maintenance clients.
+	MemberCount int `json:"member_count"`
 }
 
 type RegistrationOptions struct {
 	Departments []DepartmentOption `json:"departments"`
-}
-
-type RoleCatalogEntry struct {
-	Role         Role     `json:"role"`
-	Name         string   `json:"name"`
-	Description  string   `json:"description"`
-	Capabilities []string `json:"capabilities,omitempty"`
 }
 
 type ConfiguredSuperAdmin struct {
@@ -293,126 +329,6 @@ type AuthSettings struct {
 type OrgOptions struct {
 	Departments           []DepartmentOption         `json:"departments"`
 	TeamsByDepartment     map[string][]string        `json:"teams_by_department"`
-	RoleCatalogSummary    []RoleCatalogEntry         `json:"role_catalog_summary"`
 	UnassignedPoolEnabled bool                       `json:"unassigned_pool_enabled"`
 	ConfiguredAssignments []ConfiguredUserAssignment `json:"configured_assignments,omitempty"`
-}
-
-func DefaultRoleCatalog() []RoleCatalogEntry {
-	return []RoleCatalogEntry{
-		{
-			Role:         RoleSuperAdmin,
-			Name:         "Super Admin",
-			Description:  "Global authority for user, role, organization, and business runtime administration.",
-			Capabilities: []string{"user.manage", "role.assign", "org.manage", "permission_logs.read", "task.full_access"},
-		},
-		{
-			Role:         RoleHRAdmin,
-			Name:         "HR Admin",
-			Description:  "Manage people records, unassigned pool dispatch, and personnel-facing organization administration.",
-			Capabilities: []string{"user.manage", "org.assign", "permission_logs.read"},
-		},
-		{
-			Role:         RoleOrgAdmin,
-			Name:         "Org Admin",
-			Description:  "Legacy compatibility role for historical organization-affiliation flows; not a future-facing product role.",
-			Capabilities: []string{"org.manage", "user.org.assign"},
-		},
-		{
-			Role:         RoleRoleAdmin,
-			Name:         "Role Admin",
-			Description:  "Legacy compatibility role for historical role-assignment flows; not a future-facing product role.",
-			Capabilities: []string{"role.assign", "role.remove", "role.read"},
-		},
-		{
-			Role:         RoleAdmin,
-			Name:         "Admin",
-			Description:  "Legacy compatibility management role kept for existing route guards during v1.0 convergence.",
-			Capabilities: []string{"user.manage", "role.assign", "permission_logs.read", "operation_logs.read", "task.full_access"},
-		},
-		{
-			Role:         RoleDeptAdmin,
-			Name:         "Department Admin",
-			Description:  "Formal department-scoped management role for user creation, disable/reset, intra-department team moves, and department task coordination.",
-			Capabilities: []string{"department.manage", "department.users.read", "department.scope", "task.reassign.department"},
-		},
-		{
-			Role:         RoleTeamLead,
-			Name:         "Team Lead",
-			Description:  "Formal own-team management role with own-team task reassignment and department-wide task visibility, but no account admin powers.",
-			Capabilities: []string{"team.manage", "team.users.read", "task.reassign.team"},
-		},
-		{
-			Role:         RoleDesignDirector,
-			Name:         "Design Director",
-			Description:  "Legacy compatibility role for historical design review coordination.",
-			Capabilities: []string{"design.department.manage", "design.review.read"},
-		},
-		{
-			Role:         RoleDesignReviewer,
-			Name:         "Design Reviewer",
-			Description:  "Legacy compatibility role for historical design review flows.",
-			Capabilities: []string{"design.review", "design.audit.view"},
-		},
-		{
-			Role:         RoleMember,
-			Name:         "Member",
-			Description:  "Minimal authenticated member role with self-only default access.",
-			Capabilities: []string{"profile.view"},
-		},
-		{
-			Role:         RoleOps,
-			Name:         "Ops",
-			Description:  "Create tasks, maintain business info, and drive the mainline workflow.",
-			Capabilities: []string{"task.create", "task.business_info", "warehouse.prepare", "task.close"},
-		},
-		{
-			Role:         RoleDesigner,
-			Name:         "Designer",
-			Description:  "Handle design upload and design submission for design-required tasks.",
-			Capabilities: []string{"task.design_submit", "task.asset_upload"},
-		},
-		{
-			Role:         RoleCustomizationOperator,
-			Name:         "Customization Operator",
-			Description:  "Handle customization-only production uploads, effect routing, and production transfer without reusing the normal design lane as the authority.",
-			Capabilities: []string{"task.customization.submit", "task.customization.transfer", "task.asset_upload"},
-		},
-		{
-			Role:         RoleAuditA,
-			Name:         "Normal Audit (Lane A)",
-			Description:  "Technical compatibility role used to implement the product grouping 'Normal Audit' in the primary audit lane.",
-			Capabilities: []string{"task.audit.claim", "task.audit.review"},
-		},
-		{
-			Role:         RoleAuditB,
-			Name:         "Normal Audit (Lane B)",
-			Description:  "Technical compatibility role used to implement the product grouping 'Normal Audit' for takeover and secondary audit handling.",
-			Capabilities: []string{"task.audit.claim", "task.audit.review", "task.audit.takeover"},
-		},
-		{
-			Role:         RoleWarehouse,
-			Name:         "Warehouse",
-			Description:  "Receive, reject, and complete warehouse flow for eligible tasks.",
-			Capabilities: []string{"warehouse.receive", "warehouse.reject", "warehouse.complete"},
-		},
-		{
-			Role:         RoleOutsource,
-			Name:         "Outsource",
-			Description:  "Handle outsource task creation and follow-up.",
-			Capabilities: []string{"outsource.manage"},
-		},
-		{
-			Role:         RoleCustomizationReviewer,
-			Name:         "Customization Audit",
-			Description:  "Technical compatibility role used to implement the product grouping 'Customization Audit' for review, revision, replacement, and return-upstream handling.",
-			Capabilities: []string{"task.customization.review", "task.customization.effect_review"},
-		},
-		{
-			Role:         RoleERP,
-			Name:         "ERP",
-			Description:  "Run internal ERP sync and ERP-facing placeholder routes.",
-			Capabilities: []string{"erp.sync"},
-		},
-	}
 }

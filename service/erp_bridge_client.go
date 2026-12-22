@@ -27,7 +27,6 @@ type ERPBridgeClient interface {
 	ListCategories(ctx context.Context) ([]*domain.ERPCategory, error)
 	ListSyncLogs(ctx context.Context, filter domain.ERPSyncLogFilter) (*domain.ERPSyncLogListResponse, error)
 	GetSyncLogByID(ctx context.Context, id string) (*domain.ERPSyncLog, error)
-	QueryOrderActionLogs(ctx context.Context, filter domain.ERPOrderActionLogFilter) (*domain.ERPOrderActionLogListResponse, error)
 	UpsertProduct(ctx context.Context, payload domain.ERPProductUpsertPayload) (*domain.ERPProductUpsertResult, error)
 	UpdateItemStyle(ctx context.Context, payload domain.ERPItemStyleUpdatePayload) (*domain.ERPItemStyleUpdateResult, error)
 	ShelveProductsBatch(ctx context.Context, payload domain.ERPProductBatchMutationPayload) (*domain.ERPProductBatchMutationResult, error)
@@ -37,15 +36,17 @@ type ERPBridgeClient interface {
 }
 
 type ERPBridgeClientConfig struct {
-	BaseURL string
-	Timeout time.Duration
-	Logger  *zap.Logger
+	BaseURL       string
+	Timeout       time.Duration
+	InternalToken string
+	Logger        *zap.Logger
 }
 
 type erpBridgeClient struct {
-	baseURL    *url.URL
-	httpClient *http.Client
-	logger     *zap.Logger
+	baseURL       *url.URL
+	httpClient    *http.Client
+	internalToken string
+	logger        *zap.Logger
 }
 
 type erpBridgeHTTPError struct {
@@ -121,7 +122,8 @@ func NewERPBridgeClient(cfg ERPBridgeClientConfig) (ERPBridgeClient, error) {
 		logger = zap.NewNop()
 	}
 	return &erpBridgeClient{
-		baseURL: parsed,
+		baseURL:       parsed,
+		internalToken: strings.TrimSpace(cfg.InternalToken),
 		httpClient: &http.Client{
 			Timeout: timeout,
 		},
@@ -242,37 +244,6 @@ func (c *erpBridgeClient) GetSyncLogByID(ctx context.Context, id string) (*domai
 	return decodeERPSyncLog(payload)
 }
 
-func (c *erpBridgeClient) QueryOrderActionLogs(ctx context.Context, filter domain.ERPOrderActionLogFilter) (*domain.ERPOrderActionLogListResponse, error) {
-	query := url.Values{}
-	if filter.PageIndex > 0 {
-		query.Set("page_index", strconv.Itoa(filter.PageIndex))
-		query.Set("page", strconv.Itoa(filter.PageIndex))
-	}
-	if filter.PageSize > 0 {
-		query.Set("page_size", strconv.Itoa(filter.PageSize))
-	}
-	if strings.TrimSpace(filter.ModifiedBegin) != "" {
-		query.Set("modified_begin", strings.TrimSpace(filter.ModifiedBegin))
-	}
-	if strings.TrimSpace(filter.ModifiedEnd) != "" {
-		query.Set("modified_end", strings.TrimSpace(filter.ModifiedEnd))
-	}
-	if strings.TrimSpace(filter.InternalOID) != "" {
-		query.Set("o_id", strings.TrimSpace(filter.InternalOID))
-	}
-	if strings.TrimSpace(filter.OnlineSOID) != "" {
-		query.Set("so_id", strings.TrimSpace(filter.OnlineSOID))
-	}
-	if strings.TrimSpace(filter.ActionName) != "" {
-		query.Set("action_name", strings.TrimSpace(filter.ActionName))
-	}
-	payload, err := c.doGET(ctx, "/v1/erp/order-action-logs", query)
-	if err != nil {
-		return nil, err
-	}
-	return decodeERPOrderActionLogList(payload, filter.PageIndex, filter.PageSize)
-}
-
 func (c *erpBridgeClient) GetCompanyUsers(ctx context.Context, filter domain.JSTUserListFilter) (*domain.JSTUserListResponse, error) {
 	query := url.Values{}
 	if filter.CurrentPage > 0 {
@@ -386,6 +357,9 @@ func (c *erpBridgeClient) doJSON(ctx context.Context, method, rawPath string, qu
 	req.Header.Set("Accept", "application/json")
 	if len(body) > 0 {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.internalToken != "" {
+		req.Header.Set("X-ERP-Bridge-Internal-Token", c.internalToken)
 	}
 	if bearerToken, ok := domain.RequestBearerTokenFromContext(ctx); ok {
 		req.Header.Set("Authorization", "Bearer "+bearerToken)
@@ -682,32 +656,6 @@ func decodeERPSyncLog(payload []byte) (*domain.ERPSyncLog, error) {
 		syncLog = adaptERPSyncLog(extractSingular(root))
 	}
 	return syncLog, nil
-}
-
-func decodeERPOrderActionLogList(payload []byte, fallbackPage, fallbackPageSize int) (*domain.ERPOrderActionLogListResponse, error) {
-	root, err := decodeERPBridgePayload(payload)
-	if err != nil {
-		return nil, err
-	}
-	container := unwrapERPBridgePayload(root)
-	itemsRaw := extractCollection(container)
-	if len(itemsRaw) == 0 {
-		itemsRaw = extractCollection(root)
-	}
-	items := make([]*domain.ERPOrderActionLog, 0, len(itemsRaw))
-	for _, item := range itemsRaw {
-		if log := adaptERPOrderActionLog(item); log != nil {
-			items = append(items, log)
-		}
-	}
-	if items == nil {
-		items = []*domain.ERPOrderActionLog{}
-	}
-	return &domain.ERPOrderActionLogListResponse{
-		Items:      items,
-		Pagination: adaptERPPagination(root, container, fallbackPage, fallbackPageSize, int64(len(items))),
-		Raw:        marshalERPBridgeRawJSON(root),
-	}, nil
 }
 
 func decodeERPBatchMutationResult(payload []byte, action string, fallbackTotal int) (*domain.ERPProductBatchMutationResult, error) {
@@ -1101,6 +1049,11 @@ func adaptERPProduct(root interface{}) *domain.ERPProduct {
 		WMSCoID:          firstString(mapped, "wms_co_id", "warehouse_code"),
 		Currency:         firstString(mapped, "currency", "currency_code", "currencyCode"),
 	}
+	if fields, ok := mapped["image_fields"].(map[string]interface{}); ok {
+		product.ImageFields = &domain.ERPProductImageFields{
+			Pic: firstString(fields, "pic"), PicBig: firstString(fields, "pic_big"),
+		}
+	}
 	if product.ProductID == "" {
 		product.ProductID = firstNonEmptyString(product.SKUID, product.SKUCode, product.ProductName)
 	}
@@ -1188,26 +1141,6 @@ func adaptERPSyncLog(root interface{}) *domain.ERPSyncLog {
 	}
 	if updatedAt, ok := firstTime(mapped, "updated_at", "updatedAt", "status_updated_at", "statusUpdatedAt", "finished_at", "finishedAt"); ok {
 		log.UpdatedAt = &updatedAt
-	}
-	return log
-}
-
-func adaptERPOrderActionLog(root interface{}) *domain.ERPOrderActionLog {
-	mapped, ok := root.(map[string]interface{})
-	if !ok {
-		return nil
-	}
-	log := &domain.ERPOrderActionLog{
-		InternalOID: firstString(mapped, "o_id", "oid", "order_id", "orderId", "internal_order_id"),
-		OnlineSOID:  firstString(mapped, "so_id", "soid", "shop_order_id", "shopOrderId", "online_order_no", "onlineOrderNo"),
-		Action:      firstString(mapped, "action", "action_name", "actionName", "operation", "type"),
-		Content:     firstString(mapped, "content", "memo", "remark", "message", "msg", "desc", "description"),
-		Operator:    firstString(mapped, "operator", "operator_name", "operatorName", "user_name", "userName", "name"),
-		Modified:    firstString(mapped, "modified", "modified_at", "modifiedAt", "modified_time", "modifiedTime", "time", "created", "created_at", "createdAt"),
-		Raw:         marshalERPBridgeRawJSON(mapped),
-	}
-	if log.InternalOID == "" && log.OnlineSOID == "" && log.Action == "" && log.Content == "" && log.Operator == "" && log.Modified == "" {
-		return nil
 	}
 	return log
 }

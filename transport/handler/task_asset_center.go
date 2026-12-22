@@ -1,18 +1,19 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"workflow/domain"
 	"workflow/service"
 	assetcenter "workflow/service/asset_center"
+	assetdelivery "workflow/service/asset_delivery"
 	assetlifecycle "workflow/service/asset_lifecycle"
 )
 
@@ -20,6 +21,15 @@ type TaskAssetCenterHandler struct {
 	svc          service.TaskAssetCenterService
 	globalSvc    *assetcenter.Service
 	lifecycleSvc *assetlifecycle.Service
+	media        *assetdelivery.Service
+}
+
+func (h *TaskAssetCenterHandler) SetAssetMediaService(s *assetdelivery.Service) { h.media = s }
+
+type batchGlobalAssetSearchReq struct {
+	Terms        []string `json:"terms"`
+	FormatFilter string   `json:"format_filter"`
+	AssetKind    string   `json:"asset_kind"`
 }
 
 func NewTaskAssetCenterHandler(svc service.TaskAssetCenterService) *TaskAssetCenterHandler {
@@ -29,6 +39,26 @@ func NewTaskAssetCenterHandler(svc service.TaskAssetCenterService) *TaskAssetCen
 func (h *TaskAssetCenterHandler) SetGlobalAssetServices(globalSvc *assetcenter.Service, lifecycleSvc *assetlifecycle.Service) {
 	h.globalSvc = globalSvc
 	h.lifecycleSvc = lifecycleSvc
+}
+
+func (h *TaskAssetCenterHandler) BatchSearchGlobalAssets(c *gin.Context) {
+	if h.globalSvc == nil {
+		respondError(c, domain.NewAppError(domain.ErrCodeInternalError, "asset center service is not configured", nil))
+		return
+	}
+	var req batchGlobalAssetSearchReq
+	if err := c.ShouldBindJSON(&req); err != nil {
+		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, err.Error(), nil))
+		return
+	}
+	result, appErr := h.globalSvc.BatchSearch(c.Request.Context(), assetcenter.BatchSearchRequest{
+		Terms: req.Terms, FormatFilter: req.FormatFilter, AssetKind: req.AssetKind,
+	})
+	if appErr != nil {
+		respondAssetCenterError(c, appErr)
+		return
+	}
+	respondOK(c, result)
 }
 
 type createTaskAssetUploadSessionReq struct {
@@ -50,6 +80,7 @@ type createTaskAssetUploadSessionReq struct {
 	OwnerModuleKey       string `json:"owner_module_key"`
 	UploadPolicy         string `json:"upload_policy"`
 	RetouchRequirementID *int64 `json:"retouch_requirement_id"`
+	Reason               string `json:"reason"`
 }
 
 type optionalInt64JSONField struct {
@@ -108,6 +139,7 @@ type createTaskAssetUploadSessionPayload struct {
 	OwnerModuleKey       string                 `json:"owner_module_key"`
 	UploadPolicy         string                 `json:"upload_policy"`
 	RetouchRequirementID optionalInt64JSONField `json:"retouch_requirement_id"`
+	Reason               string                 `json:"reason"`
 }
 
 func (p createTaskAssetUploadSessionPayload) toRequest() createTaskAssetUploadSessionReq {
@@ -130,6 +162,7 @@ func (p createTaskAssetUploadSessionPayload) toRequest() createTaskAssetUploadSe
 		OwnerModuleKey:       p.OwnerModuleKey,
 		UploadPolicy:         p.UploadPolicy,
 		RetouchRequirementID: p.RetouchRequirementID.Ptr(),
+		Reason:               p.Reason,
 	}
 }
 
@@ -145,6 +178,7 @@ type completeTaskAssetUploadSessionReq struct {
 	CompletedBy       *int64                    `json:"completed_by"`
 	FileHash          string                    `json:"file_hash"`
 	Remark            string                    `json:"remark"`
+	Reason            string                    `json:"reason"`
 	UploadContentType string                    `json:"upload_content_type,omitempty"`
 	OSSParts          []service.OSSCompletePart `json:"oss_parts,omitempty"`
 	OSSUploadID       string                    `json:"oss_upload_id,omitempty"`
@@ -152,14 +186,15 @@ type completeTaskAssetUploadSessionReq struct {
 }
 
 type cancelTaskAssetUploadSessionReq struct {
-	CancelledBy *int64 `json:"cancelled_by"`
-	Remark      string `json:"remark"`
+	CancelledBy  *int64 `json:"cancelled_by"`
+	Remark       string `json:"remark"`
+	OSSUploadID  string `json:"oss_upload_id"`
+	OSSObjectKey string `json:"oss_object_key"`
 }
 
-type batchGlobalAssetSearchReq struct {
-	Terms        []string `json:"terms"`
-	FormatFilter string   `json:"format_filter"`
-	AssetKind    string   `json:"asset_kind"`
+type replaceTaskReferenceReq struct {
+	OldRefID   string `json:"old_ref_id" binding:"required"`
+	NewAssetID int64  `json:"new_asset_id" binding:"required"`
 }
 
 func (h *TaskAssetCenterHandler) BatchDownloadTaskReferenceAssets(c *gin.Context) {
@@ -193,92 +228,6 @@ func (h *TaskAssetCenterHandler) ListAssets(c *gin.Context) {
 		return
 	}
 	respondOK(c, assets)
-}
-
-func (h *TaskAssetCenterHandler) ListAssetResources(c *gin.Context) {
-	var taskID *int64
-	var sourceAssetID *int64
-	if rawTaskID := strings.TrimSpace(c.Query("task_id")); rawTaskID != "" {
-		parsedTaskID, err := parseInt64(rawTaskID)
-		if err != nil {
-			respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "invalid task_id", nil))
-			return
-		}
-		taskID = &parsedTaskID
-	}
-	if rawSourceAssetID := strings.TrimSpace(c.Query("source_asset_id")); rawSourceAssetID != "" {
-		parsedSourceAssetID, err := parseInt64(rawSourceAssetID)
-		if err != nil {
-			respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "invalid source_asset_id", nil))
-			return
-		}
-		sourceAssetID = &parsedSourceAssetID
-	}
-	params := service.ListAssetResourcesParams{
-		TaskID:        taskID,
-		SourceAssetID: sourceAssetID,
-		ScopeSKUCode:  strings.TrimSpace(c.Query("scope_sku_code")),
-	}
-	if assetType := normalizeAssetTypeInput(c.Query("asset_kind"), c.Query("asset_type")); assetType != "" {
-		params.AssetType = domain.TaskAssetType(assetType)
-	}
-	if archiveStatus := domain.AssetArchiveStatus(strings.TrimSpace(c.Query("archive_status"))); archiveStatus.Valid() {
-		params.ArchiveStatus = archiveStatus
-	}
-	if uploadStatus := domain.DesignAssetUploadStatus(strings.TrimSpace(c.Query("upload_status"))); uploadStatus.Valid() {
-		params.UploadStatus = uploadStatus
-	}
-	assets, appErr := h.svc.ListAssetResources(c.Request.Context(), params)
-	if appErr != nil {
-		respondError(c, appErr)
-		return
-	}
-	respondOK(c, assets)
-}
-
-func (h *TaskAssetCenterHandler) SearchGlobalAssets(c *gin.Context) {
-	if h.globalSvc == nil {
-		respondError(c, domain.NewAppError(domain.ErrCodeInternalError, "asset center service is not configured", nil))
-		return
-	}
-	query, appErr := parseAssetSearchQuery(c)
-	if appErr != nil {
-		respondError(c, appErr)
-		return
-	}
-	result, appErr := h.globalSvc.Search(c.Request.Context(), query)
-	if appErr != nil {
-		respondAssetCenterError(c, appErr)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{
-		"data":  result.Items,
-		"total": result.Total,
-		"page":  result.Page,
-		"size":  result.Size,
-	})
-}
-
-func (h *TaskAssetCenterHandler) BatchSearchGlobalAssets(c *gin.Context) {
-	if h.globalSvc == nil {
-		respondError(c, domain.NewAppError(domain.ErrCodeInternalError, "asset center service is not configured", nil))
-		return
-	}
-	var req batchGlobalAssetSearchReq
-	if err := c.ShouldBindJSON(&req); err != nil {
-		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, err.Error(), nil))
-		return
-	}
-	result, appErr := h.globalSvc.BatchSearch(c.Request.Context(), assetcenter.BatchSearchRequest{
-		Terms:        req.Terms,
-		FormatFilter: req.FormatFilter,
-		AssetKind:    req.AssetKind,
-	})
-	if appErr != nil {
-		respondAssetCenterError(c, appErr)
-		return
-	}
-	respondOK(c, result)
 }
 
 func (h *TaskAssetCenterHandler) GetGlobalAsset(c *gin.Context) {
@@ -335,69 +284,42 @@ func (h *TaskAssetCenterHandler) DownloadGlobalAsset(c *gin.Context) {
 	respondOK(c, info)
 }
 
-func (h *TaskAssetCenterHandler) DownloadGlobalAssetVersion(c *gin.Context) {
+func (h *TaskAssetCenterHandler) StreamGlobalExternalAsset(c *gin.Context) {
 	if h.globalSvc == nil {
 		respondError(c, domain.NewAppError(domain.ErrCodeInternalError, "asset center service is not configured", nil))
 		return
 	}
-	assetID, err := parseInt64(strings.TrimSpace(c.Param("asset_id")))
-	if err != nil {
-		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "invalid asset id", nil))
+	externalID, ok := domain.ParseExternalAssetResourceID(c.Param("asset_id"))
+	if !ok {
+		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "该下载入口仅支持外部网盘资源", nil))
 		return
 	}
-	versionID, err := parseInt64(strings.TrimSpace(c.Param("version_id")))
-	if err != nil {
-		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "invalid version id", nil))
-		return
-	}
-	info, appErr := h.globalSvc.DownloadVersion(c.Request.Context(), assetID, versionID)
+	target, appErr := h.globalSvc.ResolveExternalStream(c.Request.Context(), externalID)
 	if appErr != nil {
 		respondAssetCenterError(c, appErr)
 		return
 	}
-	respondOK(c, info)
+	if target == nil {
+		respondAssetCenterError(c, domain.ErrNotFound)
+		return
+	}
+	if target.RedirectURL != "" {
+		c.Redirect(http.StatusTemporaryRedirect, target.RedirectURL)
+		return
+	}
+	if target.InternalRedirect == "" {
+		respondError(c, domain.NewAppError(domain.ErrCodeAssetMissing, "外部网盘下载地址无效，请稍后重试", nil))
+		return
+	}
+	c.Header("Cache-Control", "private, no-store")
+	c.Header("Content-Disposition", service.ContentDispositionAttachment(target.Filename))
+	c.Header("X-Accel-Buffering", "no")
+	c.Header("X-Accel-Redirect", target.InternalRedirect)
+	c.Status(http.StatusOK)
 }
 
 type assetReasonReq struct {
 	Reason string `json:"reason"`
-}
-
-func (h *TaskAssetCenterHandler) ArchiveGlobalAsset(c *gin.Context) {
-	assetID, err := parseInt64(strings.TrimSpace(c.Param("asset_id")))
-	if err != nil {
-		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "invalid asset id", nil))
-		return
-	}
-	var req assetReasonReq
-	_ = c.ShouldBindJSON(&req)
-	actor, _ := domain.RequestActorFromContext(c.Request.Context())
-	if h.lifecycleSvc == nil {
-		respondError(c, domain.NewAppError(domain.ErrCodeInternalError, "asset lifecycle service is not configured", nil))
-		return
-	}
-	if appErr := h.lifecycleSvc.Archive(c.Request.Context(), actor, assetID, req.Reason); appErr != nil {
-		respondAssetCenterError(c, appErr)
-		return
-	}
-	c.JSON(http.StatusAccepted, gin.H{"data": gin.H{"asset_id": assetID, "archived": true}})
-}
-
-func (h *TaskAssetCenterHandler) RestoreGlobalAsset(c *gin.Context) {
-	if h.lifecycleSvc == nil {
-		respondError(c, domain.NewAppError(domain.ErrCodeInternalError, "asset lifecycle service is not configured", nil))
-		return
-	}
-	assetID, err := parseInt64(strings.TrimSpace(c.Param("asset_id")))
-	if err != nil {
-		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "invalid asset id", nil))
-		return
-	}
-	actor, _ := domain.RequestActorFromContext(c.Request.Context())
-	if appErr := h.lifecycleSvc.Restore(c.Request.Context(), actor, assetID); appErr != nil {
-		respondAssetCenterError(c, appErr)
-		return
-	}
-	c.JSON(http.StatusAccepted, gin.H{"data": gin.H{"asset_id": assetID, "archived": false}})
 }
 
 func (h *TaskAssetCenterHandler) DeleteGlobalAsset(c *gin.Context) {
@@ -487,13 +409,21 @@ func (h *TaskAssetCenterHandler) DownloadAssetResource(c *gin.Context) {
 }
 
 func (h *TaskAssetCenterHandler) PreviewAssetResource(c *gin.Context) {
+	rendition := strings.ToLower(strings.TrimSpace(c.Query("rendition")))
+	if rendition == "" {
+		rendition = "preview"
+	}
+	if rendition != "preview" && rendition != "thumbnail" {
+		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "rendition must be preview or thumbnail", nil))
+		return
+	}
 	assetID, err := parseInt64(strings.TrimSpace(c.Param("asset_id")))
 	if externalID, ok := domain.ParseExternalAssetResourceID(c.Param("asset_id")); ok {
 		if h.globalSvc == nil {
 			respondError(c, domain.NewAppError(domain.ErrCodeInternalError, "asset center service is not configured", nil))
 			return
 		}
-		info, appErr := h.globalSvc.PreviewExternal(c.Request.Context(), externalID)
+		info, appErr := h.globalSvc.PreviewExternal(c.Request.Context(), externalID, rendition)
 		if appErr != nil {
 			respondAssetCenterError(c, appErr)
 			return
@@ -505,7 +435,60 @@ func (h *TaskAssetCenterHandler) PreviewAssetResource(c *gin.Context) {
 		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "invalid asset id", nil))
 		return
 	}
-	info, appErr := h.svc.GetAssetPreviewInfoByID(c.Request.Context(), assetID)
+	var info *domain.AssetDownloadInfo
+	var appErr *domain.AppError
+	if rendition == "thumbnail" {
+		if thumbnailer, ok := h.svc.(interface {
+			GetAssetThumbnailInfoByID(context.Context, int64) (*domain.AssetDownloadInfo, *domain.AppError)
+		}); ok {
+			info, appErr = thumbnailer.GetAssetThumbnailInfoByID(c.Request.Context(), assetID)
+		} else {
+			info, appErr = h.svc.GetAssetPreviewInfoByID(c.Request.Context(), assetID)
+		}
+	} else {
+		info, appErr = h.svc.GetAssetPreviewInfoByID(c.Request.Context(), assetID)
+	}
+	if appErr != nil {
+		respondError(c, appErr)
+		return
+	}
+	respondOK(c, info)
+}
+
+func (h *TaskAssetCenterHandler) DownloadTaskAssetResource(c *gin.Context) {
+	taskAssetID, err := parseInt64(strings.TrimSpace(c.Param("task_asset_id")))
+	if err != nil {
+		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "invalid task asset id", nil))
+		return
+	}
+	info, appErr := h.svc.GetTaskAssetDownloadInfoByID(c.Request.Context(), taskAssetID)
+	if appErr != nil {
+		respondError(c, appErr)
+		return
+	}
+	respondOK(c, info)
+}
+
+func (h *TaskAssetCenterHandler) PreviewTaskAssetResource(c *gin.Context) {
+	taskAssetID, err := parseInt64(strings.TrimSpace(c.Param("task_asset_id")))
+	if err != nil {
+		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "invalid task asset id", nil))
+		return
+	}
+	rendition := strings.TrimSpace(c.DefaultQuery("rendition", "preview"))
+	if rendition != "preview" && rendition != "thumbnail" {
+		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "rendition must be preview or thumbnail", nil))
+		return
+	}
+	var info *domain.AssetDownloadInfo
+	var appErr *domain.AppError
+	if thumbnailer, ok := h.svc.(interface {
+		GetTaskAssetThumbnailInfoByID(context.Context, int64) (*domain.AssetDownloadInfo, *domain.AppError)
+	}); ok && rendition == "thumbnail" {
+		info, appErr = thumbnailer.GetTaskAssetThumbnailInfoByID(c.Request.Context(), taskAssetID)
+	} else {
+		info, appErr = h.svc.GetTaskAssetPreviewInfoByID(c.Request.Context(), taskAssetID)
+	}
 	if appErr != nil {
 		respondError(c, appErr)
 		return
@@ -659,7 +642,7 @@ func (h *TaskAssetCenterHandler) CompleteUploadSession(c *gin.Context) {
 		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, err.Error(), nil))
 		return
 	}
-	completedBy, appErr := actorIDOrRequestValue(c, req.CompletedBy, "completed_by")
+	completedBy, appErr := actorIDOrRequestValue(c, nil, "completed_by")
 	if appErr != nil {
 		respondError(c, appErr)
 		return
@@ -688,7 +671,7 @@ func (h *TaskAssetCenterHandler) CompleteAssetUploadSession(c *gin.Context) {
 		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, err.Error(), nil))
 		return
 	}
-	completedBy, appErr := actorIDOrRequestValue(c, req.CompletedBy, "completed_by")
+	completedBy, appErr := actorIDOrRequestValue(c, nil, "completed_by")
 	if appErr != nil {
 		respondError(c, appErr)
 		return
@@ -721,16 +704,18 @@ func (h *TaskAssetCenterHandler) CancelUploadSession(c *gin.Context) {
 		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, err.Error(), nil))
 		return
 	}
-	cancelledBy, appErr := actorIDOrRequestValue(c, req.CancelledBy, "cancelled_by")
+	cancelledBy, appErr := actorIDOrRequestValue(c, nil, "cancelled_by")
 	if appErr != nil {
 		respondError(c, appErr)
 		return
 	}
 	session, appErr := h.svc.CancelUploadSession(c.Request.Context(), service.CancelTaskAssetUploadSessionParams{
-		TaskID:      taskID,
-		SessionID:   strings.TrimSpace(c.Param("session_id")),
-		CancelledBy: cancelledBy,
-		Remark:      strings.TrimSpace(req.Remark),
+		TaskID:       taskID,
+		SessionID:    strings.TrimSpace(c.Param("session_id")),
+		CancelledBy:  cancelledBy,
+		Remark:       strings.TrimSpace(req.Remark),
+		OSSUploadID:  strings.TrimSpace(req.OSSUploadID),
+		OSSObjectKey: strings.TrimSpace(req.OSSObjectKey),
 	})
 	if appErr != nil {
 		respondError(c, appErr)
@@ -745,15 +730,17 @@ func (h *TaskAssetCenterHandler) CancelAssetUploadSession(c *gin.Context) {
 		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, err.Error(), nil))
 		return
 	}
-	cancelledBy, appErr := actorIDOrRequestValue(c, req.CancelledBy, "cancelled_by")
+	cancelledBy, appErr := actorIDOrRequestValue(c, nil, "cancelled_by")
 	if appErr != nil {
 		respondError(c, appErr)
 		return
 	}
 	session, appErr := h.svc.CancelUploadSessionByID(c.Request.Context(), service.CancelTaskAssetUploadSessionParams{
-		SessionID:   strings.TrimSpace(c.Param("session_id")),
-		CancelledBy: cancelledBy,
-		Remark:      strings.TrimSpace(req.Remark),
+		SessionID:    strings.TrimSpace(c.Param("session_id")),
+		CancelledBy:  cancelledBy,
+		Remark:       strings.TrimSpace(req.Remark),
+		OSSUploadID:  strings.TrimSpace(req.OSSUploadID),
+		OSSObjectKey: strings.TrimSpace(req.OSSObjectKey),
 	})
 	if appErr != nil {
 		respondError(c, appErr)
@@ -766,6 +753,32 @@ func (h *TaskAssetCenterHandler) AbortUploadSession(c *gin.Context) {
 	h.CancelUploadSession(c)
 }
 
+func (h *TaskAssetCenterHandler) ReplaceTaskReference(c *gin.Context) {
+	taskID, err := parseID(c)
+	if err != nil {
+		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "invalid task id", nil))
+		return
+	}
+	var req replaceTaskReferenceReq
+	if err := c.ShouldBindJSON(&req); err != nil {
+		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, err.Error(), nil))
+		return
+	}
+	actorID, appErr := actorIDOrRequestValue(c, nil, "replaced_by")
+	if appErr != nil {
+		respondError(c, appErr)
+		return
+	}
+	result, appErr := h.svc.ReplaceTaskReference(c.Request.Context(), service.ReplaceTaskReferenceParams{
+		TaskID: taskID, OldRefID: strings.TrimSpace(req.OldRefID), NewAssetID: req.NewAssetID, ReplacedBy: actorID,
+	})
+	if appErr != nil {
+		respondError(c, appErr)
+		return
+	}
+	respondOK(c, result)
+}
+
 func (h *TaskAssetCenterHandler) createUploadSession(c *gin.Context, taskID int64, mode domain.DesignAssetUploadMode, topLevel bool) {
 	req, bindErr := bindCreateTaskAssetUploadSessionReq(c)
 	if bindErr != nil {
@@ -776,7 +789,7 @@ func (h *TaskAssetCenterHandler) createUploadSession(c *gin.Context, taskID int6
 }
 
 func (h *TaskAssetCenterHandler) createUploadSessionWithRequest(c *gin.Context, taskID int64, mode domain.DesignAssetUploadMode, req createTaskAssetUploadSessionReq, topLevel bool) {
-	createdBy, appErr := actorIDOrRequestValue(c, req.CreatedBy, "created_by")
+	createdBy, appErr := actorIDOrRequestValue(c, nil, "created_by")
 	if appErr != nil {
 		respondError(c, appErr)
 		return
@@ -865,48 +878,6 @@ func uploadStrategyLabel(mode domain.DesignAssetUploadMode) string {
 
 func normalizeAssetTypeInput(primary, fallback string) string {
 	return firstNonEmptyTrimmed(primary, fallback)
-}
-
-func parseAssetSearchQuery(c *gin.Context) (domain.AssetSearchQuery, *domain.AppError) {
-	query := domain.AssetSearchQuery{
-		Keyword:        strings.TrimSpace(c.Query("keyword")),
-		ModuleKey:      strings.TrimSpace(c.Query("module_key")),
-		OwnerTeamCode:  strings.TrimSpace(c.Query("owner_team_code")),
-		IsArchived:     domain.AssetArchiveFilter(strings.TrimSpace(c.DefaultQuery("is_archived", string(domain.AssetArchiveFilterFalse)))),
-		TaskStatus:     domain.AssetTaskStatusFilter(strings.TrimSpace(c.DefaultQuery("task_status", string(domain.AssetTaskStatusFilterAll)))),
-		Source:         domain.NormalizeAssetResourceSource(firstNonEmptyTrimmed(c.Query("source"), c.Query("resource_source"))),
-		UsableState:    domain.AssetUsableStateFilter(strings.TrimSpace(c.DefaultQuery("usable_state", string(domain.AssetUsableStateFilterAll)))),
-		FormatCategory: domain.AssetFormatCategoryFilter(strings.TrimSpace(c.DefaultQuery("format_category", string(domain.AssetFormatCategoryAll)))),
-	}
-	if raw := strings.TrimSpace(c.Query("created_from")); raw != "" {
-		parsed, err := time.Parse(time.RFC3339, raw)
-		if err != nil {
-			return query, domain.NewAppError(domain.ErrCodeInvalidRequest, "invalid created_from", nil)
-		}
-		query.CreatedFrom = &parsed
-	}
-	if raw := strings.TrimSpace(c.Query("created_to")); raw != "" {
-		parsed, err := time.Parse(time.RFC3339, raw)
-		if err != nil {
-			return query, domain.NewAppError(domain.ErrCodeInvalidRequest, "invalid created_to", nil)
-		}
-		query.CreatedTo = &parsed
-	}
-	if raw := strings.TrimSpace(c.Query("page")); raw != "" {
-		page, err := strconv.Atoi(raw)
-		if err != nil {
-			return query, domain.NewAppError(domain.ErrCodeInvalidRequest, "invalid page", nil)
-		}
-		query.Page = page
-	}
-	if raw := strings.TrimSpace(c.Query("size")); raw != "" {
-		size, err := strconv.Atoi(raw)
-		if err != nil {
-			return query, domain.NewAppError(domain.ErrCodeInvalidRequest, "invalid size", nil)
-		}
-		query.Size = size
-	}
-	return query.Normalized(), nil
 }
 
 func respondAssetCenterError(c *gin.Context, err *domain.AppError) {

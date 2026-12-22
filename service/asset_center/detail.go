@@ -2,7 +2,9 @@ package asset_center
 
 import (
 	"context"
+	"errors"
 	"strconv"
+	"time"
 
 	"workflow/domain"
 	"workflow/repo"
@@ -23,7 +25,7 @@ func (s *Service) GetDetail(ctx context.Context, assetID int64) (*AssetDetail, *
 	if err != nil {
 		return nil, domain.NewAppError(domain.ErrCodeInternalError, err.Error(), nil)
 	}
-	return buildAssetDetail(current, versions), nil
+	return s.buildAssetDetail(current, versions), nil
 }
 
 func (s *Service) GetExternalDetail(ctx context.Context, externalID int64) (*AssetDetail, *domain.AppError) {
@@ -35,6 +37,10 @@ func (s *Service) GetExternalDetail(ctx context.Context, externalID int64) (*Ass
 	}
 	row, err := s.externalSvc.Get(ctx, externalID)
 	if err != nil {
+		var appErr *domain.AppError
+		if errors.As(err, &appErr) {
+			return nil, appErr
+		}
 		return nil, domain.NewAppError(domain.ErrCodeInternalError, err.Error(), nil)
 	}
 	if row == nil {
@@ -52,6 +58,16 @@ func buildAssetDetail(row *repo.TaskAssetSearchRow, versions []*repo.TaskAssetSe
 	state := domain.DeriveLifecycleState(*a, *t)
 	usableState := domain.DeriveTaskAssetUsableState(*a)
 	currentVersionID := a.ID
+	uploadedAt := a.UploadedAt
+	if uploadedAt == nil && !a.CreatedAt.IsZero() {
+		v := a.CreatedAt
+		uploadedAt = &v
+	}
+	var taskCreatedAt *time.Time
+	if !t.CreatedAt.IsZero() {
+		v := t.CreatedAt
+		taskCreatedAt = &v
+	}
 	detail := &AssetDetail{
 		ID:                    valueInt64(a.AssetID, a.ID),
 		ResourceID:            strconv.FormatInt(valueInt64(a.AssetID, a.ID), 10),
@@ -74,6 +90,7 @@ func buildAssetDetail(row *repo.TaskAssetSearchRow, versions []*repo.TaskAssetSe
 		PrimarySKUCode:        t.PrimarySKUCode,
 		ProductName:           t.ProductNameSnapshot,
 		TaskStatus:            t.TaskStatus,
+		BusinessLane:          t.BusinessLane,
 		OwnerTeamCode:         row.OwnerTeamCode,
 		CreatedBy:             row.DesignCreatedBy,
 		CreatedByUsername:     row.AssetCreatorUsername,
@@ -81,6 +98,8 @@ func buildAssetDetail(row *repo.TaskAssetSearchRow, versions []*repo.TaskAssetSe
 		TaskCreatorID:         t.CreatorID,
 		TaskCreatorUsername:   row.TaskCreatorUsername,
 		TaskCreatorName:       row.TaskCreatorName,
+		UploadedAt:            uploadedAt,
+		TaskCreatedAt:         taskCreatedAt,
 		CreatedAt:             row.DesignCreatedAt,
 		UpdatedAt:             row.DesignUpdatedAt,
 		ArchivedAt:            a.ArchivedAt,
@@ -143,6 +162,12 @@ func buildAssetDetail(row *repo.TaskAssetSearchRow, versions []*repo.TaskAssetSe
 			})
 		}
 	}
+	return detail
+}
+
+func (s *Service) buildAssetDetail(row *repo.TaskAssetSearchRow, versions []*repo.TaskAssetSearchRow) *AssetDetail {
+	detail := buildAssetDetail(row, versions)
+	s.enrichSystemAssetPreview(detail, row)
 	return detail
 }
 

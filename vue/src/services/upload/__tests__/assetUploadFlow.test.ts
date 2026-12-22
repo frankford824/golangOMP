@@ -81,11 +81,20 @@ vi.mock('@/services/api/assetsApi', () => ({
   assetsApi: {
     createAssetUploadSession: vi.fn(),
     completeAssetUploadSession: vi.fn(),
+    completeAssetUploadSessionAtEndpoint: vi.fn(),
     cancelAssetUploadSession: vi.fn(),
     uploadToRemoteUrl: vi.fn(),
   },
   normalizeAssetCenterCompleteData: vi.fn((d: unknown) => d),
   assertAssetCenterUploadCompleteOk: vi.fn(),
+}))
+
+vi.mock('@/services/api/taskAssetsApi', () => ({
+  taskAssetsApi: {
+    createTaskCreateUploadSession: vi.fn(),
+    completeTaskCreateUploadSession: vi.fn(),
+    abortTaskCreateUploadSession: vi.fn(),
+  },
 }))
 
 vi.mock('@/utils/mime', () => ({
@@ -101,10 +110,15 @@ vi.mock('@/utils/upload-errors', () => ({
 import {
   normalizeUploadSessionNumericID,
   normalizeRetouchRequirementId,
+  formatCreateUploadSessionFailure,
   prepareTaskAssetUploadSession,
   completePreparedTaskAssetUploadSession,
+  cancelPreparedTaskAssetUploadSession,
+  uploadTaskFileViaAssetSession,
+  UploadCompletionPendingError,
 } from '../assetUploadFlow'
-import { assetsApi } from '@/services/api/assetsApi'
+import { assetsApi, assertAssetCenterUploadCompleteOk } from '@/services/api/assetsApi'
+import { taskAssetsApi } from '@/services/api/taskAssetsApi'
 
 describe('normalizeUploadSessionNumericID', () => {
   it('converts positive numeric strings to JSON numbers', () => {
@@ -197,6 +211,7 @@ describe('prepareTaskAssetUploadSession — transport fallback', () => {
     expect(result.ossDirect).toBeUndefined()
     expect(result.remote).toBeDefined()
     expect(result.remote!.upload_url).toBe('https://proxy.internal/presigned/xyz')
+    expect(result.completeEndpoint).toBe('/v1/assets/upload-sessions/sess-remote/complete')
     expect(warnSpy).toHaveBeenCalledWith(
       '[upload] oss_direct absent, falling back to remote',
       expect.objectContaining({ session_id: 'sess-remote' }),
@@ -320,7 +335,7 @@ describe('prepareTaskAssetUploadSession — transport fallback', () => {
     expect(assetsApi.createAssetUploadSession).not.toHaveBeenCalled()
   })
 
-  it('fx3: both absent -> throws user-friendly error with upload_transport_unavailable', async () => {
+  it('fx3: both absent -> throws business copy without technical error code', async () => {
     vi.mocked(assetsApi.createAssetUploadSession).mockResolvedValue({
       data: {
         data: {
@@ -335,7 +350,7 @@ describe('prepareTaskAssetUploadSession — transport fallback', () => {
         fakeFile(),
         { asset_kind: 'delivery', remark: 'test' },
       ),
-    ).rejects.toThrow('upload_transport_unavailable')
+    ).rejects.toThrow('上传入口未准备好')
   })
 })
 
@@ -382,6 +397,59 @@ describe('completePreparedTaskAssetUploadSession — remote transport', () => {
     )
   })
 
+  it('uses an independent request to cancel a session after the upload signal aborts', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    vi.mocked(assetsApi.uploadToRemoteUrl).mockRejectedValue(
+      new DOMException('Aborted', 'AbortError'),
+    )
+    vi.mocked(assetsApi.cancelAssetUploadSession).mockResolvedValue({} as never)
+
+    const prepared = {
+      sessionId: 'sess-aborted',
+      taskId: '123',
+      remote: {
+        upload_url: 'https://proxy.internal/upload',
+        required_upload_content_type: 'image/png',
+      },
+      assetKind: 'delivery' as const,
+      remark: 'test',
+      sessionMime: 'image/png',
+    }
+
+    await expect(
+      completePreparedTaskAssetUploadSession(prepared, fakeFile(), {
+        signal: controller.signal,
+      }),
+    ).rejects.toThrow('upload failed at part_upload')
+
+    expect(assetsApi.cancelAssetUploadSession).toHaveBeenCalledWith('sess-aborted', {})
+  })
+
+  it('uses the canonical pre-task abort route and forwards OSS cleanup identifiers', async () => {
+    vi.mocked(taskAssetsApi.abortTaskCreateUploadSession).mockResolvedValue({} as never)
+
+    await cancelPreparedTaskAssetUploadSession(
+      'sess-pretask',
+      undefined,
+      undefined,
+      {
+        mode: 'multipart',
+        object_key: 'tasks/task-create-reference/upload-sessions/sess-pretask/sess-pretask.png',
+        upload_id: 'oss-upload-1',
+      },
+    )
+
+    expect(taskAssetsApi.abortTaskCreateUploadSession).toHaveBeenCalledWith(
+      'sess-pretask',
+      {
+        oss_object_key: 'tasks/task-create-reference/upload-sessions/sess-pretask/sess-pretask.png',
+        oss_upload_id: 'oss-upload-1',
+      },
+    )
+    expect(assetsApi.cancelAssetUploadSession).not.toHaveBeenCalled()
+  })
+
   it('throws when both ossDirect and remote are absent', async () => {
     const prepared = {
       sessionId: 'sess-none',
@@ -390,6 +458,150 @@ describe('completePreparedTaskAssetUploadSession — remote transport', () => {
     }
     await expect(
       completePreparedTaskAssetUploadSession(prepared, fakeFile()),
-    ).rejects.toThrow('upload_transport_unavailable')
+    ).rejects.toThrow('上传入口未准备好')
+  })
+})
+
+describe('formatCreateUploadSessionFailure', () => {
+  it('shows the selected file size and backend upload limit', () => {
+    const err = {
+      response: {
+        data: {
+          error: {
+            code: 'INVALID_REQUEST',
+            details: { max_bytes: 10 * 1024 ** 3, max_label: '10GB' },
+          },
+        },
+      },
+    }
+
+    expect(formatCreateUploadSessionFailure(err, {
+      name: 'large-design.tif',
+      size: 11 * 1024 ** 3,
+    })).toBe('创建上传入口失败：large-design.tif（11.0GB）超过单文件上限 10GB')
+  })
+
+  it('keeps the shared generic message for unrelated create-session errors', () => {
+    expect(formatCreateUploadSessionFailure(new Error('offline'), {
+      name: 'design.tif',
+      size: 1024,
+    })).toBe('upload failed at create_session')
+  })
+})
+
+describe('completion confirmation failure does not destroy uploaded data', () => {
+  const prepared = {
+    sessionId: 'confirmation-only', taskId: '4908', assetKind: 'delivery' as const,
+    remote: { upload_url: 'https://proxy.internal/upload', required_upload_content_type: 'image/png' },
+    remark: 'file.png', sessionMime: 'image/png',
+  }
+
+  beforeEach(() => {
+    vi.resetAllMocks()
+    vi.mocked(assetsApi.uploadToRemoteUrl).mockResolvedValue({} as never)
+  })
+
+  it('retries a timed-out confirmation without cancelling or uploading the file again', async () => {
+    vi.mocked(assetsApi.completeAssetUploadSession)
+      .mockRejectedValueOnce(new Error('timeout'))
+      .mockResolvedValueOnce({ data: { version: { id: 71096 } } } as never)
+    await completePreparedTaskAssetUploadSession(prepared, fakeFile())
+    expect(assetsApi.uploadToRemoteUrl).toHaveBeenCalledTimes(1)
+    expect(assetsApi.completeAssetUploadSession).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(assetsApi.completeAssetUploadSession).mock.calls[0]).toEqual(vi.mocked(assetsApi.completeAssetUploadSession).mock.calls[1])
+    expect(assetsApi.cancelAssetUploadSession).not.toHaveBeenCalled()
+  })
+
+  it('caps retries and preserves the session when the result remains unknown', async () => {
+    vi.mocked(assetsApi.completeAssetUploadSession).mockRejectedValue(new Error('network unavailable'))
+    await expect(completePreparedTaskAssetUploadSession(prepared, fakeFile())).rejects.toMatchObject({
+      name: 'UploadCompletionPendingError', sessionId: 'confirmation-only',
+    })
+    expect(assetsApi.completeAssetUploadSession).toHaveBeenCalledTimes(3)
+    expect(assetsApi.uploadToRemoteUrl).toHaveBeenCalledTimes(1)
+    expect(assetsApi.cancelAssetUploadSession).not.toHaveBeenCalled()
+  })
+
+  it('also protects a committed upload when completion response validation fails', async () => {
+    vi.mocked(assetsApi.completeAssetUploadSession).mockResolvedValue({ data: {} } as never)
+    vi.mocked(assertAssetCenterUploadCompleteOk).mockImplementationOnce(() => { throw new Error('response incomplete') })
+    await expect(completePreparedTaskAssetUploadSession(prepared, fakeFile())).rejects.toBeInstanceOf(UploadCompletionPendingError)
+    expect(assetsApi.completeAssetUploadSession).toHaveBeenCalledTimes(1)
+    expect(assetsApi.cancelAssetUploadSession).not.toHaveBeenCalled()
+  })
+
+  it.each([401, 403, 409, 422])('does not retry a definitive HTTP %s response', async (status) => {
+    vi.mocked(assetsApi.completeAssetUploadSession).mockRejectedValue({ status, responseData: { error: { code: 'CONFLICT' } } })
+    await expect(completePreparedTaskAssetUploadSession(prepared, fakeFile())).rejects.toBeInstanceOf(UploadCompletionPendingError)
+    expect(assetsApi.completeAssetUploadSession).toHaveBeenCalledTimes(1)
+    expect(assetsApi.cancelAssetUploadSession).not.toHaveBeenCalled()
+  })
+
+  it('does not send completion after cancellation while transport was finishing', async () => {
+    const controller = new AbortController()
+    vi.mocked(assetsApi.uploadToRemoteUrl).mockImplementation(async () => { controller.abort(); return {} as never })
+    await expect(completePreparedTaskAssetUploadSession(prepared, fakeFile(), { signal: controller.signal })).rejects.toBeInstanceOf(UploadCompletionPendingError)
+    expect(assetsApi.completeAssetUploadSession).not.toHaveBeenCalled()
+    expect(assetsApi.cancelAssetUploadSession).not.toHaveBeenCalled()
+  })
+})
+
+describe('uploadTaskFileViaAssetSession — replacement race recovery', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('cancels the losing session, recreates it once, and completes the replacement', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.mocked(assetsApi.createAssetUploadSession)
+      .mockResolvedValueOnce({
+        data: {
+          data: {
+            session: { id: 'sess-race-1' },
+            remote: { upload_url: 'https://proxy.internal/race-1', required_upload_content_type: 'image/png' },
+          },
+        },
+      } as never)
+      .mockResolvedValueOnce({
+        data: {
+          data: {
+            session: { id: 'sess-race-2' },
+            remote: { upload_url: 'https://proxy.internal/race-2', required_upload_content_type: 'image/png' },
+          },
+        },
+      } as never)
+    vi.mocked(assetsApi.uploadToRemoteUrl).mockResolvedValue({} as never)
+    vi.mocked(assetsApi.cancelAssetUploadSession).mockResolvedValue({} as never)
+    vi.mocked(assetsApi.completeAssetUploadSession)
+      .mockRejectedValueOnce(Object.assign(new Error('资产版本发生并发更新，请刷新后重试'), {
+        status: 409,
+        code: 'CONFLICT',
+        denyCode: 'asset_version_race_retry',
+        responseData: {
+          error: {
+            code: 'CONFLICT',
+            details: { deny_code: 'asset_version_race_retry' },
+          },
+        },
+      }))
+      .mockResolvedValueOnce({
+        data: {
+          data: {
+            session: { id: 'sess-race-2', session_status: 'completed', upload_status: 'uploaded' },
+            asset: { id: '12401', file_role: 'delivery' },
+          },
+        },
+      } as never)
+
+    await uploadTaskFileViaAssetSession(
+      '2199',
+      fakeFile('replacement.png'),
+      { asset_kind: 'delivery', asset_id: 12401, remark: 'replace current resource' },
+    )
+
+    expect(assetsApi.createAssetUploadSession).toHaveBeenCalledTimes(2)
+    expect(assetsApi.uploadToRemoteUrl).toHaveBeenCalledTimes(2)
+    expect(assetsApi.completeAssetUploadSession).toHaveBeenCalledTimes(2)
+    expect(assetsApi.cancelAssetUploadSession).toHaveBeenCalledWith('sess-race-1', {})
   })
 })

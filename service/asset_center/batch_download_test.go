@@ -2,6 +2,8 @@ package asset_center
 
 import (
 	"context"
+	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +11,7 @@ import (
 	"workflow/domain"
 	"workflow/repo"
 	baseservice "workflow/service"
+	externalassets "workflow/service/external_assets"
 )
 
 func TestBuildBatchDownloadManifestReturnsDirectOSSURLs(t *testing.T) {
@@ -131,6 +134,7 @@ func TestBuildBatchDownloadManifestBusinessNamingModeUsesSKUAndProductName(t *te
 				AssetID:      int64PtrBatchSvc(205),
 				TaskID:       9105,
 				ScopeSKUCode: &scopeSKU,
+				AssetType:    domain.TaskAssetTypeDelivery,
 				FileName:     "opaque-storage-name.jpg",
 				OriginalName: strPtr("原始稿.jpg"),
 				StorageKey:   strPtr("k-205"),
@@ -149,6 +153,10 @@ func TestBuildBatchDownloadManifestBusinessNamingModeUsesSKUAndProductName(t *te
 		urlByKey: map[string]string{"k-205": "https://oss.example/k-205"},
 	}, nil)
 
+	if got := resolveBatchFilenameForMode(repoRows[0], 205, BatchDownloadNamingBusiness); got != "NSKT000277-端午节保龄球_10.5x15.5cm.jpg" {
+		t.Fatalf("resolveBatchFilenameForMode() = %q, want business filename", got)
+	}
+
 	result, appErr := svc.BuildBatchDownloadManifest(
 		context.Background(),
 		[]int64{205},
@@ -159,6 +167,48 @@ func TestBuildBatchDownloadManifestBusinessNamingModeUsesSKUAndProductName(t *te
 	}
 	if result.Items[0].Filename != "NSKT000277-端午节保龄球_10.5x15.5cm.jpg" {
 		t.Fatalf("filename = %q", result.Items[0].Filename)
+	}
+}
+
+func TestBuildBatchDownloadManifestBusinessNamingModeKeepsReferenceOriginalName(t *testing.T) {
+	uploaded := string(domain.DesignAssetUploadStatusUploaded)
+	scopeSKU := "NSKT000277"
+	repoRows := []*repo.TaskAssetSearchRow{
+		{
+			Asset: &domain.TaskAsset{
+				ID:           26,
+				AssetID:      int64PtrBatchSvc(206),
+				TaskID:       9106,
+				ScopeSKUCode: &scopeSKU,
+				AssetType:    domain.TaskAssetTypeReference,
+				FileName:     "stored-reference.jpg",
+				OriginalName: strPtr("运营参考原图.jpg"),
+				StorageKey:   strPtr("k-206"),
+				FileSize:     int64PtrBatchSvc(1),
+				UploadStatus: &uploaded,
+			},
+			Task: &domain.Task{
+				ID:                  9106,
+				SKUCode:             "TASK-SKU",
+				ProductNameSnapshot: "端午节保龄球",
+			},
+		},
+	}
+	svc := NewService(&batchRepoStub{rowsByIDs: repoRows}, &batchPresignerStub{
+		enabled:  true,
+		urlByKey: map[string]string{"k-206": "https://oss.example/k-206"},
+	}, nil)
+
+	result, appErr := svc.BuildBatchDownloadManifest(
+		context.Background(),
+		[]int64{206},
+		WithBatchDownloadNamingMode(BatchDownloadNamingBusiness),
+	)
+	if appErr != nil {
+		t.Fatalf("BuildBatchDownloadManifest error = %+v", appErr)
+	}
+	if result.Items[0].Filename != "运营参考原图.jpg" {
+		t.Fatalf("filename = %q, want reference original name", result.Items[0].Filename)
 	}
 }
 
@@ -228,9 +278,44 @@ func TestBuildBatchDownloadManifestAllFailedReturnsError(t *testing.T) {
 	}
 }
 
-func TestBuildBatchDownloadManifestAssetCountLimit(t *testing.T) {
+func TestBuildBatchDownloadManifestDoesNotFailOnCountOnly(t *testing.T) {
+	const count = 125
+	uploaded := string(domain.DesignAssetUploadStatusUploaded)
+	repoRows := make([]*repo.TaskAssetSearchRow, 0, count)
+	urlByKey := make(map[string]string, count)
+	assetIDs := make([]int64, 0, count)
+	for i := 0; i < count; i++ {
+		assetID := int64(i + 1)
+		storageKey := "k-" + strconv.FormatInt(assetID, 10)
+		assetIDs = append(assetIDs, assetID)
+		repoRows = append(repoRows, &repo.TaskAssetSearchRow{
+			Asset: &domain.TaskAsset{
+				ID:           assetID,
+				AssetID:      int64PtrBatchSvc(assetID),
+				TaskID:       9800,
+				FileName:     fmt.Sprintf("asset-%03d.jpg", assetID),
+				StorageKey:   strPtr(storageKey),
+				FileSize:     int64PtrBatchSvc(1),
+				UploadStatus: &uploaded,
+			},
+			Task: &domain.Task{ID: 9800},
+		})
+		urlByKey[storageKey] = "https://oss.example/" + storageKey
+	}
+	svc := NewService(&batchRepoStub{rowsByIDs: repoRows}, &batchPresignerStub{enabled: true, urlByKey: urlByKey}, nil)
+
+	result, appErr := svc.BuildBatchDownloadManifest(context.Background(), assetIDs)
+	if appErr != nil {
+		t.Fatalf("BuildBatchDownloadManifest error = %+v", appErr)
+	}
+	if result.SuccessCount != count || result.FailureCount != 0 {
+		t.Fatalf("manifest counts = %+v, want %d successes", result, count)
+	}
+}
+
+func TestBuildBatchDownloadManifestResourceCountLimit(t *testing.T) {
 	svc := NewService(&batchRepoStub{}, &batchPresignerStub{enabled: true}, nil)
-	assetIDs := make([]int64, MaxBatchDownloadAssets+1)
+	assetIDs := make([]int64, MaxBatchDownloadResources+1)
 	for i := range assetIDs {
 		assetIDs[i] = int64(i + 1)
 	}
@@ -241,6 +326,13 @@ func TestBuildBatchDownloadManifestAssetCountLimit(t *testing.T) {
 	}
 	if appErr.Code != domain.ErrCodeInvalidRequest {
 		t.Fatalf("error code = %s, want %s", appErr.Code, domain.ErrCodeInvalidRequest)
+	}
+	details, ok := appErr.Details.(map[string]interface{})
+	if !ok {
+		t.Fatalf("details = %#v, want map", appErr.Details)
+	}
+	if got := details["limit"]; got != MaxBatchDownloadResources {
+		t.Fatalf("limit detail = %v, want %d", got, MaxBatchDownloadResources)
 	}
 }
 
@@ -289,6 +381,136 @@ func TestBuildBatchDownloadManifestSizeLimitUsesMetadata(t *testing.T) {
 	}
 	if result.Failures[0].AssetID != 502 || result.Failures[0].Reason != "total_size_limit_exceeded" {
 		t.Fatalf("failure = %+v", result.Failures[0])
+	}
+}
+
+func TestBuildBatchDownloadManifestForResourcesSupportsExternalAssets(t *testing.T) {
+	now := time.Date(2026, 7, 7, 11, 0, 0, 0, time.UTC)
+	ossDirect := baseservice.NewOSSDirectService(baseservice.OSSDirectConfig{
+		Enabled:         true,
+		Endpoint:        "oss-cn-hangzhou.aliyuncs.com",
+		PublicEndpoint:  "oss-cn-hangzhou.aliyuncs.com",
+		Bucket:          "test-bucket",
+		AccessKeyID:     "test-key",
+		AccessKeySecret: "test-secret",
+		PresignExpiry:   15 * time.Minute,
+	})
+	externalRepo := &assetCenterExternalRepoStub{
+		searchRows: []*domain.ExternalAssetRecord{
+			{
+				ID:             77,
+				ResourceID:     domain.ExternalAssetResourceID(77),
+				Provider:       "alist",
+				Kind:           domain.ExternalAssetKindNetdisk,
+				MountPath:      "/quark",
+				OriginPath:     "/quark/HSC12654/HSC12654主图.jpg",
+				ParentPath:     "/quark/HSC12654",
+				FileName:       "HSC12654主图.jpg",
+				FileExt:        ".jpg",
+				MimeType:       "image/jpeg",
+				FileSize:       4096,
+				Status:         domain.ExternalAssetStatusIndexed,
+				RawURL:         "https://files.example/HSC12654.jpg",
+				OSSOriginalKey: "external-assets/alist/original/quark/HSC12654/HSC12654主图.jpg",
+				OSSSyncStatus:  domain.ExternalAssetOSSStatusReady,
+				PreviewStatus:  domain.ExternalAssetPreviewStatusNone,
+				CreatedAt:      now,
+				UpdatedAt:      now,
+			},
+		},
+	}
+	svc := NewService(&batchRepoStub{}, nil, nil)
+	svc.SetExternalAssetService(externalassets.NewService(externalRepo, externalassets.Config{
+		Enabled: true,
+		Mounts:  externalassets.ParseMounts("/quark:netdisk"),
+	}, ossDirect))
+
+	result, appErr := svc.BuildBatchDownloadManifestForResources(context.Background(), BatchDownloadResourceRequest{
+		ResourceIDs: []string{"ext-77"},
+	})
+	if appErr != nil {
+		t.Fatalf("BuildBatchDownloadManifestForResources error = %+v", appErr)
+	}
+	if result.SuccessCount != 1 || result.FailureCount != 0 || result.TotalSize != 4096 {
+		t.Fatalf("manifest summary = %+v", result)
+	}
+	if len(result.Items) != 1 {
+		t.Fatalf("items len = %d, want 1", len(result.Items))
+	}
+	item := result.Items[0]
+	if item.AssetID != 77 || item.ResourceID != "ext-77" || item.SourceType != string(domain.AssetResourceSourceExternal) {
+		t.Fatalf("item identity = %+v, want external ext-77", item)
+	}
+	if item.TaskID != 0 || item.Filename != "HSC12654主图.jpg" ||
+		!strings.Contains(item.DownloadURL, "external-assets/alist/original/quark/HSC12654/") ||
+		strings.Contains(item.DownloadURL, "files.example") {
+		t.Fatalf("item download fields = %+v", item)
+	}
+}
+
+func TestBuildBatchDownloadManifestForResourcesUsesAuthenticatedNetdiskStream(t *testing.T) {
+	uploaded := string(domain.DesignAssetUploadStatusUploaded)
+	now := time.Date(2026, 7, 7, 11, 30, 0, 0, time.UTC)
+	externalRepo := &assetCenterExternalRepoStub{
+		searchRows: []*domain.ExternalAssetRecord{
+			{
+				ID:            77,
+				ResourceID:    domain.ExternalAssetResourceID(77),
+				Provider:      "alist",
+				Kind:          domain.ExternalAssetKindNetdisk,
+				MountPath:     "/quark",
+				OriginPath:    "/quark/HSC12654/HSC12654主图.jpg",
+				ParentPath:    "/quark/HSC12654",
+				FileName:      "HSC12654主图.jpg",
+				FileExt:       ".jpg",
+				MimeType:      "image/jpeg",
+				FileSize:      4096,
+				Status:        domain.ExternalAssetStatusIndexed,
+				RawURL:        "https://files.example/HSC12654.jpg",
+				OSSSyncStatus: domain.ExternalAssetOSSStatusNone,
+				PreviewStatus: domain.ExternalAssetPreviewStatusNone,
+				CreatedAt:     now,
+				UpdatedAt:     now,
+			},
+		},
+	}
+	svc := NewService(&batchRepoStub{rowsByIDs: []*repo.TaskAssetSearchRow{
+		{
+			Asset: &domain.TaskAsset{
+				ID:           11,
+				AssetID:      int64PtrBatchSvc(101),
+				TaskID:       9001,
+				FileName:     "系统图.jpg",
+				StorageKey:   strPtr("k-101"),
+				FileSize:     int64PtrBatchSvc(4),
+				UploadStatus: &uploaded,
+			},
+			Task: &domain.Task{ID: 9001},
+		},
+	}}, &batchPresignerStub{
+		enabled:  true,
+		urlByKey: map[string]string{"k-101": "https://oss.example/k-101"},
+	}, nil)
+	svc.SetExternalAssetService(externalassets.NewService(externalRepo, externalassets.Config{
+		Enabled: true,
+		Mounts:  externalassets.ParseMounts("/quark:netdisk"),
+	}, nil))
+
+	result, appErr := svc.BuildBatchDownloadManifestForResources(context.Background(), BatchDownloadResourceRequest{
+		AssetIDs:    []int64{101},
+		ResourceIDs: []string{"ext-77"},
+	})
+	if appErr != nil {
+		t.Fatalf("BuildBatchDownloadManifestForResources error = %+v", appErr)
+	}
+	if result.SuccessCount != 2 || result.FailureCount != 0 {
+		t.Fatalf("manifest summary = %+v, want system and external successes", result)
+	}
+	if len(result.Items) != 2 || result.Items[1].DownloadURL != "/v1/assets/ext-77/content" {
+		t.Fatalf("items = %+v, want authenticated external stream", result.Items)
+	}
+	if len(externalRepo.ossPendingIDs) != 0 {
+		t.Fatalf("oss pending ids = %+v, want none", externalRepo.ossPendingIDs)
 	}
 }
 

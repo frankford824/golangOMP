@@ -5,6 +5,14 @@ import (
 	"time"
 )
 
+func cloneInt64Ptr(value *int64) *int64 {
+	if value == nil {
+		return nil
+	}
+	copyValue := *value
+	return &copyValue
+}
+
 type DesignAssetUploadMode string
 
 const (
@@ -126,37 +134,49 @@ const (
 )
 
 type AssetDownloadInfo struct {
-	DownloadMode     AssetDownloadMode `json:"download_mode"`
-	DownloadURL      *string           `json:"download_url"`
-	AccessHint       string            `json:"access_hint"`
-	PreviewAvailable bool              `json:"preview_available"`
-	Filename         string            `json:"filename"`
-	FileSize         int64             `json:"file_size"`
-	MimeType         string            `json:"mime_type"`
-	ExpiresAt        *time.Time        `json:"expires_at,omitempty"`
+	DownloadMode     AssetDownloadMode    `json:"download_mode"`
+	DownloadURL      *string              `json:"download_url"`
+	AccessHint       string               `json:"access_hint"`
+	PreviewAvailable bool                 `json:"preview_available"`
+	Filename         string               `json:"filename"`
+	FileSize         int64                `json:"file_size"`
+	MimeType         string               `json:"mime_type"`
+	ExpiresAt        *time.Time           `json:"expires_at,omitempty"`
+	Items            []AssetDownloadInfo  `json:"items,omitempty"`
+	SourceVersion    string               `json:"source_version,omitempty"`
+	ContentID        string               `json:"content_id,omitempty"`
+	Rendition        string               `json:"rendition,omitempty"`
+	State            string               `json:"state,omitempty"`
+	JobID            string               `json:"job_id,omitempty"`
+	RequestID        string               `json:"request_id,omitempty"`
+	RetryAfter       int                  `json:"retry_after,omitempty"`
+	ErrorCode        string               `json:"error_code,omitempty"`
+	Retryable        bool                 `json:"retryable,omitempty"`
+	LANDelivery      *AssetMediaDelivery  `json:"lan_delivery,omitempty"`
+	CloudDelivery    *AssetMediaDelivery  `json:"cloud_delivery,omitempty"`
+	ObjectKey        string               `json:"-"`
+	LocalSource      *ExternalAssetRecord `json:"-"`
 }
 
 type DesignAsset struct {
-	ID                      int64                   `db:"id"                 json:"id"`
-	TaskID                  int64                   `db:"task_id"            json:"task_id"`
-	AssetNo                 string                  `db:"asset_no"           json:"asset_no"`
-	SourceAssetID           *int64                  `db:"source_asset_id"    json:"source_asset_id,omitempty"`
-	ScopeSKUCode            string                  `db:"scope_sku_code"           json:"scope_sku_code,omitempty"`
-	RetouchRequirementID    *int64                  `db:"retouch_requirement_id"   json:"retouch_requirement_id,omitempty"`
-	AssetType               TaskAssetType           `db:"asset_type"               json:"asset_type"`
-	CurrentVersionID        *int64                  `db:"current_version_id" json:"current_version_id,omitempty"`
-	ApprovedVersionID       *int64                  `json:"approved_version_id,omitempty"`
-	WarehouseReadyVersionID *int64                  `json:"warehouse_ready_version_id,omitempty"`
-	UploadStatus            DesignAssetUploadStatus `json:"upload_status,omitempty"`
-	ArchiveStatus           AssetArchiveStatus      `json:"archive_status,omitempty"`
-	ArchivedAt              *time.Time              `json:"archived_at,omitempty"`
-	LastAccessAt            *time.Time              `json:"last_access_at,omitempty"`
-	CreatedBy               int64                   `db:"created_by"         json:"created_by"`
-	CreatedAt               time.Time               `db:"created_at"         json:"created_at"`
-	UpdatedAt               time.Time               `db:"updated_at"         json:"updated_at"`
-	CurrentVersion          *DesignAssetVersion     `json:"current_version,omitempty"`
-	ApprovedVersion         *DesignAssetVersion     `json:"approved_version,omitempty"`
-	WarehouseReadyVersion   *DesignAssetVersion     `json:"warehouse_ready_version,omitempty"`
+	ID                   int64                   `db:"id"                 json:"id"`
+	TaskID               int64                   `db:"task_id"            json:"task_id"`
+	AssetNo              string                  `db:"asset_no"           json:"asset_no"`
+	SourceAssetID        *int64                  `db:"source_asset_id"    json:"source_asset_id,omitempty"`
+	ScopeSKUCode         string                  `db:"scope_sku_code"           json:"scope_sku_code,omitempty"`
+	RetouchRequirementID *int64                  `db:"retouch_requirement_id"   json:"retouch_requirement_id,omitempty"`
+	AssetType            TaskAssetType           `db:"asset_type"               json:"asset_type"`
+	CurrentVersionID     *int64                  `db:"current_version_id" json:"current_version_id,omitempty"`
+	ApprovedVersionID    *int64                  `json:"approved_version_id,omitempty"`
+	UploadStatus         DesignAssetUploadStatus `json:"upload_status,omitempty"`
+	ArchiveStatus        AssetArchiveStatus      `json:"archive_status,omitempty"`
+	ArchivedAt           *time.Time              `json:"archived_at,omitempty"`
+	LastAccessAt         *time.Time              `json:"last_access_at,omitempty"`
+	CreatedBy            int64                   `db:"created_by"         json:"created_by"`
+	CreatedAt            time.Time               `db:"created_at"         json:"created_at"`
+	UpdatedAt            time.Time               `db:"updated_at"         json:"updated_at"`
+	CurrentVersion       *DesignAssetVersion     `json:"current_version,omitempty"`
+	ApprovedVersion      *DesignAssetVersion     `json:"approved_version,omitempty"`
 }
 
 type DesignAssetVersion struct {
@@ -178,7 +198,7 @@ type DesignAssetVersion struct {
 	HasOriginalFilename   bool                        `json:"has_original_filename,omitempty"`
 	ProductNameSnapshot   string                      `json:"product_name_snapshot,omitempty"`
 	RemoteFileID          *string                     `json:"remote_file_id,omitempty"`
-	StorageKey            string                      `json:"storage_key"`
+	StorageKey            string                      `json:"storage_key,omitempty"`
 	FileSize              *int64                      `json:"file_size,omitempty"`
 	FileHash              *string                     `json:"file_hash,omitempty"`
 	MimeType              string                      `json:"mime_type,omitempty"`
@@ -206,14 +226,17 @@ type DesignAssetVersion struct {
 	SupersededByVersionID *int64                      `json:"superseded_by_version_id,omitempty"`
 	SupersededAt          *time.Time                  `json:"superseded_at,omitempty"`
 	CleanupAfterAt        *time.Time                  `json:"cleanup_after_at,omitempty"`
-	WarehouseReady        bool                        `json:"warehouse_ready"`
-	ApprovedForFlow       bool                        `json:"approved_for_flow"`
-	CurrentVersionRole    string                      `json:"current_version_role,omitempty"`
-	DownloadURL           *string                     `json:"download_url"`
-	PublicDownloadAllowed bool                        `json:"public_download_allowed"`
-	PreviewPublicAllowed  bool                        `json:"preview_public_allowed"`
-	AccessHint            string                      `json:"access_hint,omitempty"`
-	Notes                 string                      `json:"notes,omitempty"`
+	// SourceAssetVersionID is internal derivation provenance. It is needed to
+	// decide whether a preview belongs to the resource's current version, but it
+	// is intentionally excluded from the public design-asset response contract.
+	SourceAssetVersionID  *int64  `json:"-"`
+	ApprovedForFlow       bool    `json:"approved_for_flow"`
+	CurrentVersionRole    string  `json:"current_version_role,omitempty"`
+	DownloadURL           *string `json:"download_url,omitempty"`
+	PublicDownloadAllowed bool    `json:"public_download_allowed"`
+	PreviewPublicAllowed  bool    `json:"preview_public_allowed"`
+	AccessHint            string  `json:"access_hint,omitempty"`
+	Notes                 string  `json:"notes,omitempty"`
 }
 
 type UploadSession struct {
@@ -259,7 +282,8 @@ func BuildDesignAssetVersion(taskAsset *TaskAsset) *DesignAssetVersion {
 	storageRefStatus := AssetStorageRefStatus("")
 	if taskAsset.StorageRef != nil {
 		storageRefStatus = taskAsset.StorageRef.Status
-		if storageRefStatus == AssetStorageRefStatusArchived {
+		if storageRefStatus == AssetStorageRefStatusArchived ||
+			storageRefStatus == AssetStorageRefStatusHistoricalUnavailable {
 			storageKey = ""
 		}
 	}
@@ -314,6 +338,7 @@ func BuildDesignAssetVersion(taskAsset *TaskAsset) *DesignAssetVersion {
 		SupersededByVersionID: taskAsset.SupersededByVersionID,
 		SupersededAt:          taskAsset.SupersededAt,
 		CleanupAfterAt:        taskAsset.CleanupAfterAt,
+		SourceAssetVersionID:  cloneInt64Ptr(taskAsset.SourceAssetVersionID),
 	}
 }
 

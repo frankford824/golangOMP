@@ -14,7 +14,12 @@ import (
 
 type userRepo struct{ db *DB }
 
-func NewUserRepo(db *DB) repo.UserRepo { return &userRepo{db: db} }
+func NewUserRepo(db *DB) *userRepo { return &userRepo{db: db} }
+
+const userSelectColumns = `
+		id, username, employee_no, display_name, department, department_id, team, team_id, managed_departments_json, managed_teams_json,
+		mobile, email, avatar_url, password_hash, status, employment_type, is_config_super_admin,
+		last_login_at, created_at, updated_at, jst_u_id, jst_raw_snapshot_json, must_change_password`
 
 func (r *userRepo) Count(ctx context.Context) (int64, error) {
 	var total int64
@@ -50,12 +55,15 @@ func (r *userRepo) CountByTeam(ctx context.Context, team string) (int64, error) 
 
 func (r *userRepo) Create(ctx context.Context, tx repo.Tx, user *domain.User) (int64, error) {
 	result, err := Unwrap(tx).ExecContext(ctx, `
-		INSERT INTO users (username, display_name, department, team, managed_departments_json, managed_teams_json, mobile, email, avatar_url, password_hash, status, employment_type, is_config_super_admin, last_login_at, created_at, updated_at, jst_u_id, jst_raw_snapshot_json)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		INSERT INTO users (username, employee_no, display_name, department, department_id, team, team_id, managed_departments_json, managed_teams_json, mobile, email, avatar_url, password_hash, status, employment_type, is_config_super_admin, last_login_at, created_at, updated_at, jst_u_id, jst_raw_snapshot_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		user.Username,
+		toNullInt(user.EmployeeNo),
 		user.DisplayName,
 		user.Department,
+		toNullInt64(user.DepartmentID),
 		user.Team,
+		toNullInt64(user.TeamID),
 		marshalStringSlice(user.ManagedDepartments),
 		marshalStringSlice(user.ManagedTeams),
 		user.Mobile,
@@ -82,57 +90,82 @@ func (r *userRepo) Create(ctx context.Context, tx repo.Tx, user *domain.User) (i
 }
 
 func (r *userRepo) GetByID(ctx context.Context, id int64) (*domain.User, error) {
-	row := r.db.db.QueryRowContext(ctx, `
-		SELECT id, username, display_name, department, team, managed_departments_json, managed_teams_json, mobile, email, avatar_url, password_hash, status, employment_type, is_config_super_admin, last_login_at, created_at, updated_at, jst_u_id, jst_raw_snapshot_json
-		FROM users WHERE id = ?`, id)
+	row := r.db.db.QueryRowContext(ctx, `SELECT `+userSelectColumns+` FROM users WHERE id = ?`, id)
 	return scanUser(row)
 }
 
+func (r *userRepo) GetByIDInTx(ctx context.Context, tx repo.Tx, id int64) (*domain.User, error) {
+	return scanUser(Unwrap(tx).QueryRowContext(ctx, `SELECT `+userSelectColumns+` FROM users WHERE id = ?`, id))
+}
+
 func (r *userRepo) GetByUsername(ctx context.Context, username string) (*domain.User, error) {
-	row := r.db.db.QueryRowContext(ctx, `
-		SELECT id, username, display_name, department, team, managed_departments_json, managed_teams_json, mobile, email, avatar_url, password_hash, status, employment_type, is_config_super_admin, last_login_at, created_at, updated_at, jst_u_id, jst_raw_snapshot_json
-		FROM users WHERE LOWER(username) = LOWER(?)`, username)
+	row := r.db.db.QueryRowContext(ctx, `SELECT `+userSelectColumns+` FROM users WHERE LOWER(username) = LOWER(?)`, username)
 	return scanUser(row)
 }
 
 func (r *userRepo) GetByMobile(ctx context.Context, mobile string) (*domain.User, error) {
-	row := r.db.db.QueryRowContext(ctx, `
-		SELECT id, username, display_name, department, team, managed_departments_json, managed_teams_json, mobile, email, avatar_url, password_hash, status, employment_type, is_config_super_admin, last_login_at, created_at, updated_at, jst_u_id, jst_raw_snapshot_json
-		FROM users WHERE mobile = ?`, mobile)
+	row := r.db.db.QueryRowContext(ctx, `SELECT `+userSelectColumns+` FROM users WHERE mobile = ?`, mobile)
+	return scanUser(row)
+}
+
+func (r *userRepo) GetByEmployeeNo(ctx context.Context, employeeNo int) (*domain.User, error) {
+	row := r.db.db.QueryRowContext(ctx, `SELECT `+userSelectColumns+` FROM users WHERE employee_no = ?`, employeeNo)
 	return scanUser(row)
 }
 
 func (r *userRepo) GetByJstUID(ctx context.Context, jstUID int64) (*domain.User, error) {
-	row := r.db.db.QueryRowContext(ctx, `
-		SELECT id, username, display_name, department, team, managed_departments_json, managed_teams_json, mobile, email, avatar_url, password_hash, status, employment_type, is_config_super_admin, last_login_at, created_at, updated_at, jst_u_id, jst_raw_snapshot_json
-		FROM users WHERE jst_u_id = ?`, jstUID)
+	row := r.db.db.QueryRowContext(ctx, `SELECT `+userSelectColumns+` FROM users WHERE jst_u_id = ?`, jstUID)
 	return scanUser(row)
 }
 
 func (r *userRepo) List(ctx context.Context, filter repo.UserListFilter) ([]*domain.User, int64, error) {
 	page, pageSize := normalizePage(filter.Page, filter.PageSize)
-	where := []string{"1=1"}
+	where := []string{"users.status <> 'deleted'"}
 	args := make([]interface{}, 0, 7)
 	if filter.Role != nil && string(*filter.Role) != "" {
 		where = append(where, "EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = users.id AND ur.role = ?)")
 		args = append(args, *filter.Role)
 	}
 	if keyword := strings.TrimSpace(filter.Keyword); keyword != "" {
-		where = append(where, "(users.username LIKE ? OR users.display_name LIKE ?)")
+		where = append(where, "(users.username LIKE ? OR users.display_name LIKE ? OR CAST(users.employee_no AS CHAR) LIKE ?)")
 		like := "%" + keyword + "%"
-		args = append(args, like, like)
+		args = append(args, like, like, like)
 	}
 	if filter.Status != nil && filter.Status.Valid() {
 		where = append(where, "users.status = ?")
 		args = append(args, *filter.Status)
 	}
 	if filter.Department != nil && strings.TrimSpace(string(*filter.Department)) != "" {
-		where = append(where, "users.department = ?")
-		args = append(args, *filter.Department)
+		if clause, clauseArgs := buildInClause("users.department", domain.ExpandOrgDepartmentAliases([]string{string(*filter.Department)})); clause != "" {
+			where = append(where, clause)
+			args = append(args, clauseArgs...)
+		}
 	}
 	if team := strings.TrimSpace(filter.Team); team != "" {
-		where = append(where, "users.team = ?")
-		args = append(args, team)
+		if clause, clauseArgs := buildInClause("users.team", domain.ExpandOrgTeamAliases([]string{team})); clause != "" {
+			where = append(where, clause)
+			args = append(args, clauseArgs...)
+		}
+	}
+	if filter.ScopeRestricted && !filter.ScopeGlobal {
+		scopeClauses := make([]string, 0, 3)
+		if clause, clauseArgs := buildInt64InClause("users.id", filter.ScopeUserIDs); clause != "" {
+			scopeClauses = append(scopeClauses, clause)
+			args = append(args, clauseArgs...)
+		}
+		if clause, clauseArgs := buildInt64InClause("users.department_id", filter.ScopeDepartmentIDs); clause != "" {
+			scopeClauses = append(scopeClauses, clause)
+			args = append(args, clauseArgs...)
+		}
+		if clause, clauseArgs := buildInt64InClause("users.team_id", filter.ScopeTeamIDs); clause != "" {
+			scopeClauses = append(scopeClauses, clause)
+			args = append(args, clauseArgs...)
+		}
+		if len(scopeClauses) == 0 {
+			where = append(where, "1=0")
+		} else {
+			where = append(where, "("+strings.Join(scopeClauses, " OR ")+")")
+		}
 	}
 
 	countQuery := `SELECT COUNT(*) FROM users WHERE ` + strings.Join(where, " AND ")
@@ -144,7 +177,7 @@ func (r *userRepo) List(ctx context.Context, filter repo.UserListFilter) ([]*dom
 	queryArgs := append([]interface{}{}, args...)
 	queryArgs = append(queryArgs, pageSize, (page-1)*pageSize)
 	rows, err := r.db.db.QueryContext(ctx, `
-		SELECT id, username, display_name, department, team, managed_departments_json, managed_teams_json, mobile, email, avatar_url, password_hash, status, employment_type, is_config_super_admin, last_login_at, created_at, updated_at, jst_u_id, jst_raw_snapshot_json
+		SELECT `+userSelectColumns+`
 		FROM users
 		WHERE `+strings.Join(where, " AND ")+`
 		ORDER BY id DESC
@@ -165,47 +198,17 @@ func (r *userRepo) List(ctx context.Context, filter repo.UserListFilter) ([]*dom
 	return users, total, rows.Err()
 }
 
-// ListActiveByRole returns every user with status='active' that carries the
-// given role. It has no department/team/keyword filters and no pagination —
-// callers should use this ONLY for assignment-candidate-pool lookups (e.g.
-// `/v1/users/designers` dropdown) where the result set is expected to be
-// small and where the route layer is responsible for access control.
-func (r *userRepo) ListActiveByRole(ctx context.Context, role domain.Role) ([]*domain.User, error) {
-	rows, err := r.db.db.QueryContext(ctx, `
-		SELECT id, username, display_name, department, team, managed_departments_json, managed_teams_json, mobile, email, avatar_url, password_hash, status, employment_type, is_config_super_admin, last_login_at, created_at, updated_at, jst_u_id, jst_raw_snapshot_json
-		FROM users
-		WHERE status = ?
-		  AND EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = users.id AND ur.role = ?)
-		ORDER BY id DESC`,
-		domain.UserStatusActive, role,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("list active users by role: %w", err)
-	}
-	defer rows.Close()
-
-	users := make([]*domain.User, 0)
-	for rows.Next() {
-		user, err := scanUser(rows)
-		if err != nil {
-			return nil, err
-		}
-		users = append(users, user)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list active users by role rows: %w", err)
-	}
-	return users, nil
-}
-
 func (r *userRepo) Update(ctx context.Context, tx repo.Tx, user *domain.User) error {
 	_, err := Unwrap(tx).ExecContext(ctx, `
 		UPDATE users
-		SET display_name = ?, department = ?, team = ?, managed_departments_json = ?, managed_teams_json = ?, mobile = ?, email = ?, avatar_url = ?, status = ?, employment_type = ?, is_config_super_admin = ?, updated_at = ?
-		WHERE id = ?`,
+		SET employee_no = ?, display_name = ?, department = ?, department_id = ?, team = ?, team_id = ?, managed_departments_json = ?, managed_teams_json = ?, mobile = ?, email = ?, avatar_url = ?, status = ?, employment_type = ?, is_config_super_admin = ?, updated_at = ?
+		WHERE id = ? AND status <> 'deleted'`,
+		toNullInt(user.EmployeeNo),
 		user.DisplayName,
 		user.Department,
+		toNullInt64(user.DepartmentID),
 		user.Team,
+		toNullInt64(user.TeamID),
 		marshalStringSlice(user.ManagedDepartments),
 		marshalStringSlice(user.ManagedTeams),
 		user.Mobile,
@@ -223,17 +226,48 @@ func (r *userRepo) Update(ctx context.Context, tx repo.Tx, user *domain.User) er
 	return nil
 }
 
+// UpdateEmploymentType changes only the classification owned by workbench HR,
+// leaving concurrently edited identity/organization fields untouched.
+func (r *userRepo) UpdateEmploymentType(ctx context.Context, tx repo.Tx, userID int64, employmentType domain.EmploymentType, at time.Time) error {
+	_, err := Unwrap(tx).ExecContext(ctx, `UPDATE users SET employment_type = ?, updated_at = ? WHERE id = ?`, employmentType, at, userID)
+	return err
+}
+
 func (r *userRepo) UpdateJstFields(ctx context.Context, tx repo.Tx, userID int64, displayName, status, department, team string, managedDepartments, managedTeams []string, jstRawSnapshot string, jstUID *int64, lastLoginAt *time.Time) error {
 	_, err := Unwrap(tx).ExecContext(ctx, `
 		UPDATE users
 		SET display_name = ?, status = ?, department = ?, team = ?, managed_departments_json = ?, managed_teams_json = ?, jst_u_id = ?, jst_raw_snapshot_json = ?, last_login_at = ?, updated_at = ?
-		WHERE id = ?`,
+		WHERE id = ? AND status <> 'deleted'`,
 		displayName, status, department, team, marshalStringSlice(managedDepartments), marshalStringSlice(managedTeams), toNullInt64(jstUID), nullString(jstRawSnapshot), toNullTime(lastLoginAt), time.Now().UTC(), userID,
 	)
 	if err != nil {
 		return fmt.Errorf("update user jst fields: %w", err)
 	}
 	return nil
+}
+
+// MarkAccountDeleted retains the identity referenced by business records. Match
+// the observed organization so a concurrent move cannot bypass scoped access.
+func (r *userRepo) MarkAccountDeleted(ctx context.Context, tx repo.Tx, user *domain.User, at time.Time) (bool, error) {
+	result, err := Unwrap(tx).ExecContext(ctx, `
+		UPDATE users
+		SET status = ?, department_id = NULL, team_id = NULL, updated_at = ?
+		WHERE id = ? AND status <> 'deleted' AND is_config_super_admin = 0
+		  AND department_id <=> ? AND team_id <=> ?
+		  AND NOT EXISTS (
+		    SELECT 1 FROM user_roles ur WHERE ur.user_id = users.id AND ur.role = 'SuperAdmin'
+		  )
+		  AND NOT EXISTS (
+		    SELECT 1 FROM auth_user_role_assignments a
+		    JOIN auth_roles r ON r.id = a.role_id AND r.code = 'super_admin' AND r.archived_at IS NULL
+		    WHERE a.user_id = users.id
+		  )`,
+		domain.UserStatusDeleted, at, user.ID, toNullInt64(user.DepartmentID), toNullInt64(user.TeamID))
+	if err != nil {
+		return false, fmt.Errorf("mark account deleted: %w", err)
+	}
+	count, err := result.RowsAffected()
+	return count == 1, err
 }
 
 func nullString(s string) interface{} {
@@ -243,6 +277,20 @@ func nullString(s string) interface{} {
 	return s
 }
 
+// Issuing a temporary session and consuming the initial password must serialize
+// on the same user row. A concurrent login cannot survive the password change.
+func (r *userRepo) LockInitialCredential(ctx context.Context, tx repo.Tx, id int64, expected string) error {
+	var match int64
+	err := Unwrap(tx).QueryRowContext(ctx, "SELECT id FROM users WHERE id=? AND status='active' AND must_change_password=1 AND BINARY password_hash=BINARY ? FOR UPDATE", id, expected).Scan(&match)
+	if err == sql.ErrNoRows {
+		return repo.ErrConflict
+	}
+	return err
+}
+func (r *userRepo) ClearInitialPasswordFlag(ctx context.Context, tx repo.Tx, id int64) error {
+	_, err := Unwrap(tx).ExecContext(ctx, "UPDATE users SET must_change_password=0 WHERE id=?", id)
+	return err
+}
 func (r *userRepo) UpdatePassword(ctx context.Context, tx repo.Tx, userID int64, passwordHash string, updatedAt time.Time) error {
 	_, err := Unwrap(tx).ExecContext(ctx, `
 		UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?`,
@@ -383,7 +431,7 @@ func (r *userRepo) ListRolesByUserIDs(ctx context.Context, userIDs []int64) (map
 
 func (r *userRepo) ListConfigManagedAdmins(ctx context.Context) ([]*domain.User, error) {
 	rows, err := r.db.db.QueryContext(ctx, `
-		SELECT id, username, display_name, department, team, managed_departments_json, managed_teams_json, mobile, email, avatar_url, password_hash, status, employment_type, is_config_super_admin, last_login_at, created_at, updated_at, jst_u_id, jst_raw_snapshot_json
+		SELECT `+userSelectColumns+`
 		FROM users
 		WHERE is_config_super_admin = 1
 		ORDER BY id ASC`)
@@ -452,13 +500,36 @@ func (r *userSessionRepo) GetByTokenHash(ctx context.Context, tokenHash string) 
 	return &session, nil
 }
 
-func (r *userSessionRepo) Touch(ctx context.Context, sessionID string, at time.Time) error {
+func (r *userSessionRepo) Touch(ctx context.Context, sessionID string, at time.Time, expiresAt time.Time) error {
 	_, err := r.db.db.ExecContext(ctx, `
-		UPDATE user_sessions SET last_seen_at = ? WHERE session_id = ?`, at, sessionID)
+		UPDATE user_sessions
+		SET last_seen_at = ?, expires_at = ?
+		WHERE session_id = ?
+		  AND revoked_at IS NULL
+		  AND expires_at > ?`, at, expiresAt, sessionID, at)
 	if err != nil {
 		return fmt.Errorf("touch user session: %w", err)
 	}
 	return nil
+}
+
+func (r *userSessionRepo) RevokeActiveByUserID(ctx context.Context, tx repo.Tx, userID int64, at time.Time) (int64, error) {
+	res, err := Unwrap(tx).ExecContext(ctx, `
+		UPDATE user_sessions
+		SET revoked_at = ?
+		WHERE user_id = ?
+		  AND revoked_at IS NULL
+		  AND expires_at > ?`,
+		at, userID, at,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("revoke user sessions: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("revoke user sessions rows affected: %w", err)
+	}
+	return affected, nil
 }
 
 type permissionLogRepo struct{ db *DB }
@@ -637,6 +708,7 @@ type userScanner interface {
 
 func scanUser(scanner userScanner) (*domain.User, error) {
 	var user domain.User
+	var employeeNo sql.NullInt64
 	var lastLoginAt sql.NullTime
 	var jstUID sql.NullInt64
 	var jstRaw sql.NullString
@@ -644,12 +716,16 @@ func scanUser(scanner userScanner) (*domain.User, error) {
 	var managedDepartmentsJSON sql.NullString
 	var managedTeamsJSON sql.NullString
 	var avatarURL sql.NullString
+	var departmentID, teamID sql.NullInt64
 	if err := scanner.Scan(
 		&user.ID,
 		&user.Username,
+		&employeeNo,
 		&user.DisplayName,
 		&user.Department,
+		&departmentID,
 		&user.Team,
+		&teamID,
 		&managedDepartmentsJSON,
 		&managedTeamsJSON,
 		&user.Mobile,
@@ -664,6 +740,7 @@ func scanUser(scanner userScanner) (*domain.User, error) {
 		&user.UpdatedAt,
 		&jstUID,
 		&jstRaw,
+		&user.MustChangePassword,
 	); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil
@@ -671,6 +748,12 @@ func scanUser(scanner userScanner) (*domain.User, error) {
 		return nil, fmt.Errorf("scan user: %w", err)
 	}
 	user.LastLoginAt = fromNullTime(lastLoginAt)
+	user.DepartmentID = fromNullInt64(departmentID)
+	user.TeamID = fromNullInt64(teamID)
+	if employeeNo.Valid {
+		value := int(employeeNo.Int64)
+		user.EmployeeNo = &value
+	}
 	if jstUID.Valid {
 		user.JstUID = &jstUID.Int64
 	}

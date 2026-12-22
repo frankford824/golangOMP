@@ -1,7 +1,7 @@
 # ERP 与业务字典
 
-> Revision: V1.3-A2 i_id-first task/ERP/search integration (2026-04-27)
-> Source: docs/api/openapi.yaml (post V1.3-A2)
+> Revision: V8 current contract (2026-07-20)
+> Source: docs/api/openapi.yaml
 
 > 来源: `docs/api/openapi.yaml`；业务口径参考 V1 四份权威文档。本文不覆盖 OpenAPI 契约。
 
@@ -10,9 +10,109 @@ ERP 商品、分类、仓库、同步、类目、成本规则与兼容商品目�
 ## Family 约定
 
 - 新联调优先使用 `/v1/erp/products*` 与 `/v1/erp/products/by-code`。
-- `/v1/erp/iids` 是新建/采购任务选择聚水潭 i_id 的 canonical 入口。
+- `/v1/erp/iids` 是新品设计与策划 SKU 选择聚水潭 i_id 的 canonical 入口。
 - `/v1/products*` 是兼容本地缓存路径，新前端不要作为主入口。
-- 本文件覆盖 `28` 个 `/v1` path；同一路径多 method 合并在同一节。
+- 本文件覆盖 `25` 个 `/v1` path；同一路径多 method 合并在同一节。
+
+## GET /v1/public/erp-product-images/{version_id}
+
+### 简介
+支持方法: GET。
+
+- `GET`: Read a signed ERP image for a published asset version
+
+### 鉴权与 RBAC
+- 本节为公开资源接口，不需要 Bearer token。
+- `GET` 允许角色: 公开。
+- 字段级授权: 以后端返回的 `error.code` / `deny_code` 为准。
+
+### 请求体 schema
+参数:
+
+| 参数 | 位置 | 类型 | 必填 | 说明 |
+|---|---|---|---|---|
+| `version_id` | path | integer | 是 | - |
+| `exp` | query | integer | 是 | - |
+| `sig` | query | string | 是 | - |
+| `size` | query | enum(small) | 否 | Use small for a 480px display. Existing links default to a 1200px display. Both fit the longest side without upscaling. |
+
+请求体: 无请求体。
+
+### 响应体 schema
+成功响应: `见 OpenAPI responses`
+
+无 JSON 响应体或响应体由文件流承载。
+
+### 错误码
+| HTTP | code | deny_code | 说明 |
+|---|---|---|---|
+| 400 | 见 `error.code` | 见 `deny_code` | Invalid identifier, size or unsupported image type. |
+| 403 | 见 `error.code` | 见 `deny_code` | Invalid or expired image signature. |
+| 404 | 见 `error.code` | 见 `deny_code` | Image object identity not found. |
+| 500 | 见 `error.code` | 见 `deny_code` | The object identity could not be read. |
+| 503 | 见 `error.code` | 见 `deny_code` | Image proxy is unavailable. |
+
+### curl 示例
+```bash
+curl -X GET https://api.example.com/v1/public/erp-product-images/<version_id>
+```
+
+### 前端最佳实践
+- 新联调优先使用 `/v1/erp/products*` 与 `/v1/erp/products/by-code`。
+- `/v1/erp/iids` 是新品设计与策划 SKU 选择聚水潭 i_id 的 canonical 入口。
+- `/v1/products*` 是兼容本地缓存路径，新前端不要作为主入口。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
+- 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
+
+## GET /v1/public/erp-product-images/oss/{object_id}
+
+### 简介
+支持方法: GET。
+
+- `GET`: Read a signed ERP image for a previously published OSS object
+
+### 鉴权与 RBAC
+- 本节为公开资源接口，不需要 Bearer token。
+- `GET` 允许角色: 公开。
+- 字段级授权: 以后端返回的 `error.code` / `deny_code` 为准。
+
+### 请求体 schema
+参数:
+
+| 参数 | 位置 | 类型 | 必填 | 说明 |
+|---|---|---|---|---|
+| `object_id` | path | integer | 是 | - |
+| `exp` | query | integer | 是 | - |
+| `sig` | query | string | 是 | - |
+| `size` | query | enum(small) | 否 | Use small for a 480px display. Existing links default to a 1200px display. Both fit the longest side without upscaling. |
+
+请求体: 无请求体。
+
+### 响应体 schema
+成功响应: `见 OpenAPI responses`
+
+无 JSON 响应体或响应体由文件流承载。
+
+### 错误码
+| HTTP | code | deny_code | 说明 |
+|---|---|---|---|
+| 400 | 见 `error.code` | 见 `deny_code` | Invalid identifier or size. |
+| 403 | 见 `error.code` | 见 `deny_code` | Invalid or expired image signature. |
+| 404 | 见 `error.code` | 见 `deny_code` | Image object identity not found. |
+| 500 | 见 `error.code` | 见 `deny_code` | The object identity could not be read. |
+| 503 | 见 `error.code` | 见 `deny_code` | Image proxy is unavailable. |
+
+### curl 示例
+```bash
+curl -X GET https://api.example.com/v1/public/erp-product-images/oss/<object_id>
+```
+
+### 前端最佳实践
+- 新联调优先使用 `/v1/erp/products*` 与 `/v1/erp/products/by-code`。
+- `/v1/erp/iids` 是新品设计与策划 SKU 选择聚水潭 i_id 的 canonical 入口。
+- `/v1/products*` 是兼容本地缓存路径，新前端不要作为主入口。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
+- 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
 
 ## GET /v1/erp/products
 
@@ -89,9 +189,9 @@ curl -X GET https://api.example.com/v1/erp/products \
 
 ### 前端最佳实践
 - 新联调优先使用 `/v1/erp/products*` 与 `/v1/erp/products/by-code`。
-- `/v1/erp/iids` 是新建/采购任务选择聚水潭 i_id 的 canonical 入口。
+- `/v1/erp/iids` 是新品设计与策划 SKU 选择聚水潭 i_id 的 canonical 入口。
 - `/v1/products*` 是兼容本地缓存路径，新前端不要作为主入口。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
 - 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
 
 ## GET /v1/erp/iids
@@ -99,7 +199,7 @@ curl -X GET https://api.example.com/v1/erp/products \
 ### 简介
 支持方法: GET。
 
-- `GET`: Returns distinct Jushuitan product style/family `i_id` values from the local ERP sync replica for frontend selection. New task creation should use this endpoint to select `i_id`; `category_code` is backend-owned compatibility metadata and should not be a required frontend input.
+- `GET`: Returns distinct Jushuitan product style/family `i_id` values from the local ERP sync replica for frontend selection. New task creation should use this endpoint to select `i_id`; `category_code` is backend-owned compatibility metadata and should not be a required frontend input. Browser callers may use any one of `catalog.view`, `task.create`, or `planning_sku.create`, so task creation does not depend on a separate catalog permission.
 
 ### 鉴权与 RBAC
 - 需要 Bearer token(`Authorization: Bearer <token>`)，除非本节标为公开。
@@ -167,9 +267,9 @@ curl -X GET https://api.example.com/v1/erp/iids \
 
 ### 前端最佳实践
 - 新联调优先使用 `/v1/erp/products*` 与 `/v1/erp/products/by-code`。
-- `/v1/erp/iids` 是新建/采购任务选择聚水潭 i_id 的 canonical 入口。
+- `/v1/erp/iids` 是新品设计与策划 SKU 选择聚水潭 i_id 的 canonical 入口。
 - `/v1/products*` 是兼容本地缓存路径，新前端不要作为主入口。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
 - 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
 
 ## GET /v1/erp/products/{id}
@@ -177,7 +277,7 @@ curl -X GET https://api.example.com/v1/erp/iids \
 ### 简介
 支持方法: GET。
 
-- `GET`: Returns one normalized ERP product detail through the MAIN facade. Detail lookup behavior: - accepts the product_id emitted by GET /v1/erp/products - first tries direct bridge detail lookup - when direct bridge detail returns 404, MAIN performs a compatible search-based fallback so list -> detail -> task binding remains stable for result-page integration - returns 404 only when MAIN cannot resolve the list-emitted lookup key anymore
+- `GET`: Returns one normalized ERP product detail through the MAIN facade. Detail lookup behavior: - accepts the product_id emitted by GET /v1/erp/products - first tries direct bridge detail lookup - when direct bridge detail returns 404, MAIN performs a compatible search-based fallback so list -> detail -> task binding remains stable for result-page integration - returns 404 only when MAIN cannot resolve the list-emitted lookup key anymore Browser callers require `catalog.view`; same-host MAIN filing workers may use the loopback-only `X-ERP-Bridge-Internal-Token` for post-upsert readback.
 
 ### 鉴权与 RBAC
 - 需要 Bearer token(`Authorization: Bearer <token>`)，除非本节标为公开。
@@ -225,9 +325,9 @@ curl -X GET https://api.example.com/v1/erp/products/<id> \
 
 ### 前端最佳实践
 - 新联调优先使用 `/v1/erp/products*` 与 `/v1/erp/products/by-code`。
-- `/v1/erp/iids` 是新建/采购任务选择聚水潭 i_id 的 canonical 入口。
+- `/v1/erp/iids` 是新品设计与策划 SKU 选择聚水潭 i_id 的 canonical 入口。
 - `/v1/products*` 是兼容本地缓存路径，新前端不要作为主入口。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
 - 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
 
 ## GET /v1/erp/categories
@@ -235,7 +335,7 @@ curl -X GET https://api.example.com/v1/erp/products/<id> \
 ### 简介
 支持方法: GET。
 
-- `GET`: Normalized categories for **exact** product filters on /v1/erp/products. Source is local configurable mapping layer (categories table; current 31 rows are sample data, not production category center). Business classification primary semantic = style code (i_id); JST category field is ERP raw field. Do NOT use jst_inventory or any large sync table scan. For **global** category pickers (rules, filters, dropdowns), prefer **GET /v1/categories** or **GET /v1/categories/search** as the primary API. See docs/TRUTH_SOURCE_ALIGNMENT.md.
+- `GET`: Normalized categories for **exact** product filters on /v1/erp/products. Source is local configurable mapping layer (categories table; current 31 rows are sample data, not production category center). Business classification primary semantic = style code (i_id); JST category field is ERP raw field. Do NOT use jst_inventory or any large sync table scan. For **global** category pickers (rules, filters, dropdowns), prefer **GET /v1/categories** or **GET /v1/categories/search** as the primary API. See docs/TRUTH_SOURCE_ALIGNMENT.md. Browser callers require `catalog.view`; same-host MAIN filing workers may use the loopback-only `X-ERP-Bridge-Internal-Token` while resolving category metadata.
 
 ### 鉴权与 RBAC
 - 需要 Bearer token(`Authorization: Bearer <token>`)，除非本节标为公开。
@@ -282,9 +382,9 @@ curl -X GET https://api.example.com/v1/erp/categories \
 
 ### 前端最佳实践
 - 新联调优先使用 `/v1/erp/products*` 与 `/v1/erp/products/by-code`。
-- `/v1/erp/iids` 是新建/采购任务选择聚水潭 i_id 的 canonical 入口。
+- `/v1/erp/iids` 是新品设计与策划 SKU 选择聚水潭 i_id 的 canonical 入口。
 - `/v1/products*` 是兼容本地缓存路径，新前端不要作为主入口。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
 - 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
 
 ## GET /v1/erp/warehouses
@@ -338,70 +438,9 @@ curl -X GET https://api.example.com/v1/erp/warehouses \
 
 ### 前端最佳实践
 - 新联调优先使用 `/v1/erp/products*` 与 `/v1/erp/products/by-code`。
-- `/v1/erp/iids` 是新建/采购任务选择聚水潭 i_id 的 canonical 入口。
+- `/v1/erp/iids` 是新品设计与策划 SKU 选择聚水潭 i_id 的 canonical 入口。
 - `/v1/products*` 是兼容本地缓存路径，新前端不要作为主入口。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
-- 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
-
-## GET /v1/erp/users
-
-### 简介
-支持方法: GET。
-
-- `GET`: Bridge-side query for JST getcompanyusers. Maps to `/open/webapi/userapi/company/getcompanyusers`. Pre-wiring only: does NOT change main auth/permission logic. Admin/ERP role required.
-
-### 鉴权与 RBAC
-- 需要 Bearer token(`Authorization: Bearer <token>`)，除非本节标为公开。
-- `GET` 允许角色: 已登录 / scope-aware。
-- 字段级授权: 以后端返回的 `error.code` / `deny_code` 为准。
-
-### 请求体 schema
-参数:
-
-| 参数 | 位置 | 类型 | 必填 | 说明 |
-|---|---|---|---|---|
-| `current_page` | query | integer | 否 | - |
-| `page_size` | query | integer | 否 | - |
-| `page_action` | query | integer | 否 | - |
-| `enabled` | query | boolean | 否 | - |
-| `version` | query | integer | 否 | - |
-
-请求体: 无请求体。
-
-### 响应体 schema
-成功响应: `200 application/json`
-
-```json
-{
-  "data": {
-    "current_page": "string",
-    "page_size": "string",
-    "count": "string",
-    "pages": "string"
-  }
-}
-```
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `data` | JSTUserListResponse | 否 | ERP-style JST getcompanyusers response. Source: domain.JSTUserListResponse. |
-
-### 错误码
-| HTTP | code | deny_code | 说明 |
-|---|---|---|---|
-| 500 | 见 `error.code` | 见 `deny_code` | Bridge or upstream unavailable |
-
-### curl 示例
-```bash
-curl -X GET https://api.example.com/v1/erp/users \
-  -H "Authorization: Bearer $TOKEN"
-```
-
-### 前端最佳实践
-- 新联调优先使用 `/v1/erp/products*` 与 `/v1/erp/products/by-code`。
-- `/v1/erp/iids` 是新建/采购任务选择聚水潭 i_id 的 canonical 入口。
-- `/v1/products*` 是兼容本地缓存路径，新前端不要作为主入口。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
 - 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
 
 ## POST /v1/erp/products/upsert
@@ -409,7 +448,7 @@ curl -X GET https://api.example.com/v1/erp/users \
 ### 简介
 支持方法: POST。
 
-- `POST`: Bridge-side write endpoint that accepts ordinary product-profile upsert payloads from MAIN. MAIN calls this internally via `ERP_BRIDGE_BASE_URL` when `filed_at` is set on an existing-product task. In the current v0.4 architecture, Bridge uses a `localERPBridgeClient` that persists directly to the shared MySQL database rather than calling an external ERP API. As of 2026-03-17, Bridge also supports a config-driven remote mode: `ERP_REMOTE_MODE=local|remote|hybrid`. - `local`: keep local DB writeback - `remote`: upsert is sent to configured external ERP API - `hybrid`: remote first, optional local fallback by env switch OpenWeb official mapping used by Bridge remote mode: - `POST /v1/erp/products/upsert` -> `/open/webapi/itemapi/itemsku/itemskubatchupload` - `POST /v1/erp/products/style/update` -> `/open/webapi/itemapi/itemskuim/itemupload` - OpenWeb signature parameters are: `app_key`, `access_token`, `timestamp`, `charset`, `version`, `biz` (`sign` excluded from signing), sorted by key and signed as: `md5(app_secret + key1value1key2value2...)` (lowercase hex) Combined-SKU upload endpoint `/open/item/combinesku/upload` is intentionally not auto-selected in current Bridge contract because this payload currently has no explicit "combined SKU" discriminator; Bridge keeps ordinary-SKU mapping deterministic to avoid accidental wrong-endpoint writes. Current live production mode is `hybrid`; do not assume every write endpoint has remote success without upstream response evidence for that endpoint. This route was added in ITERATION_070 to fix a 404 gap that prevented all MAIN -> Bridge filing calls from succeeding. Requires session authentication (Bearer token forwarded from MAIN).
+- `POST`: Bridge-side write endpoint that accepts ordinary product-profile upsert payloads from MAIN. MAIN calls this internally via `ERP_BRIDGE_BASE_URL` when `filed_at` is set on an existing-product task. In the current v0.4 architecture, Bridge uses a `localERPBridgeClient` that persists directly to the shared MySQL database rather than calling an external ERP API. As of 2026-03-17, Bridge also supports a config-driven remote mode: `ERP_REMOTE_MODE=local|remote|hybrid`. - `local`: keep local DB writeback - `remote`: upsert is sent to configured external ERP API - `hybrid`: remote first, optional local fallback by env switch OpenWeb official mapping used by Bridge remote mode: - `POST /v1/erp/products/upsert` -> `/open/webapi/itemapi/itemsku/itemskubatchupload` - `POST /v1/erp/products/style/update` -> `/open/webapi/itemapi/itemskuim/itemupload` - OpenWeb signature parameters are: `app_key`, `access_token`, `timestamp`, `charset`, `version`, `biz` (`sign` excluded from signing), sorted by key and signed as: `md5(app_secret + key1value1key2value2...)` (lowercase hex) Combined-SKU upload endpoint `/open/item/combinesku/upload` is intentionally not auto-selected in current Bridge contract because this payload currently has no explicit "combined SKU" discriminator; Bridge keeps ordinary-SKU mapping deterministic to avoid accidental wrong-endpoint writes. Current live production mode is `hybrid`; do not assume every write endpoint has remote success without upstream response evidence for that endpoint. This route was added in ITERATION_070 to fix a 404 gap that prevented all MAIN -> Bridge filing calls from succeeding. Browser callers require session authentication and `erp.manage`. Same-host MAIN workers may instead send `X-ERP-Bridge-Internal-Token`; Bridge accepts that credential only from a loopback peer and only on the explicitly registered ERP mutation routes. The internal token must never be exposed to frontend code.
 
 ### 鉴权与 RBAC
 - 需要 Bearer token(`Authorization: Bearer <token>`)，除非本节标为公开。
@@ -514,9 +553,9 @@ curl -X POST https://api.example.com/v1/erp/products/upsert \
 
 ### 前端最佳实践
 - 新联调优先使用 `/v1/erp/products*` 与 `/v1/erp/products/by-code`。
-- `/v1/erp/iids` 是新建/采购任务选择聚水潭 i_id 的 canonical 入口。
+- `/v1/erp/iids` 是新品设计与策划 SKU 选择聚水潭 i_id 的 canonical 入口。
 - `/v1/products*` 是兼容本地缓存路径，新前端不要作为主入口。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
 - 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
 
 ## POST /v1/erp/products/style/update
@@ -524,7 +563,7 @@ curl -X POST https://api.example.com/v1/erp/products/upsert \
 ### 简介
 支持方法: POST。
 
-- `POST`: Bridge-side style update endpoint for i_id-centered changes, especially for original-product flows where SKU remains unchanged but style-level data (picture/style fields) needs update. OpenWeb remote mapping: `POST /v1/erp/products/style/update` -> `/open/webapi/itemapi/itemskuim/itemupload`.
+- `POST`: Bridge-side style update endpoint for i_id-centered changes, especially for original-product flows where SKU remains unchanged but style-level data (picture/style fields) needs update. OpenWeb remote mapping: `POST /v1/erp/products/style/update` -> `/open/webapi/itemapi/itemskuim/itemupload`. Browser callers require session authentication and `erp.manage`; same-host MAIN workers may use the loopback-only `X-ERP-Bridge-Internal-Token`.
 
 ### 鉴权与 RBAC
 - 需要 Bearer token(`Authorization: Bearer <token>`)，除非本节标为公开。
@@ -594,9 +633,9 @@ curl -X POST https://api.example.com/v1/erp/products/style/update \
 
 ### 前端最佳实践
 - 新联调优先使用 `/v1/erp/products*` 与 `/v1/erp/products/by-code`。
-- `/v1/erp/iids` 是新建/采购任务选择聚水潭 i_id 的 canonical 入口。
+- `/v1/erp/iids` 是新品设计与策划 SKU 选择聚水潭 i_id 的 canonical 入口。
 - `/v1/products*` 是兼容本地缓存路径，新前端不要作为主入口。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
 - 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
 
 ## GET /v1/erp/sync-logs
@@ -664,9 +703,9 @@ curl -X GET https://api.example.com/v1/erp/sync-logs \
 
 ### 前端最佳实践
 - 新联调优先使用 `/v1/erp/products*` 与 `/v1/erp/products/by-code`。
-- `/v1/erp/iids` 是新建/采购任务选择聚水潭 i_id 的 canonical 入口。
+- `/v1/erp/iids` 是新品设计与策划 SKU 选择聚水潭 i_id 的 canonical 入口。
 - `/v1/products*` 是兼容本地缓存路径，新前端不要作为主入口。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
 - 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
 
 ## GET /v1/erp/sync-logs/{id}
@@ -721,9 +760,9 @@ curl -X GET https://api.example.com/v1/erp/sync-logs/<id> \
 
 ### 前端最佳实践
 - 新联调优先使用 `/v1/erp/products*` 与 `/v1/erp/products/by-code`。
-- `/v1/erp/iids` 是新建/采购任务选择聚水潭 i_id 的 canonical 入口。
+- `/v1/erp/iids` 是新品设计与策划 SKU 选择聚水潭 i_id 的 canonical 入口。
 - `/v1/products*` 是兼容本地缓存路径，新前端不要作为主入口。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
 - 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
 
 ## POST /v1/erp/products/shelve/batch
@@ -731,7 +770,7 @@ curl -X GET https://api.example.com/v1/erp/sync-logs/<id> \
 ### 简介
 支持方法: POST。
 
-- `POST`: Bridge-owned ERP batch shelve mutation boundary for MAIN integration. OpenWeb official mapping in remote/hybrid mode: `POST /v1/erp/products/shelve/batch` -> `/open/webapi/wmsapi/openshelve/skubatchshelve`. Current live boundary (`v0.4`, ITERATION_077): remote request is sent, but upstream currently rejects with business response `code=100, msg=涓婃灦浠撲綅涓嶈兘涓虹┖` for tested payloads; in `hybrid` mode Bridge falls back to local write path.
+- `POST`: Bridge-owned ERP batch shelve mutation boundary for MAIN integration. OpenWeb official mapping in remote/hybrid mode: `POST /v1/erp/products/shelve/batch` -> `/open/webapi/wmsapi/openshelve/skubatchshelve`. Current live boundary (`v0.4`, ITERATION_077): remote request is sent, but upstream currently rejects with business response `code=100, msg=涓婃灦浠撲綅涓嶈兘涓虹┖` for tested payloads; in `hybrid` mode Bridge falls back to local write path. Same-host MAIN workers may use the loopback-only `X-ERP-Bridge-Internal-Token`; browser callers still require `erp.manage`.
 
 ### 鉴权与 RBAC
 - 需要 Bearer token(`Authorization: Bearer <token>`)，除非本节标为公开。
@@ -784,9 +823,9 @@ curl -X POST https://api.example.com/v1/erp/products/shelve/batch \
 
 ### 前端最佳实践
 - 新联调优先使用 `/v1/erp/products*` 与 `/v1/erp/products/by-code`。
-- `/v1/erp/iids` 是新建/采购任务选择聚水潭 i_id 的 canonical 入口。
+- `/v1/erp/iids` 是新品设计与策划 SKU 选择聚水潭 i_id 的 canonical 入口。
 - `/v1/products*` 是兼容本地缓存路径，新前端不要作为主入口。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
 - 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
 
 ## POST /v1/erp/products/unshelve/batch
@@ -794,7 +833,7 @@ curl -X POST https://api.example.com/v1/erp/products/shelve/batch \
 ### 简介
 支持方法: POST。
 
-- `POST`: Bridge-owned ERP batch unshelve mutation boundary for MAIN integration. OpenWeb official mapping in remote/hybrid mode: `POST /v1/erp/products/unshelve/batch` -> `/open/webapi/wmsapi/openoffshelve/skubatchoffshelve`. Current live boundary (`v0.4`, ITERATION_077): remote request is sent, but upstream currently rejects with business response `code=100, msg=鎸囧畾绠变笉瀛樺湪` for tested payloads; in `hybrid` mode Bridge falls back to local write path.
+- `POST`: Bridge-owned ERP batch unshelve mutation boundary for MAIN integration. OpenWeb official mapping in remote/hybrid mode: `POST /v1/erp/products/unshelve/batch` -> `/open/webapi/wmsapi/openoffshelve/skubatchoffshelve`. Same-host MAIN workers may use the loopback-only `X-ERP-Bridge-Internal-Token`; browser callers still require `erp.manage`. Current live boundary (`v0.4`, ITERATION_077): remote request is sent, but upstream currently rejects with business response `code=100, msg=鎸囧畾绠变笉瀛樺湪` for tested payloads; in `hybrid` mode Bridge falls back to local write path.
 
 ### 鉴权与 RBAC
 - 需要 Bearer token(`Authorization: Bearer <token>`)，除非本节标为公开。
@@ -847,9 +886,9 @@ curl -X POST https://api.example.com/v1/erp/products/unshelve/batch \
 
 ### 前端最佳实践
 - 新联调优先使用 `/v1/erp/products*` 与 `/v1/erp/products/by-code`。
-- `/v1/erp/iids` 是新建/采购任务选择聚水潭 i_id 的 canonical 入口。
+- `/v1/erp/iids` 是新品设计与策划 SKU 选择聚水潭 i_id 的 canonical 入口。
 - `/v1/products*` 是兼容本地缓存路径，新前端不要作为主入口。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
 - 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
 
 ## POST /v1/erp/inventory/virtual-qty
@@ -857,7 +896,7 @@ curl -X POST https://api.example.com/v1/erp/products/unshelve/batch \
 ### 简介
 支持方法: POST。
 
-- `POST`: Bridge-owned ERP virtual inventory mutation boundary for MAIN integration. OpenWeb official mapping in remote/hybrid mode: `POST /v1/erp/inventory/virtual-qty` -> `/open/webapi/itemapi/iteminventory/batchupdatewmsvirtualqtys`. Current live boundary (`v0.4`, ITERATION_077): remote request is sent, but upstream raw body in tested cases returns `code=0, msg=鏈幏鍙栧埌鏈夋晥鐨勪紶鍏ユ暟鎹? data=null`. Bridge classifies this as business rejection and in `hybrid` mode falls back to local write path.
+- `POST`: Bridge-owned ERP virtual inventory mutation boundary for MAIN integration. OpenWeb official mapping in remote/hybrid mode: `POST /v1/erp/inventory/virtual-qty` -> `/open/webapi/itemapi/iteminventory/batchupdatewmsvirtualqtys`. Same-host MAIN workers may use the loopback-only `X-ERP-Bridge-Internal-Token`; browser callers still require `erp.manage`. Current live boundary (`v0.4`, ITERATION_077): remote request is sent, but upstream raw body in tested cases returns `code=0, msg=鏈幏鍙栧埌鏈夋晥鐨勪紶鍏ユ暟鎹? data=null`. Bridge classifies this as business rejection and in `hybrid` mode falls back to local write path.
 
 ### 鉴权与 RBAC
 - 需要 Bearer token(`Authorization: Bearer <token>`)，除非本节标为公开。
@@ -910,255 +949,9 @@ curl -X POST https://api.example.com/v1/erp/inventory/virtual-qty \
 
 ### 前端最佳实践
 - 新联调优先使用 `/v1/erp/products*` 与 `/v1/erp/products/by-code`。
-- `/v1/erp/iids` 是新建/采购任务选择聚水潭 i_id 的 canonical 入口。
+- `/v1/erp/iids` 是新品设计与策划 SKU 选择聚水潭 i_id 的 canonical 入口。
 - `/v1/products*` 是兼容本地缓存路径，新前端不要作为主入口。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
-- 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
-
-## GET /v1/products/search
-
-### 简介
-支持方法: GET。
-
-- `GET`: Compatibility-only local-cache product search. New integrations must use `GET /v1/erp/products`.
-
-### 鉴权与 RBAC
-- 需要 Bearer token(`Authorization: Bearer <token>`)，除非本节标为公开。
-- `GET` 允许角色: 已登录 / scope-aware。
-- 字段级授权: 以后端返回的 `error.code` / `deny_code` 为准。
-
-### 请求体 schema
-参数:
-
-| 参数 | 位置 | 类型 | 必填 | 说明 |
-|---|---|---|---|---|
-| `keyword` | query | string | 否 | - |
-| `category` | query | string | 否 | Legacy fuzzy filter against `products.category`. Kept for compatibility. |
-| `category_id` | query | integer | 否 | Resolve the selected category to its local first-level `search_entry_code`, then apply active local category-to-ERP mappings. |
-| `category_code` | query | string | 否 | Resolve the selected category to its local first-level `search_entry_code`, then apply active local category-to-ERP mappings. |
-| `search_entry_code` | query | string | 否 | Explicit first-level search-entry code for local ERP positioning. When omitted but `category_id` or `category_code` is provided, it is derived from the category center. |
-| `mapping_match` | query | enum(primary/all) | 否 | Controls which active local mapping rules are consumed. `primary` is the default when mapped search is used; `all` allows non-primary active rules too. |
-| `secondary_key` | query | string | 否 | Optional lightweight reserved second-level mapping key. Must be paired with `secondary_value`. |
-| `secondary_value` | query | string | 否 | Optional lightweight reserved second-level mapping value. Must be paired with `secondary_key`. |
-| `tertiary_key` | query | string | 否 | Optional lightweight reserved third-level mapping key. Must be paired with `tertiary_value`. |
-| `tertiary_value` | query | string | 否 | Optional lightweight reserved third-level mapping value. Must be paired with `tertiary_key`. |
-| `page` | query | integer | 否 | - |
-| `page_size` | query | integer | 否 | - |
-
-请求体: 无请求体。
-
-### 响应体 schema
-成功响应: `200 application/json`
-
-```json
-{
-  "data": [
-    {}
-  ],
-  "pagination": {
-    "page": 123,
-    "page_size": 123,
-    "total": 123
-  }
-}
-```
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `data` | array<ProductSearchResult> | 否 | - |
-| `pagination` | PaginationMeta | 否 | - |
-
-### 错误码
-| HTTP | code | deny_code | 说明 |
-|---|---|---|---|
-| 400 | 见 `error.code` | 见 `deny_code` | Invalid mapped-search query |
-
-### curl 示例
-```bash
-curl -X GET https://api.example.com/v1/products/search \
-  -H "Authorization: Bearer $TOKEN"
-```
-
-### 前端最佳实践
-- 新联调优先使用 `/v1/erp/products*` 与 `/v1/erp/products/by-code`。
-- `/v1/erp/iids` 是新建/采购任务选择聚水潭 i_id 的 canonical 入口。
-- `/v1/products*` 是兼容本地缓存路径，新前端不要作为主入口。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
-- 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
-
-## GET /v1/products/sync/status
-
-### 简介
-支持方法: GET。
-
-- `GET`: Internal placeholder endpoint for ERP sync visibility. This remains a MAIN-owned sync and runtime control surface and does not imply Bridge ownership. `source_mode=stub` means MAIN reads a local stub JSON source. The response reports the runtime-resolved stub path plus existence state so noop-vs-source-path diagnosis is explicit. Not ready for frontend. Uses current debug-header role enforcement.
-
-### 鉴权与 RBAC
-- 需要 Bearer token(`Authorization: Bearer <token>`)，除非本节标为公开。
-- `GET` 允许角色: 已登录 / scope-aware。
-- 字段级授权: 以后端返回的 `error.code` / `deny_code` 为准。
-
-### 请求体 schema
-参数:
-
-无 path/query/header 参数。
-
-请求体: 无请求体。
-
-### 响应体 schema
-成功响应: `200 application/json`
-
-```json
-{
-  "data": {
-    "placeholder": true,
-    "scheduler_enabled": true,
-    "interval_seconds": 123,
-    "source_mode": "stub"
-  }
-}
-```
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `data` | ERPSyncStatus | 否 | - |
-
-### 错误码
-| HTTP | code | deny_code | 说明 |
-|---|---|---|---|
-| 401 | UNAUTHENTICATED | - | 未登录、token 缺失或 token 过期。 |
-| 403 | PERMISSION_DENIED | 见接口返回 | 角色、组织范围、字段级授权或流程状态不允许。 |
-| 404 | NOT_FOUND | - | 资源不存在或当前用户不可见。 |
-| 409 | CONFLICT | 见接口返回 | 状态竞态、重复操作或版本冲突。 |
-| 422 | VALIDATION_ERROR | - | 请求参数或业务字段校验失败。 |
-
-### curl 示例
-```bash
-curl -X GET https://api.example.com/v1/products/sync/status \
-  -H "Authorization: Bearer $TOKEN"
-```
-
-### 前端最佳实践
-- 新联调优先使用 `/v1/erp/products*` 与 `/v1/erp/products/by-code`。
-- `/v1/erp/iids` 是新建/采购任务选择聚水潭 i_id 的 canonical 入口。
-- `/v1/products*` 是兼容本地缓存路径，新前端不要作为主入口。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
-- 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
-
-## POST /v1/products/sync/run
-
-### 简介
-支持方法: POST。
-
-- `POST`: Internal placeholder endpoint that synchronously reads the stub ERP source and upserts products. This remains a MAIN-owned sync and runtime control surface and does not imply Bridge ownership. Not ready for frontend. Uses current debug-header role enforcement.
-
-### 鉴权与 RBAC
-- 需要 Bearer token(`Authorization: Bearer <token>`)，除非本节标为公开。
-- `POST` 允许角色: 已登录 / scope-aware。
-- 字段级授权: 以后端返回的 `error.code` / `deny_code` 为准。
-
-### 请求体 schema
-参数:
-
-无 path/query/header 参数。
-
-请求体: 无请求体。
-
-### 响应体 schema
-成功响应: `200 application/json`
-
-```json
-{
-  "data": {
-    "trigger_mode": "manual",
-    "source_mode": "stub",
-    "status": "success",
-    "total_received": 123
-  }
-}
-```
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `data` | ERPSyncRunResult | 否 | - |
-
-### 错误码
-| HTTP | code | deny_code | 说明 |
-|---|---|---|---|
-| 401 | UNAUTHENTICATED | - | 未登录、token 缺失或 token 过期。 |
-| 403 | PERMISSION_DENIED | 见接口返回 | 角色、组织范围、字段级授权或流程状态不允许。 |
-| 404 | NOT_FOUND | - | 资源不存在或当前用户不可见。 |
-| 409 | CONFLICT | 见接口返回 | 状态竞态、重复操作或版本冲突。 |
-| 422 | VALIDATION_ERROR | - | 请求参数或业务字段校验失败。 |
-
-### curl 示例
-```bash
-curl -X POST https://api.example.com/v1/products/sync/run \
-  -H "Authorization: Bearer $TOKEN"
-```
-
-### 前端最佳实践
-- 新联调优先使用 `/v1/erp/products*` 与 `/v1/erp/products/by-code`。
-- `/v1/erp/iids` 是新建/采购任务选择聚水潭 i_id 的 canonical 入口。
-- `/v1/products*` 是兼容本地缓存路径，新前端不要作为主入口。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
-- 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
-
-## GET /v1/products/{id}
-
-### 简介
-支持方法: GET。
-
-- `GET`: Compatibility-only local-cache product detail. New integrations must use `GET /v1/erp/products/{id}`.
-
-### 鉴权与 RBAC
-- 需要 Bearer token(`Authorization: Bearer <token>`)，除非本节标为公开。
-- `GET` 允许角色: 已登录 / scope-aware。
-- 字段级授权: 以后端返回的 `error.code` / `deny_code` 为准。
-
-### 请求体 schema
-参数:
-
-| 参数 | 位置 | 类型 | 必填 | 说明 |
-|---|---|---|---|---|
-| `id` | path | integer | 是 | - |
-
-请求体: 无请求体。
-
-### 响应体 schema
-成功响应: `200 application/json`
-
-```json
-{
-  "data": {
-    "id": 123,
-    "erp_product_id": "string",
-    "sku_code": "string",
-    "product_name": "string"
-  }
-}
-```
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `data` | Product | 否 | - |
-
-### 错误码
-| HTTP | code | deny_code | 说明 |
-|---|---|---|---|
-| 404 | 见 `error.code` | 见 `deny_code` | Product not found |
-
-### curl 示例
-```bash
-curl -X GET https://api.example.com/v1/products/<id> \
-  -H "Authorization: Bearer $TOKEN"
-```
-
-### 前端最佳实践
-- 新联调优先使用 `/v1/erp/products*` 与 `/v1/erp/products/by-code`。
-- `/v1/erp/iids` 是新建/采购任务选择聚水潭 i_id 的 canonical 入口。
-- `/v1/products*` 是兼容本地缓存路径，新前端不要作为主入口。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
 - 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
 
 ## GET /v1/categories
@@ -1291,9 +1084,9 @@ curl -X POST https://api.example.com/v1/categories \
 
 ### 前端最佳实践
 - 新联调优先使用 `/v1/erp/products*` 与 `/v1/erp/products/by-code`。
-- `/v1/erp/iids` 是新建/采购任务选择聚水潭 i_id 的 canonical 入口。
+- `/v1/erp/iids` 是新品设计与策划 SKU 选择聚水潭 i_id 的 canonical 入口。
 - `/v1/products*` 是兼容本地缓存路径，新前端不要作为主入口。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
 - 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
 
 ## GET /v1/categories/search
@@ -1357,9 +1150,9 @@ curl -X GET https://api.example.com/v1/categories/search \
 
 ### 前端最佳实践
 - 新联调优先使用 `/v1/erp/products*` 与 `/v1/erp/products/by-code`。
-- `/v1/erp/iids` 是新建/采购任务选择聚水潭 i_id 的 canonical 入口。
+- `/v1/erp/iids` 是新品设计与策划 SKU 选择聚水潭 i_id 的 canonical 入口。
 - `/v1/products*` 是兼容本地缓存路径，新前端不要作为主入口。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
 - 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
 
 ## GET /v1/categories/{id}
@@ -1476,9 +1269,9 @@ curl -X PATCH https://api.example.com/v1/categories/<id> \
 
 ### 前端最佳实践
 - 新联调优先使用 `/v1/erp/products*` 与 `/v1/erp/products/by-code`。
-- `/v1/erp/iids` 是新建/采购任务选择聚水潭 i_id 的 canonical 入口。
+- `/v1/erp/iids` 是新品设计与策划 SKU 选择聚水潭 i_id 的 canonical 入口。
 - `/v1/products*` 是兼容本地缓存路径，新前端不要作为主入口。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
 - 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
 
 ## GET /v1/category-mappings
@@ -1615,9 +1408,9 @@ curl -X POST https://api.example.com/v1/category-mappings \
 
 ### 前端最佳实践
 - 新联调优先使用 `/v1/erp/products*` 与 `/v1/erp/products/by-code`。
-- `/v1/erp/iids` 是新建/采购任务选择聚水潭 i_id 的 canonical 入口。
+- `/v1/erp/iids` 是新品设计与策划 SKU 选择聚水潭 i_id 的 canonical 入口。
 - `/v1/products*` 是兼容本地缓存路径，新前端不要作为主入口。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
 - 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
 
 ## GET /v1/category-mappings/search
@@ -1683,9 +1476,9 @@ curl -X GET https://api.example.com/v1/category-mappings/search \
 
 ### 前端最佳实践
 - 新联调优先使用 `/v1/erp/products*` 与 `/v1/erp/products/by-code`。
-- `/v1/erp/iids` 是新建/采购任务选择聚水潭 i_id 的 canonical 入口。
+- `/v1/erp/iids` 是新品设计与策划 SKU 选择聚水潭 i_id 的 canonical 入口。
 - `/v1/products*` 是兼容本地缓存路径，新前端不要作为主入口。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
 - 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
 
 ## GET /v1/category-mappings/{id}
@@ -1804,9 +1597,9 @@ curl -X PATCH https://api.example.com/v1/category-mappings/<id> \
 
 ### 前端最佳实践
 - 新联调优先使用 `/v1/erp/products*` 与 `/v1/erp/products/by-code`。
-- `/v1/erp/iids` 是新建/采购任务选择聚水潭 i_id 的 canonical 入口。
+- `/v1/erp/iids` 是新品设计与策划 SKU 选择聚水潭 i_id 的 canonical 入口。
 - `/v1/products*` 是兼容本地缓存路径，新前端不要作为主入口。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
 - 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
 
 ## GET /v1/cost-rules
@@ -1833,7 +1626,7 @@ curl -X PATCH https://api.example.com/v1/category-mappings/<id> \
 | `category_id` | query | integer | 否 | - |
 | `category_code` | query | string | 否 | - |
 | `product_family` | query | string | 否 | - |
-| `rule_type` | query | enum(fixed_unit_price/area_threshold_surcharge/minimum_billable_area/size_based_formula/manual_quote/special_process_surcharge) | 否 | - |
+| `rule_type` | query | enum(cost_model/fixed_unit_price/area_threshold_surcharge/minimum_billable_area/size_based_formula/manual_quote/special_process_surcharge) | 否 | - |
 | `is_active` | query | boolean | 否 | - |
 | `page` | query | integer | 否 | - |
 | `page_size` | query | integer | 否 | - |
@@ -1895,9 +1688,9 @@ Content-Type: `application/json`
 | `rule_name` | string | 是 | - |
 | `rule_version` | integer | 否 | Optional explicit version for this row. If omitted while `supersedes_rule_id` is provided, the backend auto-increments from the referenced rule. |
 | `category_id` | integer | 否 | - |
-| `category_code` | string | 否 | - |
-| `product_family` | string | 否 | - |
-| `rule_type` | enum(fixed_unit_price/area_threshold_surcharge/minimum_billable_area/size_based_formula/manual_quote/special_process_surcharge) | 是 | - |
+| `category_code` | string | 否 | Existing catalog category code, or an independent scheme group in the reserved SCHEME_<32 uppercase hexadecimal characters> namespace. Independent groups use no category_id and never create or modify catalog categories or bindings. |
+| `product_family` | string | 否 | Display grouping only, for example uv, board, cloth, paper or other. Sharing a family does not share prices or bindings. |
+| `rule_type` | enum(cost_model/fixed_unit_price/area_threshold_surcharge/minimum_billable_area/size_based_formula/manual_quote/special_process_surcharge) | 是 | - |
 | `base_price` | number | 否 | - |
 | `tax_multiplier` | number | 否 | - |
 | `min_area` | number | 否 | - |
@@ -1948,9 +1741,9 @@ curl -X POST https://api.example.com/v1/cost-rules \
 
 ### 前端最佳实践
 - 新联调优先使用 `/v1/erp/products*` 与 `/v1/erp/products/by-code`。
-- `/v1/erp/iids` 是新建/采购任务选择聚水潭 i_id 的 canonical 入口。
+- `/v1/erp/iids` 是新品设计与策划 SKU 选择聚水潭 i_id 的 canonical 入口。
 - `/v1/products*` 是兼容本地缓存路径，新前端不要作为主入口。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
 - 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
 
 ## GET /v1/cost-rules/{id}
@@ -1959,7 +1752,7 @@ curl -X POST https://api.example.com/v1/cost-rules \
 支持方法: GET, PATCH。
 
 - `GET`: Returns one governed cost-rule row with lineage read-model fields such as `previous_version`, `next_version`, `version_chain_summary`, and `supersession_depth`. This is configuration governance, not a separate approval workflow or formula platform.
-- `PATCH`: Updates one governed cost-rule skeleton entry while keeping the model extensible for later rule growth, later deactivation, and later successor-version planning. This remains configuration governance, not a formula DSL editor or approval system.
+- `PATCH`: Updates governed rule metadata. A changed cost_model expression appends an immutable successor with the same name and a higher rule_version; editing an already superseded model returns 409. Historical prices and existing bindings are retained.
 
 ### 鉴权与 RBAC
 - 需要 Bearer token(`Authorization: Bearer <token>`)，除非本节标为公开。
@@ -2023,9 +1816,9 @@ Content-Type: `application/json`
 | `rule_name` | string | 否 | - |
 | `rule_version` | integer | 否 | - |
 | `category_id` | integer | 否 | - |
-| `category_code` | string | 否 | - |
-| `product_family` | string | 否 | - |
-| `rule_type` | enum(fixed_unit_price/area_threshold_surcharge/minimum_billable_area/size_based_formula/manual_quote/special_process_surcharge) | 否 | - |
+| `category_code` | string | 否 | Existing catalog category code, or an independent scheme group in the reserved SCHEME_<32 uppercase hexadecimal characters> namespace. Independent groups use no category_id and never create or modify catalog categories or bindings. |
+| `product_family` | string | 否 | Display grouping only, for example uv, board, cloth, paper or other. Sharing a family does not share prices or bindings. |
+| `rule_type` | enum(cost_model/fixed_unit_price/area_threshold_surcharge/minimum_billable_area/size_based_formula/manual_quote/special_process_surcharge) | 否 | - |
 | `base_price` | number | 否 | - |
 | `tax_multiplier` | number | 否 | - |
 | `min_area` | number | 否 | - |
@@ -2065,6 +1858,7 @@ Content-Type: `application/json`
 | HTTP | code | deny_code | 说明 |
 |---|---|---|---|
 | 400 | 见 `error.code` | 见 `deny_code` | Invalid cost rule payload |
+| 409 | 见 `error.code` | 见 `deny_code` | Model has a newer revision; refresh and edit the latest version. |
 | 404 | 见 `error.code` | 见 `deny_code` | Cost rule not found |
 
 ##### curl 示例
@@ -2077,9 +1871,9 @@ curl -X PATCH https://api.example.com/v1/cost-rules/<id> \
 
 ### 前端最佳实践
 - 新联调优先使用 `/v1/erp/products*` 与 `/v1/erp/products/by-code`。
-- `/v1/erp/iids` 是新建/采购任务选择聚水潭 i_id 的 canonical 入口。
+- `/v1/erp/iids` 是新品设计与策划 SKU 选择聚水潭 i_id 的 canonical 入口。
 - `/v1/products*` 是兼容本地缓存路径，新前端不要作为主入口。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
 - 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
 
 ## GET /v1/cost-rules/{id}/history
@@ -2140,9 +1934,9 @@ curl -X GET https://api.example.com/v1/cost-rules/<id>/history \
 
 ### 前端最佳实践
 - 新联调优先使用 `/v1/erp/products*` 与 `/v1/erp/products/by-code`。
-- `/v1/erp/iids` 是新建/采购任务选择聚水潭 i_id 的 canonical 入口。
+- `/v1/erp/iids` 是新品设计与策划 SKU 选择聚水潭 i_id 的 canonical 入口。
 - `/v1/products*` 是兼容本地缓存路径，新前端不要作为主入口。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
 - 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
 
 ## POST /v1/cost-rules/preview
@@ -2150,7 +1944,7 @@ curl -X GET https://api.example.com/v1/cost-rules/<id>/history \
 ### 简介
 支持方法: POST。
 
-- `POST`: Minimal preview contract for the governed cost-rule skeleton. Fixed price, area-threshold surcharge, minimum billable area, and special-process surcharge can return estimates. `manual_quote`, missing required size or area inputs, and unsupported size-based formulas return `requires_manual_review=true`. The response includes `matched_rule_id`, `matched_rule_version`, `rule_source`, and `governance_status`. `PATCH /v1/tasks/{id}/business-info` reuses the same pricing semantics for persisted task-side prefill snapshots.
+- `POST`: Read-only preview contract available to every authenticated account so task and asset viewers can verify the governed calculation without changing rules or persisted business data. Fixed price, area-threshold surcharge, minimum billable area, and special-process surcharge can return estimates. `manual_quote`, missing required size or area inputs, unsupported size-based formulas, and rules whose source is an uncertified `*_sample` seed return `requires_manual_review=true` without an automatic estimate. Task-side SKU prefill treats structured width, height, and area as authoritative; free-text dimensions only fill missing structured values, and source/reference-image dimensions do not override the final product size. The response includes `matched_rule_id`, `matched_rule_version`, `rule_source`, and `governance_status`. `PATCH /v1/tasks/{id}/business-info` reuses the same pricing semantics for persisted task-side prefill snapshots.
 
 ### 鉴权与 RBAC
 - 需要 Bearer token(`Authorization: Bearer <token>`)，除非本节标为公开。
@@ -2166,14 +1960,18 @@ Content-Type: `application/json`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `model` | any | 否 | Optional unsaved model for read-only simulation. Never saved or bound by this operation. |
+| `input` | CostInput | 否 | Structured inputs for one SKU sales unit. Total/layout/face-list areas already include all pieces. Order quantity never multiplies the resulting SKU unit cost. Stored in SKU variant_json.cost_input; patch via cost_input. |
 | `category_id` | integer | 否 | - |
 | `category_code` | string | 否 | - |
-| `width` | number | 否 | - |
-| `height` | number | 否 | - |
-| `area` | number | 否 | - |
+| `width` | number | 否 | Width in metres for rule-preview calculations. |
+| `height` | number | 否 | Height in metres for rule-preview calculations. |
+| `area` | number | 否 | Billable area in square metres. |
 | `quantity` | integer | 否 | - |
 | `process` | string | 否 | - |
 | `notes` | string | 否 | - |
+| `erp_i_id` | string | 否 | ERP item identifier used for exact governed-rule binding. |
+| `product_i_id` | string | 否 | Product item identifier used for exact governed-rule binding when ERP i_id is absent. |
 
 ### 响应体 schema
 成功响应: `200 application/json`
@@ -2181,12 +1979,15 @@ Content-Type: `application/json`
 ```json
 {
   "data": {
+    "calculation": {
+      "status": "...",
+      "input": "...",
+      "area_m2": "...",
+      "billable_quantity": "..."
+    },
     "matched_rule": {},
     "matched_rule_id": 123,
-    "matched_rule_version": 123,
-    "applied_rules": [
-      "..."
-    ]
+    "matched_rule_version": 123
   }
 }
 ```
@@ -2210,9 +2011,9 @@ curl -X POST https://api.example.com/v1/cost-rules/preview \
 
 ### 前端最佳实践
 - 新联调优先使用 `/v1/erp/products*` 与 `/v1/erp/products/by-code`。
-- `/v1/erp/iids` 是新建/采购任务选择聚水潭 i_id 的 canonical 入口。
+- `/v1/erp/iids` 是新品设计与策划 SKU 选择聚水潭 i_id 的 canonical 入口。
 - `/v1/products*` 是兼容本地缓存路径，新前端不要作为主入口。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
 - 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
 
 ## GET /v1/erp/products/by-code
@@ -2268,8 +2069,8 @@ curl -X GET https://api.example.com/v1/erp/products/by-code \
 
 ### 前端最佳实践
 - 新联调优先使用 `/v1/erp/products*` 与 `/v1/erp/products/by-code`。
-- `/v1/erp/iids` 是新建/采购任务选择聚水潭 i_id 的 canonical 入口。
+- `/v1/erp/iids` 是新品设计与策划 SKU 选择聚水潭 i_id 的 canonical 入口。
 - `/v1/products*` 是兼容本地缓存路径，新前端不要作为主入口。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
 - 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
 

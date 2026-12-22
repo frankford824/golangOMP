@@ -5,6 +5,7 @@ import { useTasksStore } from '@/stores/tasks'
 import { formatMultipartPartsLabel } from '@/services/api/assetsApi'
 import {
   cancelPreparedTaskAssetUploadSession,
+  UploadCompletionPendingError,
   completeWithAssetVersionRaceRetry,
   prepareTaskAssetUploadSession,
   type PreparedTaskAssetUploadSession,
@@ -304,7 +305,7 @@ export const useDesignStore = defineStore('design', () => {
 
       await tasksStore.loadTaskById(taskId)
       const refreshed = tasksStore.getById(taskId)
-      // 版本已随 upload complete 落库；submit-design 仅作审核流转（v0.9：多 SKU 需全部 delivery 完成后整单才进 PendingAuditA，勿假设首次 complete 即待审）
+      // 上传完成只保存暂存文件；全部 SKU 资源清单必须通过 submit-design 原子进入统一待审核状态。
       if (refreshed && canSubmitAudit(refreshed)) {
         const payload = toSubmitDesignAssetPayload(uploadedFacts, {
           requireTargetSkuForDelivery: Boolean(normalizeSkuCode(targetSkuCode)),
@@ -340,6 +341,7 @@ export const useDesignStore = defineStore('design', () => {
       debugUploadLog('sequence:error', e)
       stopSmoothLoop()
       const statusLocked = isTaskStatusNotActionableUploadError(e)
+      if (e instanceof UploadCompletionPendingError) cancellableSessionIds.delete(e.sessionId)
       if (!statusLocked && cancellableSessionIds.size > 0) {
         await Promise.allSettled(
           Array.from(cancellableSessionIds).map((id) => cancelPreparedTaskAssetUploadSession(id)),
@@ -369,7 +371,7 @@ export const useDesignStore = defineStore('design', () => {
   }
 
   /**
-   * 批量并列商品：按桶串行上传（每桶须带 target_sku_code，v0.9 live）；全部完成后 loadTask 一次、submitDesign 一次。
+   * 批量 SKU：按资源组串行上传（每组须带 target_sku_code）；全部完成后刷新任务并统一提交设计。
    */
   async function submitDeliveryAuditBatches(
     taskId: string,
@@ -602,6 +604,7 @@ export const useDesignStore = defineStore('design', () => {
       debugUploadLog('batches:error', e)
       stopSmoothLoop()
       const statusLocked = isTaskStatusNotActionableUploadError(e)
+      if (e instanceof UploadCompletionPendingError) cancellableSessionIds.delete(e.sessionId)
       if (!statusLocked && cancellableSessionIds.size > 0) {
         await Promise.allSettled(
           Array.from(cancellableSessionIds).map((id) => cancelPreparedTaskAssetUploadSession(id)),

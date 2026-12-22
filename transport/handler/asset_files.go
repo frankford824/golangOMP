@@ -21,7 +21,15 @@ import (
 
 // AssetFilesHandler proxies GET /v1/assets/files/* to the OSS-backed upload service.
 // download_url in reference_file_refs and asset versions points here.
+type erpImageLegacyRepository interface {
+	LegacyObjectKey(context.Context, int64) (string, error)
+}
+
 type AssetFilesHandler struct {
+	erpImageLegacyRepo erpImageLegacyRepository
+	erpDisplays        interface {
+		Resolve(context.Context, string, bool) (string, error)
+	}
 	uploadServiceBaseURL string
 	internalToken        string
 	storageProvider      string
@@ -47,6 +55,7 @@ type AssetFilesTaskAssetRepo interface {
 
 type AssetFilesStorageRefRepo interface {
 	GetByRefKey(ctx context.Context, refKey string) (*domain.AssetStorageRef, error)
+	ListAttachedTaskIDsByRefID(ctx context.Context, refID string) ([]int64, error)
 }
 
 // NewAssetFilesHandler creates a handler that proxies file requests to the OSS-backed upload service.
@@ -58,7 +67,7 @@ func NewAssetFilesHandler(uploadServiceBaseURL, internalToken, storageProvider s
 	if logger == nil {
 		logger = zap.NewNop()
 	}
-	return &AssetFilesHandler{
+	h := &AssetFilesHandler{
 		uploadServiceBaseURL: base,
 		internalToken:        strings.TrimSpace(internalToken),
 		storageProvider:      strings.TrimSpace(storageProvider),
@@ -66,6 +75,10 @@ func NewAssetFilesHandler(uploadServiceBaseURL, internalToken, storageProvider s
 		httpClient:           &http.Client{},
 		logger:               logger.Named("asset_files_proxy"),
 	}
+	if oss, ok := h.ossPresigner.(*service.OSSDirectService); ok && oss != nil && oss.Enabled() {
+		h.erpDisplays = service.NewERPDisplayImages(oss)
+	}
+	return h
 }
 
 func (h *AssetFilesHandler) SetERPImageProxy(assetRepo repo.TaskAssetRepo, signer *service.ERPImageProxySigner) {
@@ -130,6 +143,34 @@ func (h *AssetFilesHandler) authorizeTaskAssetAccess(ctx context.Context, asset 
 			"deny_code": "asset_file_task_not_found",
 		})
 	}
+	if asset.AssetType == domain.TaskAssetTypeDefaultStyle {
+		actor, _ := domain.RequestActorFromContext(ctx)
+		subject := task.AccessSubject()
+		accessRepo, ok := h.accessTaskAssetRepo.(interface {
+			GetBoundRevisionTaskAssetByID(context.Context, int64) (*domain.TaskAsset, error)
+			IsCurrentDefaultStyle(context.Context, int64) (bool, error)
+		})
+		if !ok || !domain.EffectiveAccessAllowsTask(actor, domain.PermissionAssetDownload, subject) {
+			return domain.ErrNotFound
+		}
+		bound, err := accessRepo.GetBoundRevisionTaskAssetByID(ctx, asset.ID)
+		if err != nil {
+			return domain.NewAppError(domain.ErrCodeInternalError, "Failed to verify default style access.", nil)
+		}
+		if bound == nil {
+			return domain.ErrNotFound
+		}
+		if !domain.EffectiveAccessAllowsTask(actor, domain.PermissionTaskAuditDecision, subject) {
+			current, err := accessRepo.IsCurrentDefaultStyle(ctx, asset.ID)
+			if err != nil {
+				return domain.NewAppError(domain.ErrCodeInternalError, "Failed to verify default style access.", nil)
+			}
+			if !current {
+				return domain.ErrNotFound
+			}
+		}
+		return nil
+	}
 	return service.AuthorizeTaskReadDetail(ctx, task, h.accessUserRepo)
 }
 
@@ -153,16 +194,40 @@ func (h *AssetFilesHandler) authorizeStorageRefAccess(ctx context.Context, actor
 		}
 		return h.authorizeTaskAssetAccess(ctx, asset)
 	case domain.AssetOwnerTypeTaskCreateReference:
-		if actor.ID == ref.OwnerID || assetFilePrivilegedActor(actor) {
+		if actor.ID == ref.OwnerID || assetFileManagementActor(actor) {
 			return nil
 		}
-	case domain.AssetOwnerTypeExportJob, domain.AssetOwnerTypeOutsource, domain.AssetOwnerTypeWarehouse:
-		if actor.ID == ref.OwnerID || assetFilePrivilegedActor(actor) {
+		return h.authorizeAttachedTaskCreateReference(ctx, ref)
+	case domain.AssetOwnerTypeExportJob:
+		if actor.ID == ref.OwnerID || assetFileManagementActor(actor) {
 			return nil
 		}
 	}
 	return domain.NewAppError(domain.ErrCodePermissionDenied, "Asset file is outside the current access scope.", gin.H{
 		"deny_code":  "asset_file_scope_denied",
+		"owner_type": ref.OwnerType,
+	})
+}
+
+func (h *AssetFilesHandler) authorizeAttachedTaskCreateReference(ctx context.Context, ref *domain.AssetStorageRef) *domain.AppError {
+	if h == nil || h.accessStorageRefRepo == nil || ref == nil {
+		return domain.NewAppError(domain.ErrCodePermissionDenied, "Asset file is outside the current access scope.", gin.H{
+			"deny_code": "asset_file_scope_denied",
+		})
+	}
+	taskIDs, err := h.accessStorageRefRepo.ListAttachedTaskIDsByRefID(ctx, strings.TrimSpace(ref.RefID))
+	if err != nil {
+		return domain.NewAppError(domain.ErrCodeInternalError, "Failed to verify attached task reference access.", nil)
+	}
+	for _, taskID := range taskIDs {
+		if appErr := h.authorizeTaskAccess(ctx, taskID); appErr == nil {
+			return nil
+		} else if appErr.Code == domain.ErrCodeInternalError {
+			return appErr
+		}
+	}
+	return domain.NewAppError(domain.ErrCodePermissionDenied, "Asset file is outside the current access scope.", gin.H{
+		"deny_code":  "asset_file_task_reference_scope_denied",
 		"owner_type": ref.OwnerType,
 	})
 }
@@ -185,14 +250,8 @@ func (h *AssetFilesHandler) authorizeTaskAccess(ctx context.Context, taskID int6
 	return service.AuthorizeTaskReadDetail(ctx, task, h.accessUserRepo)
 }
 
-func assetFilePrivilegedActor(actor domain.RequestActor) bool {
-	return domain.ActorHasAnyRole(actor, []domain.Role{
-		domain.RoleAdmin,
-		domain.RoleSuperAdmin,
-		domain.RoleOps,
-		domain.RoleERP,
-		domain.RoleWarehouse,
-	})
+func assetFileManagementActor(actor domain.RequestActor) bool {
+	return domain.ActorHasPermission(actor, domain.PermissionAssetManage)
 }
 
 // ServeFile handles GET /v1/assets/files/:path where path is the OSS object key or file id.
@@ -213,6 +272,9 @@ func (h *AssetFilesHandler) ServeFile(c *gin.Context) {
 			zap.String("message", appErr.Message),
 		)
 		respondError(c, appErr)
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(h.storageProvider), "oss") && h.redirectToOSSDirect(c, storageKey, downloadFilename, traceID) {
 		return
 	}
 	upstreamURL, err := domain.BuildAbsoluteEscapedURLPath(h.uploadServiceBaseURL, "/files", storageKey)
@@ -327,6 +389,36 @@ func (h *AssetFilesHandler) ServeFile(c *gin.Context) {
 	)
 }
 
+func (h *AssetFilesHandler) SetERPImageLegacyRepo(r erpImageLegacyRepository) {
+	h.erpImageLegacyRepo = r
+}
+
+func (h *AssetFilesHandler) ServeLegacyERPProductImage(c *gin.Context) {
+	if h.erpImageLegacyRepo == nil || h.erpImageSigner == nil || h.ossPresigner == nil {
+		c.Status(http.StatusServiceUnavailable)
+		return
+	}
+	id, err := strconv.ParseInt(c.Param("object_id"), 10, 64)
+	if err != nil || id <= 0 {
+		c.Status(http.StatusBadRequest)
+		return
+	}
+	key, err := h.erpImageLegacyRepo.LegacyObjectKey(c.Request.Context(), id)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			c.Status(http.StatusNotFound)
+		} else {
+			c.Status(http.StatusInternalServerError)
+		}
+		return
+	}
+	if !h.erpImageSigner.VerifyLegacyImage(id, key, c.Query("exp"), c.Query("sig")) {
+		c.Status(http.StatusForbidden)
+		return
+	}
+	h.redirectERPDisplay(c, key)
+}
+
 func (h *AssetFilesHandler) ServeERPProductImage(c *gin.Context) {
 	if h == nil || h.erpImageAssetRepo == nil || h.erpImageSigner == nil || h.ossPresigner == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "erp image proxy is not configured"})
@@ -337,7 +429,13 @@ func (h *AssetFilesHandler) ServeERPProductImage(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid asset version id"})
 		return
 	}
-	asset, err := h.erpImageAssetRepo.GetByID(c.Request.Context(), versionID)
+	getAsset := h.erpImageAssetRepo.GetByID
+	if reader, ok := h.erpImageAssetRepo.(interface {
+		GetERPProductImageAsset(context.Context, int64) (*domain.TaskAsset, error)
+	}); ok {
+		getAsset = reader.GetERPProductImageAsset
+	}
+	asset, err := getAsset(c.Request.Context(), versionID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "asset version not found"})
@@ -367,16 +465,44 @@ func (h *AssetFilesHandler) ServeERPProductImage(c *gin.Context) {
 		c.Redirect(http.StatusFound, storageKey)
 		return
 	}
-	info := h.ossPresigner.PresignPreviewURL(storageKey)
-	if info == nil || strings.TrimSpace(info.DownloadURL) == "" {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "failed to sign erp image"})
+	h.redirectERPDisplay(c, storageKey)
+}
+
+// Called only after the ERP signature and asset identity have been verified.
+// Both sizes grant the same access. A query parameter can never select an
+// arbitrary process, source key or production download.
+func (h *AssetFilesHandler) redirectERPDisplay(c *gin.Context, key string) {
+	size := c.Query("size")
+	if size != "" && size != "small" {
+		c.Status(http.StatusBadRequest)
 		return
 	}
-	h.logger.Info("erp_image_proxy_redirect",
-		zap.Int64("version_id", versionID),
-		zap.String("storage_key", storageKey),
-	)
-	c.Header("Cache-Control", "private, max-age=300")
+	var info *service.OSSDirectDownloadInfo
+	cache := "private, max-age=300"
+	if h.erpDisplays != nil {
+		display, err := h.erpDisplays.Resolve(c.Request.Context(), key, size == "small")
+		if c.Request.Context().Err() != nil {
+			return
+		}
+		if err != nil {
+			cache = "private, no-store"
+			h.logger.Warn("erp_display_fallback", zap.Error(err))
+		} else if display != key {
+			if signer, ok := h.ossPresigner.(interface {
+				PresignERPDisplayURL(string) *service.OSSDirectDownloadInfo
+			}); ok {
+				info = signer.PresignERPDisplayURL(display)
+			}
+		}
+	}
+	if info == nil {
+		info = h.ossPresigner.PresignPreviewURL(key)
+	}
+	if info == nil || strings.TrimSpace(info.DownloadURL) == "" {
+		c.Status(http.StatusServiceUnavailable)
+		return
+	}
+	c.Header("Cache-Control", cache)
 	c.Redirect(http.StatusFound, strings.TrimSpace(info.DownloadURL))
 }
 
@@ -391,7 +517,7 @@ func (h *AssetFilesHandler) redirectToOSSDirect(c *gin.Context, storageKey, down
 	if info == nil || strings.TrimSpace(info.DownloadURL) == "" {
 		return false
 	}
-	h.logger.Info("asset_files_proxy_oss_direct_fallback",
+	h.logger.Info("asset_files_proxy_oss_direct_redirect",
 		zap.String("trace_id", traceID),
 		zap.String("storage_key", storageKey),
 	)

@@ -1,7 +1,7 @@
 # Excel 批量创建
 
-> Revision: V1.3-A2 i_id-first task/ERP/search integration (2026-04-27)
-> Source: docs/api/openapi.yaml (post V1.3-A2)
+> Revision: V8 current contract (2026-07-20)
+> Source: docs/api/openapi.yaml
 
 > 来源: `docs/api/openapi.yaml`；业务口径参考 V1 四份权威文档。本文不覆盖 OpenAPI 契约。
 
@@ -21,7 +21,7 @@
 ### 简介
 支持方法: GET。
 
-- `GET`: Downloads the batch-create workbook. For `new_product_development`, the Items sheet requires only `产品名称` and `设计要求`; `产品款式编码` (mapped to `batch_items[].product_i_id`) and `参考图` are optional but recommended when the user wants row-scoped ERP filing and image handoff. Users may paste one or more reference images into the same row; `parse-excel` extracts and uploads them server-side. For backward compatibility, `parse-excel` also accepts legacy column `商品编码`. For `purchase_task`, purchase-specific fields remain, and `产品款式编码`/`参考图` are also supported as optional row-scoped fields.
+- `GET`: Downloads the batch-create workbook for `new_product_development`. The Items sheet requires `产品名称` and `设计要求`; `产品款式编码` (mapped to `batch_items[].product_i_id`) and `参考图` are optional but recommended when the user wants row-scoped ERP filing and image handoff. Users may paste one or more reference images into the same row; `parse-excel` extracts and uploads them server-side. Planning SKU imports use `/v1/tasks/sku-planning/parse-excel` instead.
 
 ### 鉴权与 RBAC
 - 需要 Bearer token(`Authorization: Bearer <token>`)，除非本节标为公开。
@@ -33,7 +33,7 @@
 
 | 参数 | 位置 | 类型 | 必填 | 说明 |
 |---|---|---|---|---|
-| `task_type` | query | enum(new_product_development/purchase_task) | 否 | - |
+| `task_type` | query | enum(new_product_development) | 否 | - |
 
 请求体: 无请求体。
 
@@ -67,7 +67,7 @@ curl -X GET https://api.example.com/v1/tasks/batch-create/template.xlsx \
 - 前端只负责展示解析预览并在确认创建时把每行 `reference_file_refs` 原样放回 `batch_items[]`。
 - 用户填写的 `产品i_id` 会在 `parse-excel` 阶段由后端按 ERP i_id 选项做精确校验，非法值返回行级 `invalid_i_id`。
 - Excel 字段与枚举以模板中的 Schema/EnumDict sheet 和接口 violations 为准。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
 - 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
 
 ## POST /v1/tasks/batch-create/parse-excel
@@ -91,7 +91,7 @@ Content-Type: `multipart/form-data`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `task_type` | enum(new_product_development/purchase_task) | 是 | - |
+| `task_type` | enum(new_product_development) | 是 | - |
 | `file` | string | 是 | - |
 
 ### 响应体 schema
@@ -136,6 +136,6 @@ curl -X POST https://api.example.com/v1/tasks/batch-create/parse-excel \
 - 前端只负责展示解析预览并在确认创建时把每行 `reference_file_refs` 原样放回 `batch_items[]`。
 - 用户填写的 `产品i_id` 会在 `parse-excel` 阶段由后端按 ERP i_id 选项做精确校验，非法值返回行级 `invalid_i_id`。
 - Excel 字段与枚举以模板中的 Schema/EnumDict sheet 和接口 violations 为准。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
 - 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
 

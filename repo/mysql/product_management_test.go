@@ -14,6 +14,9 @@ import (
 
 func TestProductManagementRefreshReadModelPreservesProductSyncStatus(t *testing.T) {
 	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherFunc(func(expectedSQL, actualSQL string) error {
+		if expectedSQL == "product-management-materialize" {
+			return nil
+		}
 		if expectedSQL != "product-management-refresh" {
 			return fmt.Errorf("unexpected SQL expectation %q", expectedSQL)
 		}
@@ -25,9 +28,19 @@ func TestProductManagementRefreshReadModelPreservesProductSyncStatus(t *testing.
 			"VALUES(updated_at) > erp_product_sync_records.updated_at",
 			"WHEN VALUES(erp_sync_status) = 'pending_sync' AND erp_product_sync_records.erp_sync_status = 'failed'",
 			"WHEN VALUES(base_sync_status) = 'pending_sync' AND erp_product_sync_records.base_sync_status = 'failed'",
-			"WHEN erp_product_sync_records.erp_sync_status = 'synced'",
+			"WHEN erp_product_sync_records.erp_sync_status IN ('synced', 'failed')",
+			"WHEN erp_product_sync_records.base_sync_status IN ('synced', 'failed')",
 			"NOT (erp_product_sync_records.cost_price <=> VALUES(cost_price))",
+			"latest_cost_snapshot_id = CASE",
+			"latest_erp_trace_id = CASE",
+			"combo_search_text = CASE",
+			"cost_legacy_alias_fallback = CASE",
+			"cost_area_spec_abnormal = CASE",
+			"NOT (erp_product_sync_records.task_sku_item_id <=> VALUES(task_sku_item_id)) THEN NULL",
+			"NOT (erp_product_sync_records.task_sku_item_id <=> VALUES(task_sku_item_id)) THEN 0",
 			"THEN 'pending_sync'",
+			"WHEN VALUES(erp_sync_status) = 'synced' THEN 'synced'",
+			"WHEN VALUES(base_sync_status) = 'synced' THEN 'synced'",
 			"ELSE erp_product_sync_records.erp_sync_status",
 		}
 		for _, fragment := range required {
@@ -48,6 +61,21 @@ func TestProductManagementRefreshReadModelPreservesProductSyncStatus(t *testing.
 		if statusIndex < 0 || costIndex < 0 || statusIndex > costIndex {
 			return fmt.Errorf("refresh SQL must evaluate sync status before overwriting cost_price")
 		}
+		latestIndex := strings.Index(duplicateClause, "latest_cost_snapshot_id = CASE")
+		skuUpdateIndex := strings.Index(duplicateClause, "sku_code = VALUES(sku_code)")
+		if latestIndex < 0 || skuUpdateIndex < 0 || latestIndex > skuUpdateIndex {
+			return fmt.Errorf("refresh SQL must invalidate materialized trace pointers before overwriting sku_code")
+		}
+		erpDiffIndex := strings.Index(duplicateClause, "WHEN erp_product_sync_records.erp_sync_status IN ('synced', 'failed')")
+		erpSyncedIndex := strings.Index(duplicateClause, "WHEN VALUES(erp_sync_status) = 'synced' THEN 'synced'")
+		if erpDiffIndex < 0 || erpSyncedIndex < 0 || erpDiffIndex > erpSyncedIndex {
+			return fmt.Errorf("refresh SQL must mark changed ERP fields pending before preserving synced filing status")
+		}
+		baseDiffIndex := strings.Index(duplicateClause, "WHEN erp_product_sync_records.base_sync_status IN ('synced', 'failed')")
+		baseSyncedIndex := strings.Index(duplicateClause, "WHEN VALUES(base_sync_status) = 'synced' THEN 'synced'")
+		if baseDiffIndex < 0 || baseSyncedIndex < 0 || baseDiffIndex > baseSyncedIndex {
+			return fmt.Errorf("refresh SQL must mark changed base fields pending before preserving synced filing status")
+		}
 		return nil
 	})))
 	if err != nil {
@@ -55,8 +83,56 @@ func TestProductManagementRefreshReadModelPreservesProductSyncStatus(t *testing.
 	}
 	defer db.Close()
 
-	mock.ExpectExec("product-management-refresh").WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec("product-management-refresh").WillReturnResult(sqlmock.NewResult(0, 1))
+	expectProductManagementRefreshReadModel(mock)
+
+	repo := NewProductManagementRepo(New(db))
+	if err := repo.RefreshReadModel(context.Background()); err != nil {
+		t.Fatalf("RefreshReadModel() error = %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet sql expectations: %v", err)
+	}
+}
+
+func TestProductManagementRefreshReadModelFallsBackSingleSKUItemIIDToTaskPayload(t *testing.T) {
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherFunc(func(expectedSQL, actualSQL string) error {
+		if expectedSQL == "product-management-materialize" {
+			return nil
+		}
+		if expectedSQL != "product-management-refresh" {
+			return fmt.Errorf("unexpected SQL expectation %q", expectedSQL)
+		}
+		normalized := strings.Join(strings.Fields(actualSQL), " ")
+		if !strings.Contains(normalized, "FROM task_sku_items tsi JOIN tasks t ON t.id = tsi.task_id") {
+			return nil
+		}
+		required := []string{
+			"JSON_EXTRACT(tsi.variant_json, '$.product_i_id')",
+			"JSON_EXTRACT(tsi.variant_json, '$.i_id')",
+			"COALESCE(t.is_batch_task, 0) = 0 AND JSON_VALID(td.product_selection_snapshot_json)",
+			"JSON_EXTRACT(td.product_selection_snapshot_json, '$.erp_product.i_id')",
+			"COALESCE(t.is_batch_task, 0) = 0 AND JSON_VALID(td.last_filing_payload_json)",
+			"JSON_EXTRACT(td.last_filing_payload_json, '$.product.i_id')",
+			"JSON_EXTRACT(td.last_filing_payload_json, '$.i_id')",
+		}
+		for _, fragment := range required {
+			if !strings.Contains(normalized, fragment) {
+				return fmt.Errorf("sku item refresh SQL missing %q", fragment)
+			}
+		}
+		productIIDIndex := strings.Index(normalized, "JSON_EXTRACT(tsi.variant_json, '$.product_i_id')")
+		taskPayloadIndex := strings.Index(normalized, "JSON_EXTRACT(td.last_filing_payload_json, '$.i_id')")
+		if productIIDIndex < 0 || taskPayloadIndex < 0 || productIIDIndex > taskPayloadIndex {
+			return fmt.Errorf("sku item refresh must prefer row product_i_id before task-level filing payload")
+		}
+		return nil
+	})))
+	if err != nil {
+		t.Fatalf("sqlmock.New() error = %v", err)
+	}
+	defer db.Close()
+
+	expectProductManagementRefreshReadModel(mock)
 
 	repo := NewProductManagementRepo(New(db))
 	if err := repo.RefreshReadModel(context.Background()); err != nil {
@@ -200,8 +276,8 @@ func TestProductManagementMarkBaseSyncProjectionSyncedUpdatesTaskProjection(t *t
 				"filing_status = 'filed'",
 				"erp_sync_required = 0",
 				"last_filed_at = ?",
-				"EXISTS ( SELECT 1 FROM erp_product_sync_records pm WHERE pm.task_id = td.task_id )",
 				"NOT EXISTS ( SELECT 1 FROM erp_product_sync_records pm WHERE pm.task_id = td.task_id AND pm.base_sync_status <> 'synced' )",
+				"NOT EXISTS ( SELECT 1 FROM task_sku_items tsi WHERE tsi.task_id = td.task_id",
 			} {
 				if !strings.Contains(normalized, fragment) {
 					return fmt.Errorf("task projection SQL missing %q: %s", fragment, normalized)
@@ -243,6 +319,14 @@ func testProductManagementNow() time.Time {
 	return time.Date(2026, 6, 6, 10, 0, 0, 0, time.UTC)
 }
 
+func expectProductManagementRefreshReadModel(mock sqlmock.Sqlmock) {
+	mock.ExpectExec("product-management-refresh").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("product-management-refresh").WillReturnResult(sqlmock.NewResult(0, 1))
+	for i := 0; i < 5; i++ {
+		mock.ExpectExec("product-management-materialize").WillReturnResult(sqlmock.NewResult(0, 1))
+	}
+}
+
 func TestProductManagementWhereTreatsUnverifiedImageSyncedAsPending(t *testing.T) {
 	where, args := buildProductManagementWhere(repo.ProductManagementListFilter{ImageSyncStatus: "synced"})
 	if !strings.Contains(where, "pm.image_sync_status = ? AND pm.last_image_synced_at IS NOT NULL") {
@@ -266,12 +350,29 @@ func TestProductManagementWhereTreatsUnverifiedImageSyncedAsPending(t *testing.T
 	}
 }
 
+func TestProductManagementWhereUsesComboFullTextWhenEnabled(t *testing.T) {
+	where, args := buildProductManagementWhereWithOptions(repo.ProductManagementListFilter{Keyword: "COMBO001"}, productManagementWhereOptions{UseComboFullText: true})
+	if !strings.Contains(where, "MATCH(pm.combo_search_text) AGAINST (? IN NATURAL LANGUAGE MODE)") {
+		t.Fatalf("where missing combo fulltext: %s", where)
+	}
+	if !strings.Contains(where, "FROM erp_product_sync_records direct_pm") {
+		t.Fatalf("where missing exact identifier precedence guard: %s", where)
+	}
+	if strings.Contains(where, "FROM omp_sku_combo_relations rel") {
+		t.Fatalf("where must not use combo relation EXISTS on fulltext path: %s", where)
+	}
+	if !containsStringArg(args, "COMBO001") {
+		t.Fatalf("args missing fulltext keyword: %#v", args)
+	}
+}
+
 func TestProductManagementWhereSearchesComboRelations(t *testing.T) {
 	where, args := buildProductManagementWhere(repo.ProductManagementListFilter{Keyword: "COMBO001"})
 	for _, fragment := range []string{
+		"FROM erp_product_sync_records direct_pm",
 		"FROM omp_sku_combo_relations rel",
 		"LEFT JOIN omp_sku_combo_records rec",
-		"CONVERT(rel.child_sku_code USING utf8mb4) COLLATE utf8mb4_0900_ai_ci = CONVERT(pm.sku_code USING utf8mb4) COLLATE utf8mb4_0900_ai_ci",
+		"rel.child_sku_code = pm.sku_code",
 		"rel.combo_sku_code = ?",
 		"COALESCE(rec.erp_i_id, '') = ?",
 		"rel.combo_sku_code LIKE ?",
@@ -287,6 +388,19 @@ func TestProductManagementWhereSearchesComboRelations(t *testing.T) {
 	}
 	if !containsStringArg(args, "COMBO001") || !containsStringArg(args, "COMBO001%") {
 		t.Fatalf("args missing exact/prefix combo search values: %#v", args)
+	}
+}
+
+func TestProductManagementWhereKeepsTextSearchOnComboPathWithoutExactCodeGuard(t *testing.T) {
+	where, args := buildProductManagementWhere(repo.ProductManagementListFilter{Keyword: "生日海报"})
+	if strings.Contains(where, "FROM erp_product_sync_records direct_pm") {
+		t.Fatalf("text search must not use exact identifier precedence guard: %s", where)
+	}
+	if !strings.Contains(where, "FROM omp_sku_combo_relations rel") {
+		t.Fatalf("text search must keep combo relation search: %s", where)
+	}
+	if !containsStringArg(args, "%生日海报%") {
+		t.Fatalf("args missing text search value: %#v", args)
 	}
 }
 

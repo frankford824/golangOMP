@@ -1,14 +1,22 @@
 <template>
-  <div v-if="open" class="fixed inset-0 z-50 bg-slate-900/40 p-6" @click.self="close">
+  <div v-if="open" class="global-search-overlay fixed inset-0 z-50 bg-[rgb(var(--yb-shadow)/0.4)] p-6" @click.self="close">
     <div
-      class="mx-auto max-w-4xl rounded-xl border border-[var(--v1-border)] bg-white p-4 shadow-2xl"
+      class="global-search-panel mx-auto max-w-4xl rounded-xl border border-[var(--v1-border)] bg-[rgb(var(--yb-surface))] p-4 shadow-2xl"
+      role="dialog"
+      aria-modal="true"
+      aria-label="全局搜索"
     >
       <input
         ref="inputRef"
         v-model="keyword"
+        :aria-busy="isSearching"
         class="w-full rounded-md border border-[var(--v1-border)] bg-[var(--v1-bg-surface-soft)] px-3 py-2 text-sm text-[var(--v1-text-primary)] outline-none"
-        placeholder="搜索任务、资产、产品、用户"
+        :placeholder="pages ? '输入页面名、任务号或 SKU' : '搜索任务、资产、产品、用户'"
       />
+      <nav v-if="matchingPages.length" class="oa-page-jumps" aria-label="页面直达">
+        <strong>页面直达</strong>
+        <div><RouterLink v-for="page in matchingPages" :key="page.path" :to="page.path" @click="close">{{ page.label }}</RouterLink></div>
+      </nav>
       <div class="mt-3 flex flex-wrap gap-2 text-xs">
         <button
           v-for="item in scopes"
@@ -17,7 +25,7 @@
           class="rounded-full px-2.5 py-1"
           :class="
             scope === item
-              ? 'bg-[var(--v1-bg-primary)] text-white'
+              ? 'bg-[var(--v1-bg-primary)] text-[rgb(var(--yb-text-inverse))]'
               : 'bg-[var(--v1-bg-surface-soft)] text-[var(--v1-text-secondary)]'
           "
           @click="scope = item"
@@ -25,39 +33,38 @@
           {{ scopeLabel(item) }}
         </button>
       </div>
-      <section
-        v-if="predictionSuggestions.length"
-        class="global-prediction-section mt-4 rounded-lg border border-sky-100 bg-sky-50/70 p-3"
-      >
-        <div class="mb-2 flex items-center justify-between gap-2">
-          <p class="text-xs font-semibold text-slate-700">预测提示</p>
-          <span class="text-[10px] text-slate-500">不消耗 AI 调用</span>
-        </div>
-        <div class="grid gap-2 sm:grid-cols-2">
-          <button
-            v-for="item in predictionSuggestions"
-            :key="item.id"
-            type="button"
-            class="prediction-card"
-            @click="goPrediction(item)"
-          >
-            <span class="prediction-source">{{ item.source || '系统提示' }}</span>
-            <strong>{{ item.title }}</strong>
-            <small v-if="item.detail">{{ item.detail }}</small>
-            <em>{{ item.action_label || '查看' }}</em>
-          </button>
-        </div>
-      </section>
+      <button v-if="orderCandidate" class="order-lookup" type="button" @click="openOrderSearch">按平台订单号查近 30 日明细 · {{ normalizedKeyword }}</button>
       <div class="mt-4 max-h-[min(70vh,640px)] space-y-4 overflow-y-auto pr-1">
+        <div v-if="showMinimumHint" class="search-state-card" role="status">
+          请输入至少 2 个字或完整编号，减少无效扫描。
+        </div>
+        <div v-else-if="isSearching && !hasAnyResults" class="search-skeleton" role="status" aria-live="polite">
+          <span class="sr-only">正在搜索</span>
+          <div v-for="index in 4" :key="index" class="search-skeleton-row">
+            <span />
+            <span />
+          </div>
+        </div>
+        <div v-else-if="requestState === 'error'" class="search-state-card search-state-card--error" role="alert">
+          <div>
+            <strong>搜索暂时不可用</strong>
+            <p>{{ errorMessage }}</p>
+          </div>
+          <button type="button" @click="retrySearch">重试</button>
+        </div>
+        <div v-else-if="requestState === 'success' && !hasAnyResults" class="search-state-card" role="status">
+          没有找到匹配内容，可以换完整编号或更具体的关键词。
+        </div>
         <section
           v-for="group in panelGroups"
+          v-show="hasAnyResults"
           :key="group.key"
           class="rounded-lg border border-[var(--v1-border)] bg-[var(--v1-bg-surface-soft)] p-3"
         >
           <div class="mb-2 flex flex-wrap items-baseline justify-between gap-2">
             <p class="text-xs font-semibold text-[var(--v1-text-secondary)]">
               {{ group.label }}
-              <span class="font-normal text-[var(--v1-text-muted)]">（{{ group.totalCount }}）</span>
+              <span class="font-normal text-[var(--v1-text-muted)]">（{{ group.countLabel }}）</span>
             </p>
             <button
               v-if="group.hasMore"
@@ -75,7 +82,7 @@
               type="button"
               class="flex w-full items-start gap-2 rounded px-2 py-2 text-left transition-colors"
               :class="[
-                isActiveResult(group, rIdx) ? 'bg-white shadow-sm' : 'hover:bg-white/70',
+                isActiveResult(group, rIdx) ? 'bg-[rgb(var(--yb-surface))] shadow-sm' : 'hover:bg-[rgb(var(--yb-surface))]/70',
                 isNavigable(group.key) ? '' : 'cursor-default',
               ]"
               @mouseenter="setActive(group, rIdx)"
@@ -95,7 +102,7 @@
               <div class="flex shrink-0 flex-col items-end gap-1">
                 <span
                   v-if="result.badgeLabel || result.statusLabel"
-                  class="max-w-[5.5rem] truncate rounded bg-white px-1.5 py-0.5 text-[10px] text-[var(--v1-text-secondary)] ring-1 ring-[var(--v1-border)]"
+                  class="max-w-[5.5rem] truncate rounded bg-[rgb(var(--yb-surface))] px-1.5 py-0.5 text-[10px] text-[var(--v1-text-secondary)] ring-1 ring-[var(--v1-border)]"
                 >
                   {{ result.badgeLabel || result.statusLabel }}
                 </span>
@@ -107,13 +114,16 @@
                 </span>
               </div>
             </button>
-            <p v-if="group.totalCount === 0" class="px-2 py-3 text-xs text-[var(--v1-text-muted)]">
-              无结果
-            </p>
           </div>
         </section>
       </div>
-      <p v-if="slowHintVisible" class="mt-2 text-xs text-[var(--v1-text-muted)]">搜索较慢，正在查询...</p>
+      <div class="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--v1-text-muted)]">
+        <p v-if="slowHintVisible">搜索仍在进行，已自动减少弱网传输量...</p>
+        <p v-else-if="isSearching && hasAnyResults">
+          正在更新“{{ normalizedKeyword }}”的结果，当前保留上一轮结果。
+        </p>
+        <p v-if="networkConstrained">当前网络较慢，已启用省流量模式。</p>
+      </div>
     </div>
   </div>
 </template>
@@ -126,26 +136,54 @@ import {
   mapV1SearchResultsToOverlayBundle,
   parseV1GlobalSearchResponse,
   type GlobalSearchOverlayHit,
+  type GlobalSearchOverlayBundle,
   type V1GlobalSearchScope,
 } from '@/domain/global-search'
 import { searchApi } from '@/services/api/searchApi'
-import { predictionsApi, type PredictionSuggestion } from '@/services/api/predictionsApi'
-import { useAuth } from '@/composables/useAuth'
+import { oaEnabled, useOAAccess } from '@/oa/access'
+import { dateInChina } from '@/oa/api'
+import { usePermission } from '@/composables/usePermission'
+import { PermissionEnum } from '@/types'
 
 const PREVIEW_LIMIT = 5
+const PREVIEW_FETCH_LIMIT = PREVIEW_LIMIT + 1
+const CACHE_TTL_MS = 30_000
+const CACHE_MAX_ENTRIES = 24
+const FAST_DEBOUNCE_MS = 220
+const CONSTRAINED_DEBOUNCE_MS = 480
 
-const props = defineProps<{ open: boolean }>()
+type SearchRequestState = 'idle' | 'debouncing' | 'loading' | 'refreshing' | 'success' | 'error'
+type NetworkInformationLike = EventTarget & {
+  effectiveType?: string
+  saveData?: boolean
+  rtt?: number
+  downlink?: number
+}
+type NavigatorWithConnection = Navigator & {
+  connection?: NetworkInformationLike
+}
+type CacheEntry = {
+  bundle: GlobalSearchOverlayBundle
+  savedAt: number
+}
+
+const props = defineProps<{ open: boolean; pages?: { label: string; path: string }[] }>()
 const emit = defineEmits<{ 'update:open': [boolean] }>()
 const router = useRouter()
 const inputRef = ref<HTMLInputElement | null>(null)
-const { isDeptAdminPlus } = useAuth()
+const { can } = usePermission()
+const { can: canOA } = useOAAccess()
 
 const keyword = ref('')
 const scope = ref<V1GlobalSearchScope>('all')
 const slowHintVisible = ref(false)
 const resultBundle = ref(emptyGlobalSearchBundle())
-const predictionSuggestions = ref<PredictionSuggestion[]>([])
 const activeFlatIndex = ref(0)
+const requestState = ref<SearchRequestState>('idle')
+const errorMessage = ref('')
+const networkConstrained = ref(false)
+const online = ref(true)
+const resultCache = new Map<string, CacheEntry>()
 
 const scopes: V1GlobalSearchScope[] = ['all', 'tasks', 'assets', 'products', 'users']
 
@@ -170,7 +208,7 @@ const allGroups = computed(() => [
 ])
 
 const filteredGroups = computed(() => {
-  const showUsers = isDeptAdminPlus.value
+  const showUsers = can(PermissionEnum.ACCESS_VIEW) || can(PermissionEnum.ACCESS_MANAGE)
   const base = allGroups.value.filter((g) => g.key !== 'users' || showUsers)
   if (scope.value === 'all') return base
   return base.filter((g) => g.key === scope.value)
@@ -181,6 +219,7 @@ type PanelGroup = {
   label: string
   items: GlobalSearchOverlayHit[]
   totalCount: number
+  countLabel: string
   hasMore: boolean
 }
 
@@ -194,10 +233,27 @@ const panelGroups = computed((): PanelGroup[] => {
       label: g.label,
       items,
       totalCount: full.length,
+      countLabel: isPreview && full.length > PREVIEW_LIMIT ? `${PREVIEW_LIMIT}+` : String(full.length),
       hasMore: isPreview && full.length > PREVIEW_LIMIT,
     }
   })
 })
+
+const hasAnyResults = computed(() =>
+  panelGroups.value.some((group) => group.items.length > 0),
+)
+
+const normalizedKeyword = computed(() => keyword.value.trim())
+const matchingPages = computed(() => (props.pages ?? []).filter(page =>
+  page.label.toLowerCase().includes(normalizedKeyword.value.toLowerCase())))
+const showMinimumHint = computed(() =>
+  normalizedKeyword.value.length > 0 && Array.from(normalizedKeyword.value).length < 2,
+)
+const isSearching = computed(() =>
+  requestState.value === 'debouncing' ||
+  requestState.value === 'loading' ||
+  requestState.value === 'refreshing',
+)
 
 const flatResults = computed(() => {
   const out: { groupKey: string; index: number; result: GlobalSearchOverlayHit }[] = []
@@ -212,8 +268,6 @@ const flatResults = computed(() => {
 let debounceTimer: number | undefined
 let slowHintTimer: number | undefined
 let searchAbort: AbortController | undefined
-let predictionTimer: number | undefined
-let predictionAbort: AbortController | undefined
 
 function clearSearchTimers(): void {
   if (debounceTimer !== undefined) {
@@ -226,80 +280,134 @@ function clearSearchTimers(): void {
   }
 }
 
-function clearPredictionTimer(): void {
-  if (predictionTimer !== undefined) {
-    window.clearTimeout(predictionTimer)
-    predictionTimer = undefined
+function cacheKey(q: string, searchScope: V1GlobalSearchScope, limit: number): string {
+  return `${searchScope}:${limit}:${q.toLocaleLowerCase()}`
+}
+
+function readCachedResult(key: string): GlobalSearchOverlayBundle | null {
+  const cached = resultCache.get(key)
+  if (!cached) return null
+  if (Date.now() - cached.savedAt > CACHE_TTL_MS) {
+    resultCache.delete(key)
+    return null
+  }
+  resultCache.delete(key)
+  resultCache.set(key, cached)
+  return cached.bundle
+}
+
+function writeCachedResult(key: string, bundle: GlobalSearchOverlayBundle): void {
+  resultCache.delete(key)
+  resultCache.set(key, { bundle, savedAt: Date.now() })
+  while (resultCache.size > CACHE_MAX_ENTRIES) {
+    const oldest = resultCache.keys().next().value
+    if (typeof oldest !== 'string') break
+    resultCache.delete(oldest)
   }
 }
 
-watch([keyword, scope, open], () => {
-  if (!open.value || !keyword.value.trim()) {
+function requestLimit(searchScope: V1GlobalSearchScope): number {
+  if (searchScope === 'all') return PREVIEW_FETCH_LIMIT
+  return networkConstrained.value ? 10 : 20
+}
+
+function syncNetworkProfile(): void {
+  if (typeof navigator === 'undefined') return
+  online.value = navigator.onLine
+  const connection = (navigator as NavigatorWithConnection).connection
+  const effectiveType = connection?.effectiveType?.toLowerCase() ?? ''
+  networkConstrained.value =
+    !navigator.onLine ||
+    connection?.saveData === true ||
+    ['slow-2g', '2g', '3g'].includes(effectiveType) ||
+    Number(connection?.rtt ?? 0) >= 600 ||
+    (Number(connection?.downlink ?? 0) > 0 && Number(connection?.downlink ?? 0) < 1.5)
+}
+
+async function performSearch(q: string, searchScope: V1GlobalSearchScope): Promise<void> {
+  if (!online.value) {
+    requestState.value = 'error'
+    errorMessage.value = '当前处于离线状态，请恢复网络后重试。'
+    return
+  }
+  const limit = requestLimit(searchScope)
+  const key = cacheKey(q, searchScope, limit)
+  const cached = readCachedResult(key)
+  if (cached) {
+    resultBundle.value = cached
+    requestState.value = 'refreshing'
+  } else {
+    requestState.value = 'loading'
+  }
+  searchAbort?.abort()
+  const ac = new AbortController()
+  searchAbort = ac
+  slowHintVisible.value = false
+  slowHintTimer = window.setTimeout(() => {
+    if (!ac.signal.aborted && open.value) slowHintVisible.value = true
+  }, networkConstrained.value ? 900 : 650)
+  try {
+    const res = await searchApi.query({ keyword: q, scope: searchScope, limit }, ac.signal)
+    if (ac.signal.aborted || normalizedKeyword.value !== q || scope.value !== searchScope) return
+    const body = parseV1GlobalSearchResponse(res.data)
+    const bundle = body
+      ? mapV1SearchResultsToOverlayBundle(body.results)
+      : emptyGlobalSearchBundle()
+    resultBundle.value = bundle
+    writeCachedResult(key, bundle)
+    activeFlatIndex.value = 0
+    requestState.value = 'success'
+    errorMessage.value = ''
+  } catch {
+    if (ac.signal.aborted) return
+    if (!cached) resultBundle.value = emptyGlobalSearchBundle()
+    requestState.value = 'error'
+    errorMessage.value = navigator.onLine
+      ? '服务响应失败，已有结果不会被清空。'
+      : '网络已断开，请恢复后重试。'
+  } finally {
+    if (!ac.signal.aborted) {
+      if (slowHintTimer !== undefined) {
+        window.clearTimeout(slowHintTimer)
+        slowHintTimer = undefined
+      }
+      slowHintVisible.value = false
+    }
+  }
+}
+
+function scheduleSearch(): void {
+  const q = normalizedKeyword.value
+  if (!open.value || !q || Array.from(q).length < 2) {
     clearSearchTimers()
     searchAbort?.abort()
     searchAbort = undefined
     resultBundle.value = emptyGlobalSearchBundle()
     slowHintVisible.value = false
+    errorMessage.value = ''
+    requestState.value = 'idle'
     return
   }
   clearSearchTimers()
   searchAbort?.abort()
-  searchAbort = new AbortController()
-  const ac = searchAbort
-  slowHintVisible.value = false
-  slowHintTimer = window.setTimeout(() => {
-    if (open.value && keyword.value.trim()) slowHintVisible.value = true
-  }, 600)
-  debounceTimer = window.setTimeout(async () => {
-    const q = keyword.value.trim()
-    const sc = scope.value
-    try {
-      const res = await searchApi.query({ keyword: q, scope: sc }, ac.signal)
-      if (ac.signal.aborted) return
-      const body = parseV1GlobalSearchResponse(res.data)
-      resultBundle.value = body
-        ? mapV1SearchResultsToOverlayBundle(body.results)
-        : emptyGlobalSearchBundle()
-      activeFlatIndex.value = 0
-    } catch {
-      if (ac.signal.aborted) return
-      resultBundle.value = emptyGlobalSearchBundle()
-    } finally {
-      if (!ac.signal.aborted) {
-        if (slowHintTimer !== undefined) {
-          window.clearTimeout(slowHintTimer)
-          slowHintTimer = undefined
-        }
-        slowHintVisible.value = false
-      }
-    }
-  }, 300)
-})
+  requestState.value = 'debouncing'
+  errorMessage.value = ''
+  const qAtSchedule = q
+  const scopeAtSchedule = scope.value
+  debounceTimer = window.setTimeout(
+    () => void performSearch(qAtSchedule, scopeAtSchedule),
+    networkConstrained.value ? CONSTRAINED_DEBOUNCE_MS : FAST_DEBOUNCE_MS,
+  )
+}
 
-watch([keyword, scope, open], () => {
-  clearPredictionTimer()
-  predictionAbort?.abort()
-  predictionAbort = undefined
-  if (!open.value) {
-    predictionSuggestions.value = []
-    return
-  }
-  predictionSuggestions.value = []
-  const ac = new AbortController()
-  predictionAbort = ac
-  predictionTimer = window.setTimeout(async () => {
-    try {
-      const bundle = await predictionsApi.search(
-        { keyword: keyword.value.trim(), scope: scope.value, limit: 6 },
-        ac.signal,
-      )
-      if (ac.signal.aborted) return
-      predictionSuggestions.value = bundle.suggestions
-    } catch {
-      if (!ac.signal.aborted) predictionSuggestions.value = []
-    }
-  }, 250)
-})
+watch([keyword, scope, open, networkConstrained], scheduleSearch)
+
+function retrySearch(): void {
+  clearSearchTimers()
+  syncNetworkProfile()
+  const q = normalizedKeyword.value
+  if (q && Array.from(q).length >= 2) void performSearch(q, scope.value)
+}
 
 function goToScope(s: Exclude<V1GlobalSearchScope, 'all'>): void {
   scope.value = s
@@ -344,7 +452,7 @@ function highlight(text: string): string {
   for (const match of text.matchAll(re)) {
     const idx = match.index ?? 0
     out += escapeHtml(text.slice(last, idx))
-    out += `<mark class="bg-amber-100">${escapeHtml(match[0])}</mark>`
+    out += `<mark class="bg-[rgb(var(--yb-warning-highlight))]">${escapeHtml(match[0])}</mark>`
     last = idx + match[0].length
   }
   out += escapeHtml(text.slice(last))
@@ -357,37 +465,19 @@ function isNavigable(groupKey: string): boolean {
 
 function goResult(result: GlobalSearchOverlayHit, groupKey: string): void {
   if (!isNavigable(groupKey)) return
-  if (groupKey === 'tasks') {
-    void router.push(`/tasks/${result.id}`)
-  } else if (groupKey === 'assets') {
-    void router.push(`/asset-center/${result.id}`)
-  }
+  const path = groupKey === 'tasks' ? '/tasks/' + result.id : '/asset-center/' + result.id
+  if (oaEnabled) void router.push({ path, query: { globalFrom: router.currentRoute.value.fullPath } })
+  else void router.push(path)
   close()
 }
 
-function goPrediction(item: PredictionSuggestion): void {
-  const targetID = String(item.target_id ?? '').trim()
-  switch (item.target_type) {
-    case 'task':
-      if (targetID) void router.push(`/tasks/${targetID}`)
-      break
-    case 'asset':
-      if (targetID) void router.push(`/asset-center/${targetID}`)
-      break
-    case 'task_center':
-      void router.push('/tasks')
-      break
-    case 'data_center':
-      void router.push('/data-center')
-      break
-    case 'logs':
-      void router.push('/data-center')
-      break
-    default:
-      if (item.action_type === 'open_task' && targetID) void router.push(`/tasks/${targetID}`)
-      else if (item.action_type === 'open_asset' && targetID) void router.push(`/asset-center/${targetID}`)
-      else return
-  }
+const orderCandidate = computed(() => canOA('orders.view') && /^[a-zA-Z0-9][a-zA-Z0-9_-]{5,127}$/.test(normalizedKeyword.value))
+function openOrderSearch() {
+  const to = dateInChina()
+  const start = new Date(to + 'T12:00:00Z')
+  start.setUTCDate(start.getUTCDate() - 29)
+  const from = [start.toISOString().slice(0, 10), '2026-06-01'].sort()[1]
+  void router.push({ path: '/operations/orders/detail', query: { from, to, online_order_no: normalizedKeyword.value } })
   close()
 }
 
@@ -411,10 +501,15 @@ function onKeydown(event: KeyboardEvent): void {
     event.preventDefault()
     activeFlatIndex.value = Math.max(activeFlatIndex.value - 1, 0)
   }
-  if (event.key === 'Enter') {
+  if (event.key === 'Enter' && event.target === inputRef.value && !event.isComposing) {
+    const page = matchingPages.value.find(candidate => candidate.label === normalizedKeyword.value)
+    if (page) { event.preventDefault(); void router.push(page.path); close(); return }
     const item = flatResults.value[activeFlatIndex.value]
     if (item) {
       goResult(item.result, item.groupKey)
+    } else if (orderCandidate.value && event.target === inputRef.value && !event.isComposing) {
+      event.preventDefault()
+      openOrderSearch()
     }
   }
 }
@@ -425,178 +520,179 @@ watch(open, async (value) => {
   inputRef.value?.focus()
 })
 
-onMounted(() => window.addEventListener('keydown', onKeydown))
+function onOnlineStateChange(): void {
+  const wasOffline = !online.value
+  syncNetworkProfile()
+  if (wasOffline && online.value && open.value && normalizedKeyword.value.length >= 2) {
+    retrySearch()
+  }
+}
+
+onMounted(() => {
+  syncNetworkProfile()
+  window.addEventListener('keydown', onKeydown)
+  window.addEventListener('online', onOnlineStateChange)
+  window.addEventListener('offline', onOnlineStateChange)
+  ;(navigator as NavigatorWithConnection).connection?.addEventListener('change', syncNetworkProfile)
+})
 onUnmounted(() => {
   window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('online', onOnlineStateChange)
+  window.removeEventListener('offline', onOnlineStateChange)
+  ;(navigator as NavigatorWithConnection).connection?.removeEventListener('change', syncNetworkProfile)
   clearSearchTimers()
-  clearPredictionTimer()
   searchAbort?.abort()
-  predictionAbort?.abort()
 })
 </script>
 
 <style scoped>
-.fixed.inset-0 {
-  z-index: 7000 !important;
-  background: rgba(15, 23, 42, 0.16) !important;
+.global-search-overlay.fixed.inset-0 {
+  z-index: 7000;
+  background: rgb(var(--yb-shadow) / 0.16);
 }
 
-.mx-auto.max-w-4xl {
-  border-color: #e5e7eb !important;
-  background: #ffffff !important;
-  box-shadow: 0 24px 48px -18px rgba(15, 23, 42, 0.18) !important;
+.search-state-card {
+  display: flex;
+  min-height: 5rem;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  border: 1px solid var(--v1-border);
+  border-radius: 0.75rem;
+  background: var(--v1-bg-surface-soft);
+  padding: 1rem;
+  color: var(--v1-text-secondary);
+  font-size: 0.82rem;
 }
 
-input {
-  border-color: #e5e7eb !important;
-  background: #f9fafb !important;
-  color: #111827 !important;
+.search-state-card strong {
+  display: block;
+  color: var(--v1-text-primary);
 }
 
-input::placeholder {
-  color: #9ca3af !important;
+.search-state-card p {
+  margin: 0.2rem 0 0;
 }
 
-button {
-  border: 1px solid #e5e7eb;
-  color: #374151 !important;
+.search-state-card button {
+  flex: none;
+  border: 1px solid var(--v1-border);
+  border-radius: 0.55rem;
+  background: rgb(var(--yb-surface));
+  padding: 0.45rem 0.8rem;
+  color: var(--v1-text-primary);
+  font-weight: 700;
 }
 
-.global-prediction-section {
-  background:
-    linear-gradient(120deg, rgba(37, 99, 235, 0.08), rgba(14, 165, 233, 0.08), rgba(37, 99, 235, 0.08)),
-    #f0f9ff !important;
-  background-size: 220% 100% !important;
-  animation: global-stream-panel 8s linear infinite;
+.search-state-card--error {
+  border-color: rgb(var(--yb-danger) / 0.3);
+  background: rgb(var(--yb-danger-soft));
 }
 
-.prediction-card {
-  position: relative;
+.search-skeleton {
   display: grid;
-  gap: 0.25rem;
-  min-height: 5.25rem;
-  padding: 0.625rem 0.75rem;
-  overflow: hidden;
-  border: 1px solid #bae6fd;
-  border-radius: 0.5rem;
-  background: #ffffff;
-  text-align: left;
-  transition: transform 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
-  animation: global-card-enter 420ms ease both;
+  gap: 0.55rem;
+  border: 1px solid var(--v1-border);
+  border-radius: 0.75rem;
+  padding: 0.9rem;
 }
 
-.prediction-card:hover {
-  transform: translateY(-2px);
-  border-color: #7dd3fc;
-  box-shadow: 0 14px 28px -22px rgba(2, 132, 199, 0.8);
+.search-skeleton-row {
+  display: grid;
+  gap: 0.35rem;
 }
 
-.prediction-card::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background: linear-gradient(110deg, transparent 0%, rgba(14, 165, 233, 0.14) 42%, transparent 72%);
-  transform: translateX(-120%);
-  transition: transform 650ms ease;
-}
-
-.prediction-card:hover::after {
-  transform: translateX(120%);
-}
-
-.prediction-card strong {
-  color: #0f172a;
-  font-size: 0.8125rem;
-  line-height: 1.3;
-}
-
-.prediction-card small {
-  color: #475569;
-  font-size: 0.75rem;
-  line-height: 1.35;
-}
-
-.prediction-card em,
-.prediction-source {
-  width: max-content;
-  max-width: 100%;
+.search-skeleton-row span {
+  height: 0.72rem;
   border-radius: 999px;
-  font-style: normal;
-  font-size: 0.6875rem;
-  line-height: 1.2;
+  background: linear-gradient(
+    90deg,
+    rgb(var(--yb-surface-muted)),
+    rgb(var(--yb-surface)),
+    rgb(var(--yb-surface-muted))
+  );
+  background-size: 220% 100%;
+  animation: search-skeleton-shimmer 1.2s ease-in-out infinite;
 }
 
-.prediction-source {
-  color: #0369a1;
+.search-skeleton-row span:first-child {
+  width: min(65%, 25rem);
 }
 
-.prediction-card em {
-  margin-top: 0.125rem;
-  padding: 0.125rem 0.45rem;
-  background: #eff6ff;
-  color: #1d4ed8;
+.search-skeleton-row span:last-child {
+  width: min(42%, 17rem);
 }
 
-@keyframes global-stream-panel {
-  from { background-position: 0% 50%; }
-  to { background-position: 220% 50%; }
-}
-
-@keyframes global-card-enter {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
+@keyframes search-skeleton-shimmer {
   to {
-    opacity: 1;
-    transform: translateY(0);
+    background-position: -220% 0;
   }
-}
-
-section {
-  border-color: #e5e7eb !important;
-  background: #f9fafb !important;
-}
-
-p,
-div,
-span {
-  color: #374151;
-}
-
-.bg-white,
-.hover\:bg-white\/70:hover {
-  background: #ffffff !important;
-}
-
-.shadow-sm {
-  box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.12) !important;
-}
-
-.bg-\[var\(--v1-bg-primary\)\] {
-  border-color: #2563eb !important;
-}
-
-.bg-\[var\(--v1-bg-surface-soft\)\] {
-  border-color: #e5e7eb !important;
-}
-
-:deep(mark) {
-  border-radius: 0.25rem;
-  background: #dbeafe !important;
-  color: #1e3a8a !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .global-prediction-section,
-  .prediction-card {
-    animation: none !important;
-  }
-
-  .prediction-card,
-  .prediction-card::after {
-    transition: none !important;
+  .search-skeleton-row span {
+    animation: none;
   }
 }
+
+.global-search-panel.mx-auto.max-w-4xl {
+  border-color: rgb(var(--yb-border));
+  background: rgb(var(--yb-surface));
+  box-shadow: 0 24px 48px -18px rgb(var(--yb-shadow) / 0.18);
+}
+
+.global-search-panel input {
+  border-color: rgb(var(--yb-border));
+  background: rgb(var(--yb-surface-soft));
+  color: rgb(var(--yb-text));
+}
+
+.global-search-panel input:focus,
+.global-search-panel input:focus-visible {
+  border-color: rgb(var(--yb-border));
+  box-shadow: none;
+}
+
+:global(#app .global-search-panel input:focus),
+:global(#app .global-search-panel input:focus-visible) {
+  border-color: rgb(var(--yb-border));
+}
+
+.global-search-panel input::placeholder {
+  color: rgb(var(--yb-text-faint));
+}
+
+.global-search-panel button {
+  border: 1px solid rgb(var(--yb-border));
+  color: rgb(var(--yb-text-body));
+}
+
+.global-search-panel section {
+  border-color: rgb(var(--yb-border));
+  background: rgb(var(--yb-surface-soft));
+}
+
+.global-search-panel p,
+.global-search-panel div,
+.global-search-panel span {
+  color: rgb(var(--yb-text-body));
+}
+
+.global-search-panel .shadow-sm {
+  box-shadow: 0 0 0 1px rgb(var(--yb-brand) / 0.12);
+}
+
+.global-search-panel :deep(mark) {
+  border-radius: 0.25rem;
+  background: rgb(var(--yb-brand-subtle));
+  color: rgb(var(--yb-brand-context-strong));
+}
+
+.order-lookup { margin-top: 8px; padding: 4px 12px; min-height: 32px; color: var(--oa-accent); background: rgb(var(--yb-brand-soft)); border-radius: 6px; }
+
+.oa-page-jumps { display: grid; gap: 8px; padding-block: 12px; }
+.oa-page-jumps > strong { color: var(--oa-secondary); font-size: 12px; }
+.oa-page-jumps > div { display: flex; flex-wrap: wrap; gap: 4px 8px; }
+.oa-page-jumps a { display: inline-flex; align-items: center; padding: 4px 8px; min-height: 32px; border: 1px solid var(--oa-line); border-radius: 6px; color: var(--oa-ink); }
+.oa-page-jumps a:hover,.oa-page-jumps a:focus-visible { color: var(--oa-accent); background: rgb(var(--yb-brand-soft)); }
 </style>

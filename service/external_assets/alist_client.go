@@ -61,11 +61,12 @@ func (c *BFFClient) Enabled() bool {
 }
 
 type AListSearchItem struct {
-	Parent string `json:"parent"`
-	Name   string `json:"name"`
-	IsDir  bool   `json:"is_dir"`
-	Size   int64  `json:"size"`
-	Type   int    `json:"type"`
+	Parent   string    `json:"parent"`
+	Name     string    `json:"name"`
+	IsDir    bool      `json:"is_dir"`
+	Size     int64     `json:"size"`
+	Type     int       `json:"type"`
+	Modified time.Time `json:"modified"`
 }
 
 type AListSearchResponse struct {
@@ -140,10 +141,11 @@ func (c *AListClient) List(ctx context.Context, parent string, page, perPage int
 		Message string `json:"message"`
 		Data    struct {
 			Content []struct {
-				Name  string `json:"name"`
-				IsDir bool   `json:"is_dir"`
-				Size  int64  `json:"size"`
-				Type  int    `json:"type"`
+				Name     string    `json:"name"`
+				IsDir    bool      `json:"is_dir"`
+				Size     int64     `json:"size"`
+				Type     int       `json:"type"`
+				Modified time.Time `json:"modified"`
 			} `json:"content"`
 			Total int64 `json:"total"`
 		} `json:"data"`
@@ -167,11 +169,12 @@ func (c *AListClient) List(ctx context.Context, parent string, page, perPage int
 			continue
 		}
 		items = append(items, AListSearchItem{
-			Parent: parent,
-			Name:   name,
-			IsDir:  item.IsDir,
-			Size:   item.Size,
-			Type:   item.Type,
+			Parent:   parent,
+			Name:     name,
+			IsDir:    item.IsDir,
+			Size:     item.Size,
+			Type:     item.Type,
+			Modified: item.Modified,
 		})
 	}
 	return &AListListResponse{Content: items, Total: out.Data.Total}, nil
@@ -210,11 +213,12 @@ func (c *BFFClient) Search(ctx context.Context, parent, keyword string, page, pe
 	}
 	var out struct {
 		Items []struct {
-			Parent   string `json:"parent"`
-			Name     string `json:"name"`
-			IsDir    bool   `json:"is_dir"`
-			Size     int64  `json:"size"`
-			FullPath string `json:"full_path"`
+			Parent   string    `json:"parent"`
+			Name     string    `json:"name"`
+			IsDir    bool      `json:"is_dir"`
+			Size     int64     `json:"size"`
+			Modified time.Time `json:"modified"`
+			FullPath string    `json:"full_path"`
 		} `json:"items"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
@@ -223,16 +227,20 @@ func (c *BFFClient) Search(ctx context.Context, parent, keyword string, page, pe
 	items := make([]AListSearchItem, 0, len(out.Items))
 	for _, item := range out.Items {
 		parentPath := cleanAListPath(item.Parent)
-		name := strings.TrimSpace(item.Name)
-		if item.FullPath != "" {
+		name := item.Name
+		if strings.TrimSpace(name) == "" && item.FullPath != "" {
 			parentPath = cleanAListPath(path.Dir(item.FullPath))
 			name = path.Base(item.FullPath)
 		}
+		if strings.TrimSpace(name) == "" {
+			continue
+		}
 		items = append(items, AListSearchItem{
-			Parent: parentPath,
-			Name:   name,
-			IsDir:  item.IsDir,
-			Size:   item.Size,
+			Parent:   parentPath,
+			Name:     name,
+			IsDir:    item.IsDir,
+			Size:     item.Size,
+			Modified: item.Modified,
 		})
 	}
 	return &AListSearchResponse{Content: items, Total: int64(len(items))}, nil
@@ -293,6 +301,40 @@ func (c *BFFClient) DirectURL(ctx context.Context, filePath string, inline bool)
 	return "", fmt.Errorf("external asset bff direct link unavailable: status=%d body=%s", resp.StatusCode, strings.TrimSpace(string(raw)))
 }
 
+func (c *BFFClient) FetchAvailable(ctx context.Context, filePath string) (bool, error) {
+	if !c.Enabled() {
+		return false, fmt.Errorf("external asset bff is not configured")
+	}
+	q := url.Values{}
+	q.Set("path", cleanAListPath(filePath))
+	q.Set("proxy", "0")
+	client := *c.httpClient
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/fetch?"+q.Encode(), nil)
+	if err != nil {
+		return false, err
+	}
+	req.Header.Set("Range", "bytes=0-0")
+	resp, err := client.Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	switch {
+	case resp.StatusCode >= 200 && resp.StatusCode < 300:
+		return true, nil
+	case resp.StatusCode == http.StatusFound || resp.StatusCode == http.StatusTemporaryRedirect || resp.StatusCode == http.StatusSeeOther || resp.StatusCode == http.StatusPermanentRedirect:
+		return strings.TrimSpace(resp.Header.Get("Location")) != "", nil
+	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone:
+		return false, nil
+	default:
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return false, fmt.Errorf("external asset bff fetch probe status=%d body=%s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+}
+
 func (c *BFFClient) BrowserFetchURL(filePath string, inline bool, proxy bool) string {
 	if !c.Enabled() || strings.TrimSpace(c.browserBaseURL) == "" {
 		return ""
@@ -326,16 +368,43 @@ func (c *BFFClient) OpenFetch(ctx context.Context, filePath string, inline bool)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	for attempt := 1; attempt <= 4; attempt++ {
+		resp, err := client.Do(req.Clone(ctx))
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			return resp.Body, nil
+		}
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
 		_ = resp.Body.Close()
-		return nil, fmt.Errorf("external asset bff fetch status=%d body=%s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		if attempt == 4 || (resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode != http.StatusServiceUnavailable) {
+			return nil, fmt.Errorf("external asset bff fetch status=%d body=%s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		}
+		wait := bffFetchRetryDelay(raw)
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
 	}
-	return resp.Body, nil
+	return nil, fmt.Errorf("external asset bff fetch retries exhausted")
+}
+
+func bffFetchRetryDelay(raw []byte) time.Duration {
+	var payload struct {
+		RetryAfterMS int64 `json:"retry_after_ms"`
+	}
+	if json.Unmarshal(raw, &payload) == nil && payload.RetryAfterMS > 0 {
+		wait := time.Duration(payload.RetryAfterMS) * time.Millisecond
+		if wait > 15*time.Second {
+			return 15 * time.Second
+		}
+		return wait
+	}
+	return 2 * time.Second
 }
 
 func (c *AListClient) OpenRawURL(ctx context.Context, rawURL string) (io.ReadCloser, error) {
@@ -421,8 +490,8 @@ func (c *BFFClient) IsBFFURL(raw string) bool {
 
 func joinAListPath(parent, name string) string {
 	parent = cleanAListPath(parent)
-	name = strings.TrimSpace(name)
-	if name == "" {
+	name = strings.ReplaceAll(name, "\\", "/")
+	if strings.TrimSpace(name) == "" {
 		return parent
 	}
 	return path.Join(parent, name)

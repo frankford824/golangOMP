@@ -38,11 +38,6 @@ func TestFieldsAlignWithValidateBatchTaskCreateRequest(t *testing.T) {
 	}{
 		{domain.TaskTypeNewProductDevelopment, "product_name"},
 		{domain.TaskTypeNewProductDevelopment, "design_requirement"},
-		{domain.TaskTypePurchaseTask, "product_name"},
-		{domain.TaskTypePurchaseTask, "category_code"},
-		{domain.TaskTypePurchaseTask, "cost_price_mode"},
-		{domain.TaskTypePurchaseTask, "quantity"},
-		{domain.TaskTypePurchaseTask, "base_sale_price"},
 	}
 	for _, tc := range cases {
 		t.Run(string(tc.taskType)+"/"+tc.fieldKey, func(t *testing.T) {
@@ -61,7 +56,7 @@ func TestFieldsAlignWithValidateBatchTaskCreateRequest(t *testing.T) {
 }
 
 func TestViolationCodeDictionaryAligns(t *testing.T) {
-	for _, taskType := range []domain.TaskType{domain.TaskTypeNewProductDevelopment, domain.TaskTypePurchaseTask} {
+	for _, taskType := range []domain.TaskType{domain.TaskTypeNewProductDevelopment} {
 		fields, _ := FieldsForTaskType(taskType)
 		for _, field := range fields {
 			if field.Required && field.ViolationCodes.Missing != "missing_required_field" {
@@ -81,8 +76,11 @@ func TestTemplateGenerateNPD(t *testing.T) {
 	assertTemplateHeaders(t, domain.TaskTypeNewProductDevelopment)
 }
 
-func TestTemplateGeneratePT(t *testing.T) {
-	assertTemplateHeaders(t, domain.TaskTypePurchaseTask)
+func TestTemplateRejectsRetiredPurchaseTask(t *testing.T) {
+	_, appErr := NewTemplateService().Generate(t.Context(), domain.TaskTypePurchaseTask)
+	if appErr == nil || appErr.Code != domain.ErrCodeInvalidRequest {
+		t.Fatalf("Generate appErr = %#v, want invalid request", appErr)
+	}
 }
 
 func TestParseExcelSupportsTemplateReferenceColumns(t *testing.T) {
@@ -172,8 +170,32 @@ func TestParseExcelUploadsEmbeddedReferenceImagesAndValidatesIID(t *testing.T) {
 	}
 }
 
-func TestParseExcelAssignsReferenceImageByVisualCenterRow(t *testing.T) {
-	content := testWorkbookWithImageCenteredInNextRow(t)
+func TestParseExcelAssignsTemplateReferenceImageByAnchorRow(t *testing.T) {
+	content := testWorkbookWithImageCenteredInNextRow(t, "D2")
+	uploader := &parseReferenceUploaderStub{}
+	result, appErr := NewParseServiceWithDependencies(uploader, nil).Parse(t.Context(), domain.TaskTypeNewProductDevelopment, bytes.NewReader(content), WithActorID(42))
+	if appErr != nil {
+		t.Fatalf("Parse appErr = %v", appErr)
+	}
+	if len(result.Violations) != 0 {
+		t.Fatalf("violations = %+v, want none", result.Violations)
+	}
+	if len(result.Preview) != 2 {
+		t.Fatalf("preview len = %d, want 2", len(result.Preview))
+	}
+	if len(result.Preview[0].ReferenceFileRefs) != 1 {
+		t.Fatalf("row 2 reference_file_refs = %+v, want 1", result.Preview[0].ReferenceFileRefs)
+	}
+	if len(result.Preview[1].ReferenceFileRefs) != 0 {
+		t.Fatalf("row 3 reference_file_refs = %+v, want none", result.Preview[1].ReferenceFileRefs)
+	}
+	if len(uploader.filenames) != 1 || uploader.filenames[0] != "batch-row-2-reference-1.png" {
+		t.Fatalf("uploaded filenames = %+v, want batch-row-2-reference-1.png", uploader.filenames)
+	}
+}
+
+func TestParseExcelAssignsNonReferenceImageByVisualCenterRow(t *testing.T) {
+	content := testWorkbookWithImageCenteredInNextRow(t, "C2")
 	uploader := &parseReferenceUploaderStub{}
 	result, appErr := NewParseServiceWithDependencies(uploader, nil).Parse(t.Context(), domain.TaskTypeNewProductDevelopment, bytes.NewReader(content), WithActorID(42))
 	if appErr != nil {
@@ -481,7 +503,7 @@ func testWorkbookWithImage(t *testing.T, iid string) []byte {
 	return buf.Bytes()
 }
 
-func testWorkbookWithImageCenteredInNextRow(t *testing.T) []byte {
+func testWorkbookWithImageCenteredInNextRow(t *testing.T, cell string) []byte {
 	t.Helper()
 	fields, _ := FieldsForTaskType(domain.TaskTypeNewProductDevelopment)
 	f := excelize.NewFile()
@@ -500,7 +522,7 @@ func testWorkbookWithImageCenteredInNextRow(t *testing.T) []byte {
 			_ = f.SetCellValue(itemsSheet, cell, values[field.Key])
 		}
 	}
-	if err := f.AddPictureFromBytes(itemsSheet, "D2", &excelize.Picture{
+	if err := f.AddPictureFromBytes(itemsSheet, cell, &excelize.Picture{
 		Extension: ".png",
 		File:      solidPNG(20, 20),
 		Format: &excelize.GraphicOptions{
@@ -671,28 +693,15 @@ func testWorkbookWithDualIIDColumns(t *testing.T, primaryIID string, legacyIID s
 	return buf.Bytes()
 }
 
-func validRowValues(taskType domain.TaskType, idx int) map[string]string {
-	values := map[string]string{
+func validRowValues(_ domain.TaskType, idx int) map[string]string {
+	return map[string]string{
 		"product_name":       "产品" + strconv.Itoa(idx),
 		"design_requirement": "出单画图",
 	}
-	if taskType == domain.TaskTypePurchaseTask {
-		values = map[string]string{
-			"product_name":    "采购产品",
-			"category_code":   "CAT",
-			"cost_price_mode": string(domain.CostPriceModeManual),
-			"quantity":        "2",
-			"base_sale_price": "10.5",
-			"purchase_sku":    "PT-SKU-" + strconv.Itoa(idx),
-			"variant_json":    `{"idx":` + strconv.Itoa(idx) + `}`,
-		}
-	}
-	return values
 }
 
 func hasViolation(violations []ParseViolation, fieldKey string, code string) bool {
 	fields, _ := FieldsForTaskType(domain.TaskTypeNewProductDevelopment)
-	fields = append(fields, ptFields...)
 	columns := map[string]bool{}
 	for _, field := range fields {
 		if field.Key == fieldKey {

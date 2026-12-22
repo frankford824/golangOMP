@@ -1,33 +1,38 @@
 <template>
-  <section class="space-y-4">
-    <div class="rounded-xl border border-[var(--v1-border)] bg-white p-4">
+  <section class="space-y-4" :class="{ 'task-center-drafts': taskCenterSource }">
+    <OAPageReturn v-if="oaEnabled && !taskCenterSource" to="/me">返回个人中心</OAPageReturn>
+    <div class="rounded-xl border border-[var(--v1-border)] bg-[rgb(var(--yb-surface))] p-4">
       <div class="flex items-center justify-between gap-2">
         <div>
-          <h1 class="text-base font-semibold text-[var(--v1-text-primary)]">任务草稿</h1>
-          <p class="mt-1 text-xs text-[var(--v1-text-secondary)]">
+          <component :is="taskCenterSource ? 'h2' : 'h1'" :class="{ 'oa-draft-title': oaEnabled }" class="text-base font-semibold text-[var(--v1-text-primary)]">{{ taskCenterSource ? '草稿箱' : '任务草稿' }}</component>
+          <p v-if="canUseDrafts" class="mt-1 text-xs text-[var(--v1-text-secondary)]">
             管理当前账号的未提交草稿（最多 20 条，7 天过期）。
           </p>
         </div>
-        <div class="flex items-center gap-2">
+        <DesktopSlot v-if="canUseDrafts" target="actions">
+        <div class="oa-actions flex items-center gap-2">
           <button
             type="button"
-            class="rounded border border-[var(--v1-border)] bg-white px-3 py-1 text-xs text-[var(--v1-text-secondary)]"
+            class="inline-flex min-h-9 items-center justify-center rounded border border-[var(--v1-border)] bg-[rgb(var(--yb-surface))] px-3 text-xs text-[var(--v1-text-secondary)]"
             :disabled="loading"
             @click="loadDrafts"
           >
             {{ loading ? '刷新中...' : '刷新' }}
           </button>
           <router-link
-            class="rounded bg-[var(--v1-bg-primary)] px-3 py-1 text-xs text-white"
-            to="/tasks/create?create=1"
+            class="inline-flex min-h-9 items-center justify-center rounded bg-[var(--v1-bg-primary)] px-3 text-xs text-[rgb(var(--yb-text-inverse))]"
+            :class="{ 'oa-button-primary': oaEnabled }"
+            :to="composeLocation()"
           >
             创建任务
           </router-link>
         </div>
+        </DesktopSlot>
       </div>
     </div>
 
-    <AsyncStateWrapper
+    <p v-if="!canUseDrafts" role="status">当前账号没有创建任务权限，无法使用任务草稿。</p>
+    <AsyncStateWrapper v-else
       :loading="loading"
       :error="errorMessage"
       :empty="!loading && !errorMessage && drafts.length === 0"
@@ -36,20 +41,22 @@
       error-title="草稿加载失败"
       @retry="loadDrafts"
     >
-      <div class="space-y-3">
+      <component v-for="group in draftGroups" :key="group.expired ? 'expired' : 'active'" :is="group.expired ? 'details' : 'div'" class="space-y-3">
+        <summary v-if="group.expired" class="expired-summary">已过期（{{ group.items.length }}）</summary>
         <article
-          v-for="draft in drafts"
+          v-for="draft in group.items"
           :key="draft.id"
-          class="rounded-xl border border-[var(--v1-border)] bg-white p-4"
+          :class="{ 'expired-draft': group.expired }"
+          class="rounded-xl border border-[var(--v1-border)] bg-[rgb(var(--yb-surface))] p-4"
         >
           <div class="flex items-start justify-between gap-3">
             <div class="min-w-0">
               <p class="text-sm font-semibold text-[var(--v1-text-primary)]">
-                {{ taskTypeLabel(draft.task_type) }}
+                {{ draftLabel(draft) }}
                 <span class="ml-2 text-xs font-normal text-[var(--v1-text-secondary)]">#{{ draft.id }}</span>
               </p>
               <p class="mt-1 text-xs text-[var(--v1-text-secondary)]">
-                SKU：{{ pickFormValue(draft, 'sku') || '-' }} · 产品：{{ pickFormValue(draft, 'productName') || '-' }}
+                SKU：{{ pickFormValue(draft, 'sku') || (oaEnabled ? '—' : '-') }} · 产品：{{ pickFormValue(draft, 'productName') || (oaEnabled ? '—' : '-') }}
               </p>
               <p class="mt-1 text-xs text-[var(--v1-text-secondary)]">
                 更新于：{{ displayTime(draft.updated_at || draft.created_at) }}
@@ -58,14 +65,15 @@
             </div>
             <div class="flex shrink-0 items-center gap-2">
               <router-link
-                class="rounded border border-[var(--v1-border)] px-2 py-1 text-xs text-[var(--v1-text-secondary)]"
-                :to="`/tasks/create?create=1&draft_id=${encodeURIComponent(draft.id)}`"
+                v-if="!group.expired"
+                class="inline-flex min-h-8 items-center justify-center rounded border border-[var(--v1-border)] px-2 text-xs text-[var(--v1-text-secondary)]"
+                :to="composeLocation(draft.id)"
               >
-                前往创建
+                继续编辑
               </router-link>
               <button
                 type="button"
-                class="rounded border border-red-200 px-2 py-1 text-xs text-red-600"
+                class="inline-flex min-h-8 items-center justify-center rounded border border-[rgb(var(--yb-danger-border))] px-2 text-xs text-[rgb(var(--yb-danger))]"
                 :disabled="deletingId === draft.id"
                 @click="removeDraft(draft.id)"
               >
@@ -77,14 +85,19 @@
             备注：{{ pickFormValue(draft, 'note') || pickFormValue(draft, 'designRequirement') || '—' }}
           </p>
         </article>
-      </div>
+      </component>
     </AsyncStateWrapper>
   </section>
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+import { oaEnabled } from '@/oa/access'
+import DesktopSlot from '@/oa/components/DesktopSlot.vue'
+import { usePermissionsStore } from '@/stores/permissions'
+import OAPageReturn from '@/oa/components/OAPageReturn.vue'
 import AsyncStateWrapper from '@/components/base/AsyncStateWrapper.vue'
+import { COMPOSE_INTENT_META, type ComposeIntent } from '@/domain/unified-task-compose'
 import { useTaskDraft } from '@/composables/useTaskDraft'
 import { resolveApiUserMessage } from '@/utils/api-message-zh'
 import { formatDateTimeBeijing } from '@/utils/date'
@@ -98,7 +111,30 @@ interface DraftLike {
   expires_at?: string
 }
 
+const props = defineProps<{ taskCenterSource?: string }>()
+const permissions = usePermissionsStore()
+const canUseDrafts = computed(() => !oaEnabled || permissions.hasAction('task.create'))
+
+function composeLocation(draftId?: string) {
+  return {
+    name: 'TaskCreate',
+    query: { create: '1', draft_id: draftId, taskFrom: props.taskCenterSource || '/me/task-drafts' },
+  }
+}
+
 const { drafts, load, remove } = useTaskDraft()
+const draftGroups = computed(() => {
+  if (!oaEnabled) return [{ expired: false, items: drafts.value }]
+  const current = []
+  const expired = []
+  const now = Date.now()
+  for (const draft of drafts.value) {
+    if (draft.expires_at && Date.parse(draft.expires_at) <= now) expired.push(draft)
+    else current.push(draft)
+  }
+  return [{ expired: false, items: current }, { expired: true, items: expired }].filter((group) => group.items.length)
+})
+const oaDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
 const loading = ref(false)
 const deletingId = ref('')
 const errorMessage = ref('')
@@ -106,20 +142,30 @@ const errorMessage = ref('')
 const TASK_TYPE_LABELS: Record<string, string> = {
   ORIGINAL_PRODUCT_DEV: '原款开发',
   NEW_PRODUCT_DEV: '新款开发',
-  PURCHASE_TASK: '采购任务',
+  SKU_PLANNING: '策划 SKU',
   RETOUCH_TASK: 'P 图任务',
 }
 
-function taskTypeLabel(taskType: string): string {
-  return TASK_TYPE_LABELS[taskType] ?? taskType ?? '未命名草稿'
+function draftLabel(draft: DraftLike): string {
+  if (draft.task_type === 'unified_task_compose') {
+    return COMPOSE_INTENT_META[draft.payload.intent as ComposeIntent]?.title ?? '任务草稿'
+  }
+  return (TASK_TYPE_LABELS[draft.task_type] ?? draft.task_type) || '未命名草稿'
 }
 
 function displayTime(value?: string): string {
-  if (!value) return '-'
+  if (!value) return oaEnabled ? '—' : '-'
+  if (oaEnabled && Number.isFinite(Date.parse(value))) return oaDate.format(new Date(value))
   return formatDateTimeBeijing(value) || value
 }
 
 function pickFormValue(draft: DraftLike, key: string): string {
+  if (draft.task_type === 'unified_task_compose') {
+    const row = Array.isArray(draft.payload.rows) ? draft.payload.rows[0] : undefined
+    const common = draft.payload.common as Record<string, unknown> | undefined
+    const fields = { sku: row?.erp_sku, productName: row?.product_name, note: common?.note, designRequirement: row?.design_requirement }
+    return String(fields[key as keyof typeof fields] ?? '')
+  }
   const form = draft.payload?.form
   if (!form || typeof form !== 'object') return ''
   const raw = (form as Record<string, unknown>)[key]
@@ -128,6 +174,7 @@ function pickFormValue(draft: DraftLike, key: string): string {
 }
 
 async function loadDrafts(): Promise<void> {
+  if (!canUseDrafts.value) return
   loading.value = true
   errorMessage.value = ''
   try {
@@ -154,3 +201,9 @@ async function removeDraft(id: string): Promise<void> {
 
 onMounted(loadDrafts)
 </script>
+
+<style scoped>
+.oa-draft-title { font-size: 18px; font-weight: 600; }
+.expired-summary { cursor: pointer; padding: 12px; color: rgb(var(--yb-text-muted-strong)); }
+.expired-draft { background: rgb(var(--yb-bg-page)); }
+</style>

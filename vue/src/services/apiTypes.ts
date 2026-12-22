@@ -1,6 +1,6 @@
 /**
  * V1 后端 API 数据结构类型定义
- * 对应文档：frontend/V1_API_*.md 与 docs/api/openapi.yaml。
+ * 对应权威合同：仓库根目录 docs/api/openapi.yaml 与 docs/frontend/V1_API_*.md。
  *
  * 此文件仅定义与后端交互的原始 DTO 类型，不包含前端业务逻辑类型。
  * 前端业务类型（Task、PermissionUser 等）保留在 src/domain/types/ 和 src/types/。
@@ -51,7 +51,7 @@ export interface FrontendAccess {
   /** 是否部门管理员 */
   is_department_admin: boolean
   /**
-   * 可选：小组长（设计组长调度等）。未返回时前端无法区分组长与普通成员，仅靠 `design:work` 不够。
+   * 可选：小组长（设计组长调度等）。未返回时前端无法区分组长与普通成员，仅靠 `design.work` 不够。
    */
   is_group_leader?: boolean
 }
@@ -65,6 +65,7 @@ export interface BackendUser {
   name?: string
   real_name?: string
   department: string
+  department_id?: number | null
   team: string
   roles: string[]
   frontend_access: FrontendAccess
@@ -111,9 +112,6 @@ export interface RegisterPayload {
   mobile: string
   phone?: string
   email?: string
-  /** 管理员密钥，可选；若当前接口支持则传此字段注册为部门管理员 */
-  admin_key?: string
-  secret_key?: string
 }
 
 /** PUT /v1/auth/password 请求体 */
@@ -134,9 +132,8 @@ export interface ChangePasswordPayload {
 export interface BackendTaskSummary {
   id: string
   task_no: string
-  workflow: Record<string, unknown>
+  status?: string
   product_selection?: Record<string, unknown>
-  procurement_summary?: Record<string, unknown>
   [key: string]: unknown
 }
 
@@ -157,14 +154,23 @@ export interface FilingStatusResponse {
 
 /** GET /v1/tasks 请求参数 */
 export interface TaskListParams {
+  nodes?: string
+  person_id?: string
+  person_role?: string
+  owner_department_id?: string
+  owner_team_id?: string
+  audit_state?: import('@/domain/types/task').TaskAuditState
+  auditor_id?: string
+  name_only?: boolean
   page?: number
   page_size?: number
   keyword?: string
+  operational_bucket?: 'active_tasks' | 'design_pending' | 'pending_audit' | 'handover' | 'customization_in_progress' | 'overdue' | 'due_today' | 'today_created'
   status?: string
   task_type?: string
-  workflow_lane?: 'normal' | 'customization' | string
+  business_lane?: 'normal' | 'customization' | string
   assignee_id?: string
-  /** v0.9：按设计师筛选列表（与 designer_* 读模型一致） */
+  /** 按设计师筛选列表（与 designer_* 读模型一致）。 */
   designer_id?: string
   /** 定制泳道「未指派美工」：仅 designer_id 为空（勿与 status=PendingAssign 混用） */
   designer_empty?: boolean
@@ -176,6 +182,9 @@ export interface TaskListParams {
   owner_org_team?: string
   /** 按任务创建人用户 id 筛选（OpenAPI：creator_id） */
   creator_id?: string | number
+  /** 按任务创建时间筛选，YYYY-MM-DD；结束日期包含当天。 */
+  date_from?: string
+  date_to?: string
   [key: string]: unknown
 }
 
@@ -224,6 +233,10 @@ export interface TaskDetailResponse {
 export interface CancelRequest {
   reason: string
   force?: boolean
+  confirm_started?: boolean
+  expected_workflow_revision?: number
+  expected_handler_id?: number
+  expected_status?: string
 }
 
 /** POST /v1/tasks/{id}/assign 请求体（后端 designer_id 为 int64） */
@@ -421,6 +434,8 @@ export interface BackendAssetVersion {
 /** 后端资产项 */
 export interface BackendAsset {
   id: string
+  /** 当前资源版本；变化时必须重新挂载预览组件，避免沿用旧版本图片。 */
+  current_version_id?: string | number | null
   /** 统一资源 ID：系统资产为数字字符串，外部资源为 ext-{id}。 */
   resource_id?: string
   /** UI 只展示 system/external 两类来源，避免泄露挂载细节。 */
@@ -440,9 +455,10 @@ export interface BackendAsset {
   previous_asset_id?: string | number | null
   current_asset_id?: string | number | null
   replacement_actor_id?: string | number | null
-  workflow_lane?: 'normal' | 'customization' | string
+  business_lane?: 'normal' | 'customization' | string
   source_department?: string | null
   task_no?: string
+  task_status?: string
   sku_code?: string
   primary_sku_code?: string
   scope_sku_code?: string
@@ -452,6 +468,8 @@ export interface BackendAsset {
   task_creator_name?: string
   created_by_username?: string
   created_by_name?: string
+  uploaded_at?: string
+  task_created_at?: string
   mime_type?: string
   file_name?: string
   original_filename?: string
@@ -464,86 +482,10 @@ export interface BackendAsset {
   rejected_at?: string
   superseded_at?: string
   cleanup_after_at?: string
+  is_archived?: boolean
+  archive_status?: 'active' | 'archived' | string
   versions?: BackendAssetVersion[]
   approved_version?: number
-  warehouse_ready_version?: number
-  [key: string]: unknown
-}
-
-// ─── 定制单（OpenAPI OutsourceOrder，GET /v1/outsource-orders，字段名兼容 outsource_*）────────
-
-export type BackendOutsourceOrderStatus =
-  | 'created'
-  | 'packaged'
-  | 'sent'
-  | 'in_production'
-  | 'returned'
-  | 'reviewing'
-  | 'approved'
-  | 'rejected'
-  | 'closed'
-
-/** 与后端 JSON 对齐；部分字段可能由后端扩展（任务号、SKU 等） */
-export interface BackendOutsourceOrderRaw {
-  id: number
-  outsource_no: string
-  task_id: number
-  vendor_name: string
-  outsource_type: string
-  delivery_requirement?: string
-  settlement_note?: string
-  status: BackendOutsourceOrderStatus | string
-  returned_at?: string | null
-  created_at: string
-  updated_at?: string
-  /** 若后端在列表项中嵌套任务摘要 */
-  task_no?: string
-  sku?: string
-  product_name?: string
-  [key: string]: unknown
-}
-
-export interface OutsourceOrderListQuery {
-  task_id?: number
-  status?: string
-  vendor?: string
-  page?: number
-  page_size?: number
-}
-
-export interface CustomizationJobRaw {
-  id: number | string
-  task_id?: number | string
-  source_asset_id?: number | string | null
-  previous_asset_id?: number | string | null
-  current_asset_id?: number | string | null
-  customization_level_code?: string
-  customization_level_name?: string
-  review_reference_unit_price?: number | null
-  review_reference_weight_factor?: number | null
-  unit_price?: number | null
-  weight_factor?: number | null
-  note?: string
-  customization_review_decision?: 'approved' | 'return_to_designer' | 'reviewer_fixed' | string
-  decision_type?: 'final' | 'effect_preview' | string
-  assigned_operator_id?: number | string | null
-  last_operator_id?: number | string | null
-  replacement_actor_id?: number | string | null
-  replacement_actor_name?: string | null
-  replacement_actor_username?: string | null
-  /**
-   * pricing identity（定价身份），不是权限角色。
-   * 后端可能返回 `employment_type`，也可能返回历史字段 `pricing_worker_type`。
-   */
-  employment_type?: 'full_time' | 'part_time' | string | null
-  pricing_worker_type?: 'full_time' | 'part_time' | string | null
-  workflow_lane?: 'normal' | 'customization' | string
-  source_department?: string | null
-  status?: string
-  warehouse_reject_reason?: string | null
-  warehouse_reject_category?: string | null
-  created_at?: string
-  updated_at?: string
   [key: string]: unknown
 }
 

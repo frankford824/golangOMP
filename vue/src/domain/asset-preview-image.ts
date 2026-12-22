@@ -12,20 +12,38 @@ interface CachedMaterializedPreviewImage {
   refCount: number
   expiresAt: number
   lastUsedAt: number
+  bytes: number
 }
 
 const PREVIEW_BLOB_CACHE_TTL_MS = 2 * 60_000
 const PREVIEW_BLOB_CACHE_MAX_ENTRIES = 160
+const PREVIEW_BLOB_CACHE_MAX_BYTES = 64 * 1024 * 1024
+const PREVIEW_MAX_BYTES = 2 * 1024 * 1024
 const PREVIEW_BLOB_FETCH_CONCURRENCY = 5
 
 let activeBlobFetches = 0
 const blobFetchQueue: Array<() => void> = []
 const materializedCache = new Map<string, CachedMaterializedPreviewImage>()
 const materializedInflight = new Map<string, Promise<CachedMaterializedPreviewImage | undefined>>()
+const materializedGenerationByAsset = new Map<string, number>()
+const materializedCacheKeysByAsset = new Map<string, Set<string>>()
+const materializedAssetByCacheKey = new Map<string, string>()
+let sessionGeneration = 0
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('asset-media-session-reset', () => {
+    sessionGeneration += 1
+    for (const image of materializedCache.values()) if (image.objectUrl) URL.revokeObjectURL(image.objectUrl)
+    materializedCache.clear()
+    materializedInflight.clear()
+    materializedCacheKeysByAsset.clear()
+    materializedAssetByCacheKey.clear()
+  })
+}
 
 export function normalizePreviewAssetId(raw: string | number | null | undefined): string {
   const value = String(raw ?? '').trim()
-  if (!/^\d+$/.test(value)) return ''
+  if (!/^(?:\d+|ext-\d+|external:\d+)$/.test(value)) return ''
   return value
 }
 
@@ -84,30 +102,78 @@ function retainCachedImage(cacheKey: string, cached: CachedMaterializedPreviewIm
   return { displaySrc: cached.displaySrc, objectUrl: cached.objectUrl, cacheKey }
 }
 
-function ensureCachedImage(cacheKey: string, image: CachedMaterializedPreviewImage): CachedMaterializedPreviewImage {
+function registerMaterializedCacheKey(assetId: string, cacheKey: string) {
+  if (!assetId) return
+  let keys = materializedCacheKeysByAsset.get(assetId)
+  if (!keys) {
+    keys = new Set<string>()
+    materializedCacheKeysByAsset.set(assetId, keys)
+  }
+  keys.add(cacheKey)
+  materializedAssetByCacheKey.set(cacheKey, assetId)
+}
+
+function unregisterMaterializedCacheKey(cacheKey: string) {
+  const assetId = materializedAssetByCacheKey.get(cacheKey)
+  if (!assetId) return
+  materializedAssetByCacheKey.delete(cacheKey)
+  const keys = materializedCacheKeysByAsset.get(assetId)
+  keys?.delete(cacheKey)
+  if (keys?.size === 0) materializedCacheKeysByAsset.delete(assetId)
+}
+
+/**
+ * 资源版本替换/删除后，立即丢弃该资产根的 Blob/Object URL 缓存。
+ * generation 同时阻止失效前已发出的请求在稍后完成时重新写回旧图。
+ */
+export function invalidateMaterializedPreviewImagesForAsset(rawAssetId: string | number): void {
+  const assetId = normalizePreviewAssetId(rawAssetId)
+  if (!assetId) return
+  materializedGenerationByAsset.set(assetId, (materializedGenerationByAsset.get(assetId) ?? 0) + 1)
+  const keys = Array.from(materializedCacheKeysByAsset.get(assetId) ?? [])
+  for (const cacheKey of keys) {
+    const cached = materializedCache.get(cacheKey)
+    if (cached?.objectUrl && cached.refCount === 0) URL.revokeObjectURL(cached.objectUrl)
+    materializedCache.delete(cacheKey)
+    materializedInflight.delete(cacheKey)
+    unregisterMaterializedCacheKey(cacheKey)
+  }
+}
+
+function ensureCachedImage(cacheKey: string, image: CachedMaterializedPreviewImage): CachedMaterializedPreviewImage | undefined {
   const cached = materializedCache.get(cacheKey)
   if (cached) return cached
+  evictMaterializedCache(image.bytes)
+  const used = Array.from(materializedCache.values()).reduce((sum, entry) => sum + entry.bytes, 0)
+  if (used + image.bytes > PREVIEW_BLOB_CACHE_MAX_BYTES) {
+    if (image.objectUrl) URL.revokeObjectURL(image.objectUrl)
+    unregisterMaterializedCacheKey(cacheKey)
+    return undefined
+  }
   materializedCache.set(cacheKey, image)
-  evictMaterializedCache()
   return image
 }
 
-function evictMaterializedCache(): void {
+function evictMaterializedCache(reserve = 0): void {
   const now = Date.now()
   for (const [key, cached] of materializedCache) {
     if (cached.refCount === 0 && cached.expiresAt > 0 && cached.expiresAt <= now) {
       if (cached.objectUrl) URL.revokeObjectURL(cached.objectUrl)
       materializedCache.delete(key)
+      unregisterMaterializedCacheKey(key)
     }
   }
-  if (materializedCache.size <= PREVIEW_BLOB_CACHE_MAX_ENTRIES) return
+  let used = Array.from(materializedCache.values()).reduce((sum, entry) => sum + entry.bytes, 0)
+  if (materializedCache.size < PREVIEW_BLOB_CACHE_MAX_ENTRIES && used + reserve <= PREVIEW_BLOB_CACHE_MAX_BYTES) return
   const evictable = Array.from(materializedCache.entries())
     .filter(([, cached]) => cached.refCount === 0)
     .sort((a, b) => a[1].lastUsedAt - b[1].lastUsedAt)
   for (const [key, cached] of evictable) {
-    if (materializedCache.size <= PREVIEW_BLOB_CACHE_MAX_ENTRIES) break
+    if (materializedCache.size < PREVIEW_BLOB_CACHE_MAX_ENTRIES && used + reserve <= PREVIEW_BLOB_CACHE_MAX_BYTES) break
     if (cached.objectUrl) URL.revokeObjectURL(cached.objectUrl)
     materializedCache.delete(key)
+    used -= cached.bytes
+    unregisterMaterializedCacheKey(key)
   }
 }
 
@@ -116,6 +182,7 @@ async function fetchSameOriginPreview(url: string): Promise<CachedMaterializedPr
     const res = await http.get<Blob>(url, { responseType: 'blob' })
     const blob = res.data
     if (!(blob instanceof Blob)) return undefined
+    if (blob.size > PREVIEW_MAX_BYTES) return undefined
     const directImageURL = await extractPreviewDownloadURLFromJSONBlob(blob)
     if (directImageURL) {
       return {
@@ -123,6 +190,7 @@ async function fetchSameOriginPreview(url: string): Promise<CachedMaterializedPr
         refCount: 0,
         expiresAt: 0,
         lastUsedAt: Date.now(),
+        bytes: 0,
       }
     }
     const renderableBlob = await renderablePreviewBlob(blob, url)
@@ -134,6 +202,7 @@ async function fetchSameOriginPreview(url: string): Promise<CachedMaterializedPr
       refCount: 0,
       expiresAt: 0,
       lastUsedAt: Date.now(),
+      bytes: renderableBlob.size,
     }
   })
 }
@@ -236,6 +305,7 @@ async function sniffPreviewImageMimeType(blob: Blob): Promise<string> {
 
 export async function materializePreviewImageUrl(
   raw: string,
+  rawAssetId?: string | number | null,
 ): Promise<MaterializedPreviewImage | undefined> {
   const url = raw.trim()
   if (!url) return undefined
@@ -245,23 +315,39 @@ export async function materializePreviewImageUrl(
   if (!isSameOriginPreviewUrl(url)) {
     return { displaySrc: url }
   }
-  const cacheKey = url
+  const assetId = normalizePreviewAssetId(rawAssetId)
+  const session = sessionGeneration
+  const generation = assetId ? (materializedGenerationByAsset.get(assetId) ?? 0) : 0
+  const cacheKey = assetId ? `${url}\u0000asset=${assetId}\u0000generation=${generation}` : url
+  registerMaterializedCacheKey(assetId, cacheKey)
   const cached = materializedCache.get(cacheKey)
   if (cached) return retainCachedImage(cacheKey, cached)
   const existingInflight = materializedInflight.get(cacheKey)
   if (existingInflight) {
     const inflightResult = await existingInflight
-    return inflightResult ? retainCachedImage(cacheKey, ensureCachedImage(cacheKey, inflightResult)) : undefined
+    if (session !== sessionGeneration || (assetId && (materializedGenerationByAsset.get(assetId) ?? 0) !== generation)) return undefined
+    const stored = inflightResult ? ensureCachedImage(cacheKey, inflightResult) : undefined
+    return stored ? retainCachedImage(cacheKey, stored) : undefined
   }
   const pending = fetchSameOriginPreview(url)
   materializedInflight.set(cacheKey, pending)
   try {
     const image = await pending
-    if (!image) return undefined
-    return retainCachedImage(cacheKey, ensureCachedImage(cacheKey, image))
+    if (!image) {
+      unregisterMaterializedCacheKey(cacheKey)
+      return undefined
+    }
+    if (session !== sessionGeneration || (assetId && (materializedGenerationByAsset.get(assetId) ?? 0) !== generation)) {
+      if (image.objectUrl) URL.revokeObjectURL(image.objectUrl)
+      unregisterMaterializedCacheKey(cacheKey)
+      return undefined
+    }
+    const stored = ensureCachedImage(cacheKey, image)
+    return stored ? retainCachedImage(cacheKey, stored) : undefined
   } catch {
+    unregisterMaterializedCacheKey(cacheKey)
     return undefined
   } finally {
-    materializedInflight.delete(cacheKey)
+    if (materializedInflight.get(cacheKey) === pending) materializedInflight.delete(cacheKey)
   }
 }

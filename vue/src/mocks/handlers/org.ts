@@ -1,25 +1,70 @@
 import type { MockHandler } from './types'
 
+const mockUsers = [
+  {
+    id: 'u_1',
+    username: 'ops_demo',
+    display_name: '王小明',
+    department: '运营部',
+    team: '运营核心组',
+    roles: ['super_admin'],
+    status: 'active',
+  },
+  {
+    id: 'u_2',
+    username: 'design_lead',
+    display_name: '李四',
+    department: '设计部',
+    team: '设计标准组',
+    roles: ['designer'],
+    status: 'active',
+  },
+  {
+    id: 'u_3',
+    username: 'audit_admin',
+    display_name: '张三',
+    department: '审核部',
+    team: '审核标准组',
+    roles: ['dept_admin'],
+    status: 'disabled',
+  },
+]
+
 export const orgHandler: MockHandler = (request) => {
   if (request.method === 'GET' && request.path === '/v1/users') {
     return {
       status: 200,
       data: {
-        items: [
-          { id: 'u_1', name: '王小明', department: '运营部', team: 'ops_core', role: 'member', is_active: true },
-          { id: 'u_2', name: '李四', department: '设计部', team: 'design_standard', role: 'team_lead', is_active: true },
-          { id: 'u_3', name: '张三', department: '审核部', team: 'audit_standard', role: 'dept_admin', is_active: true },
-        ],
+        data: mockUsers,
+        pagination: { total: mockUsers.length, page: 1, page_size: 20 },
       },
+    }
+  }
+
+  if (request.method === 'GET' && request.path.startsWith('/v1/users/designers')) {
+    return {
+      status: 200,
+      data: {
+        data: [
+          { id: 2, username: 'design_lead', display_name: '李四' },
+          { id: 4, username: 'designer_wu', display_name: '吴设计' },
+          { id: 5, username: 'designer_li_xiaoyu', display_name: '李晓雨' },
+        ],
+        pagination: { total: 3, page: 1, page_size: 20 },
+      },
+    }
+  }
+
+  if (request.method === 'GET' && request.path.match(/^\/v1\/users\/[^/]+$/)) {
+    const id = request.path.split('/').pop()
+    return {
+      status: 200,
+      data: { data: mockUsers.find((user) => user.id === id) ?? mockUsers[0] },
     }
   }
 
   if (request.method === 'POST' && request.path.match(/^\/v1\/users\/[^/]+\/(activate|deactivate)$/)) {
     return { status: 204, data: undefined }
-  }
-
-  if (request.method === 'POST' && request.path.match(/^\/v1\/users\/[^/]+\/roles$/)) {
-    return { status: 200, data: { success: true } }
   }
 
   if (request.method === 'GET' && request.path === '/v1/departments') {
@@ -68,31 +113,6 @@ export const orgHandler: MockHandler = (request) => {
         ],
       },
     }
-  }
-
-  if (request.method === 'GET' && request.path === '/v1/org-move-requests') {
-    return {
-      status: 200,
-      data: {
-        items: [
-          {
-            id: 'mr_1',
-            user_name: '王小明',
-            from_department: '运营部',
-            to_department: '设计部',
-            status: 'pending_super_admin_confirm',
-          },
-        ],
-      },
-    }
-  }
-
-  if (request.method === 'POST' && request.path.match(/^\/v1\/departments\/[^/]+\/org-move-requests$/)) {
-    return { status: 201, data: { data: { id: `mr_${Date.now()}`, ...request.body, status: 'pending' } } }
-  }
-
-  if (request.method === 'POST' && request.path.match(/^\/v1\/org-move-requests\/[^/]+\/(approve|reject)$/)) {
-    return { status: 200, data: { success: true } }
   }
 
   return null

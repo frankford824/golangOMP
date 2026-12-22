@@ -11,27 +11,9 @@ let mockAvatarUrl = ''
 
 function buildFrontendAccess() {
   return {
-    menus: [
-      'dashboard',
-      'home',
-      'task_list',
-      'task_center',
-      'task_pool',
-      'org_admin',
-      'user_admin',
-      'org_permission',
-      'resource_management',
-      'assets_index',
-      'report_center',
-      'kpi',
-      'finance',
-      'rules',
-      'export_center',
-      'audit_log',
-      'logs_center',
-    ],
+    menus: ['dashboard', 'task_list', 'resource_management', 'cost_rules', 'report_center', 'user_admin'],
     pages: [
-      'home',
+      'dashboard',
       'task_list',
       'task_detail',
       'task_create',
@@ -42,34 +24,35 @@ function buildFrontendAccess() {
       'me_drafts',
       'assets_index',
       'asset_detail',
-      'org_index',
-      'org_users',
-      'org_departments',
-      'org_teams',
-      'reports',
-      'rules',
-      'export_center',
-      'audit_log',
-      'logs',
+      'resource_management',
+      'cost_rules',
+      'data_center',
+      'user_admin',
     ],
     actions: [
-      'task:create',
-      'task:assign',
-      'task:cancel',
-      'task:close',
-      'task:audit',
-      'task:warehouse',
-      'design:work',
-      'assets:view',
-      'org:manage',
-      'kpi:view',
-      'finance:view',
-      'rules:edit',
-      'export:tasks',
-      'audit:view',
+      'task.create',
+      'task.view',
+      'task.assign',
+      'task.upload_source',
+      'task.audit',
+      'task.reopen',
+      'planning_sku.view',
+      'planning_sku.create',
+      'planning_sku.edit',
+      'planning_sku.export',
+      'asset.view',
+      'asset.download',
+      'asset.export',
+      'asset.publish',
+      'asset.manage',
+      'catalog.view',
+      'catalog.manage',
+      'access.view',
+      'access.manage',
+      'report.view',
     ],
     scopes: ['global'],
-    modules: ['design', 'audit', 'warehouse', 'customization', 'procurement', 'assets', 'org'],
+    modules: ['design', 'audit', 'customization', 'assets', 'org'],
     roles: ['super_admin'],
     view_all: true,
     is_super_admin: true,
@@ -188,7 +171,7 @@ export const authHandler: MockHandler = (request) => {
           { name: '设计部', teams: ['设计一组', '设计二组'] },
           { name: '审核部', teams: ['一审组', '二审组'] },
         ],
-        roles: ['member', 'designer', 'auditor', 'warehouse'],
+        roles: ['member'],
       },
     }
   }
@@ -199,10 +182,6 @@ export const authHandler: MockHandler = (request) => {
 
   if (request.method === 'PUT' && request.path === '/v1/auth/password') {
     return { status: 204, data: null }
-  }
-
-  if (request.method === 'GET' && request.path === '/v1/access-rules') {
-    return { status: 200, data: { rules: [] } }
   }
 
   return null

@@ -1,141 +1,43 @@
 import { describe, expect, it } from 'vitest'
 import type { Task } from '@/domain/types/task'
-import { enrichTaskDomainFields } from '@/domain/mappers/task-mappers'
-import {
-  canClaimCustomizationOnTaskDetail,
-  canClaimCustomizationTask,
-  canClaimRegularDesignTask,
-  canClaimTaskFromCenter,
-  userCanActAsCustomizationClaimActor,
-  userIsPureDesignerForCustomizationClaim,
-} from '@/domain/task-center-claim'
+import { canClaimTaskFromCenter, taskCenterClaimButtonLabel } from '@/domain/task-center-claim'
 
-function makeTask(partial: Partial<Task>): Task {
-  return enrichTaskDomainFields({
-    id: '778',
-    taskNo: 'RW-TEST',
-    sku: 'DZK000003',
-    productId: null,
-    productName: '测试商品',
-    productSource: 'new',
-    taskType: 'NEW_PRODUCT_DEV',
+function task(overrides: Partial<Task> = {}): Task {
+  return {
     status: 'PendingAssign',
-    referenceFileRefs: [],
-    assetVersions: [],
-    needOutsource: false,
-    groupId: '',
-    groupName: '未分配池',
-    requesterId: '1',
-    requesterName: '运营',
-    creatorId: '1',
-    creatorName: '运营',
+    taskType: 'NEW_PRODUCT_DEV',
     designerId: null,
-    designerName: null,
-    currentHandlerId: null,
-    currentHandlerName: null,
     assigneeId: null,
-    assigneeName: null,
-    dueAt: null,
-    priority: 'normal',
-    ...partial,
-  } as Task)
+    currentHandlerId: null,
+    allowedActions: [],
+    ...overrides,
+  } as Task
 }
 
-const customizationActorGate = {
-  canActAsCustomizationClaimActor: true,
-  canClaimFromDesignerPool: false,
-  activeTabIsPool: false,
-}
-
-const designerPoolGate = {
-  canActAsCustomizationClaimActor: false,
-  canClaimFromDesignerPool: true,
-  activeTabIsPool: true,
-}
-
-describe('task-center-claim', () => {
-  it('allows customization PendingCustomizationProduction when actor is CustomizationOperator and unassigned', () => {
-    const task = makeTask({
-      businessLane: 'customization',
-      customizationRequired: true,
-      status: 'PendingCustomizationProduction',
-    })
-    expect(canClaimCustomizationTask(task, customizationActorGate)).toBe(true)
-    expect(canClaimTaskFromCenter(task, customizationActorGate)).toBe(true)
+describe('task-center-claim v8 action contract', () => {
+  it('shows claim only when the backend grants task.claim and the account can submit designs', () => {
+    expect(canClaimTaskFromCenter(task({ allowedActions: ['task.claim'] }), true)).toBe(true)
+    expect(canClaimTaskFromCenter(task({ allowedActions: [] }), true)).toBe(false)
   })
 
-  it('denies customization claim for pure Designer', () => {
-    const hasRole = (roles: readonly string[]) => roles.includes('Designer')
-    expect(userIsPureDesignerForCustomizationClaim(hasRole)).toBe(true)
-    expect(userCanActAsCustomizationClaimActor(hasRole, false)).toBe(false)
+  it('does not treat an operations assignment capability as self-claim permission', () => {
+    expect(canClaimTaskFromCenter(task({ allowedActions: ['task.claim'] }), false)).toBe(false)
+    expect(canClaimTaskFromCenter(task({ allowedActions: ['task.assign'] }), true)).toBe(false)
+  })
 
-    const task = makeTask({
-      businessLane: 'customization',
-      status: 'PendingCustomizationProduction',
-    })
+  it('does not infer claim from business lane or task state', () => {
+    expect(canClaimTaskFromCenter(task({ businessLane: 'customization' }), true)).toBe(false)
+    expect(canClaimTaskFromCenter(task({ status: 'InProgress' }), true)).toBe(false)
+  })
+
+  it('hides claim when a handler is already assigned', () => {
     expect(
-      canClaimCustomizationTask(task, {
-        canActAsCustomizationClaimActor: userCanActAsCustomizationClaimActor(hasRole, false),
-      }),
+      canClaimTaskFromCenter(task({ allowedActions: ['task.claim'], currentHandlerId: '42' }), true),
     ).toBe(false)
   })
 
-  it('hides customization claim when designer or handler already set', () => {
-    const task = makeTask({
-      businessLane: 'customization',
-      status: 'PendingCustomizationProduction',
-      designerId: '99',
-    })
-    expect(canClaimCustomizationTask(task, customizationActorGate)).toBe(false)
-  })
-
-  it('keeps regular PendingAssign pool claim unchanged', () => {
-    const task = makeTask({ status: 'PendingAssign', businessLane: 'normal' })
-    expect(canClaimRegularDesignTask(task, designerPoolGate)).toBe(true)
-    expect(canClaimCustomizationTask(task, customizationActorGate)).toBe(false)
-    expect(canClaimTaskFromCenter(task, designerPoolGate)).toBe(true)
-  })
-})
-
-describe('canClaimCustomizationOnTaskDetail', () => {
-  const hasCustomizationActorRole = (roles: readonly string[]) =>
-    roles.includes('CustomizationOperator')
-
-  it('allows claim for CustomizationOperator on unassigned customization task', () => {
-    const task = makeTask({
-      businessLane: 'customization',
-      customizationRequired: true,
-      status: 'PendingCustomizationProduction',
-    })
-    expect(
-      canClaimCustomizationOnTaskDetail(task, hasCustomizationActorRole, true),
-    ).toBe(true)
-  })
-
-  it('denies claim for pure Designer', () => {
-    const hasDesignerOnly = (roles: readonly string[]) => roles.includes('Designer')
-    const task = makeTask({
-      businessLane: 'customization',
-      status: 'PendingCustomizationProduction',
-    })
-    expect(canClaimCustomizationOnTaskDetail(task, hasDesignerOnly, false)).toBe(false)
-  })
-
-  it('hides claim when designer or handler already set', () => {
-    const task = makeTask({
-      businessLane: 'customization',
-      status: 'PendingCustomizationProduction',
-      currentHandlerId: '42',
-    })
-    expect(
-      canClaimCustomizationOnTaskDetail(task, hasCustomizationActorRole, true),
-    ).toBe(false)
-  })
-
-  it('does not affect regular tasks', () => {
-    const task = makeTask({ status: 'PendingAssign', businessLane: 'normal' })
-    expect(
-      canClaimCustomizationOnTaskDetail(task, hasCustomizationActorRole, true),
-    ).toBe(false)
+  it('uses one neutral claim label for every v8 lane', () => {
+    expect(taskCenterClaimButtonLabel(task({ businessLane: 'customization' }), false)).toBe('接单')
+    expect(taskCenterClaimButtonLabel(task(), true)).toBe('接单中...')
   })
 })

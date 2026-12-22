@@ -24,8 +24,8 @@ type CreateTaskBatchSKUItemParams struct {
 	ProductIID        string
 	MaterialMode      string
 	DesignRequirement string
+	SetModeHint       bool
 	NewSKU            string
-	PurchaseSKU       string
 	SKUCodeType       domain.TaskSKUCodeType
 	CostPriceMode     string
 	CostPrice         *float64
@@ -51,11 +51,12 @@ type CreateTaskParams struct {
 	OperatorGroupID         *int64
 	OwnerTeam               string
 	OwnerDepartment         string
+	OwnerDepartmentID       *int64
 	OwnerOrgTeam            string
+	OwnerTeamID             *int64
 	DesignerID              *int64
 	Priority                domain.TaskPriority
 	DeadlineAt              *time.Time
-	IsOutsource             bool
 	CustomizationRequired   bool
 	CustomizationSourceType domain.CustomizationSourceType
 	ReferenceImagesProvided bool
@@ -72,6 +73,7 @@ type CreateTaskParams struct {
 
 	// New product development
 	DesignRequirement string
+	SetModeHint       bool
 	CategoryCode      string
 	ProductIID        string
 	MaterialMode      string
@@ -82,20 +84,24 @@ type CreateTaskParams struct {
 	CostPrice         *float64
 	Quantity          *int64
 	BaseSalePrice     *float64
+	Width             *float64
+	Height            *float64
+	Area              *float64
+	CostInput         *domain.CostInput `json:",omitempty"`
+	CraftText         string
+	Process           string
 	ReferenceLink     string
 
-	// Purchase task
-	PurchaseSKU    string
-	ProductChannel string
-
 	// Batch create
-	BatchSKUMode        string
-	BatchItems          []CreateTaskBatchSKUItemParams
-	SKUCodeType         domain.TaskSKUCodeType
-	TopLevelNewSKU      string
-	TopLevelPurchaseSKU string
-	SyncERPOnCreate     bool
-	SyncERPOnCreateSet  bool
+	BatchSKUMode       string
+	BatchItems         []CreateTaskBatchSKUItemParams
+	SKUCodeType        domain.TaskSKUCodeType
+	TopLevelNewSKU     string
+	SyncERPOnCreate    bool
+	SyncERPOnCreateSet bool
+	ClientCreateID     string
+	CreatePayloadHash  string
+	CreateRequestJSON  string
 
 	// retouch_task structured requirement lines (Phase 1A text only).
 	RetouchRequirements []domain.CreateRetouchRequirementItem
@@ -112,6 +118,7 @@ type CreateTaskParams struct {
 }
 
 type UpdateTaskBusinessInfoParams struct {
+	CostOnly                 bool // Internal marker for the dedicated cost-info endpoint.
 	TaskID                   int64
 	OperatorID               int64
 	ProductName              string
@@ -129,6 +136,7 @@ type UpdateTaskBusinessInfoParams struct {
 	Process                  string
 	ProductSelection         *domain.TaskProductSelectionContext
 	Note                     string
+	NoteSet                  bool
 	ChangeRequest            string
 	DesignRequirement        string
 	ReferenceFileRefs        []domain.ReferenceFileRef
@@ -157,105 +165,40 @@ type UpdateTaskBusinessInfoParams struct {
 	BatchDisplayNameOnly bool
 	Priority             domain.TaskPriority
 	PrioritySet          bool
-}
-
-type UpdateTaskProcurementParams struct {
-	TaskID             int64
-	OperatorID         int64
-	Status             domain.ProcurementStatus
-	ProcurementPrice   *float64
-	Quantity           *int64
-	SupplierName       string
-	PurchaseRemark     string
-	ExpectedDeliveryAt *time.Time
-	Remark             string
-}
-
-type AdvanceTaskProcurementParams struct {
-	TaskID     int64
-	OperatorID int64
-	Action     domain.ProcurementAction
-	Remark     string
-}
-
-type PrepareTaskForWarehouseParams struct {
-	TaskID     int64
-	OperatorID int64
-	Remark     string
-}
-
-type CloseTaskParams struct {
-	TaskID     int64
-	OperatorID int64
-	Remark     string
-}
-
-type SubmitCustomizationReviewParams struct {
-	TaskID                 int64
-	ReviewerID             int64
-	SourceAssetID          *int64
-	CustomizationLevelCode string
-	CustomizationLevelName string
-	CustomizationPrice     *float64
-	CustomizationWeight    *float64
-	CustomizationNote      string
-	Decision               domain.CustomizationReviewDecision
-}
-
-type SubmitCustomizationEffectPreviewParams struct {
-	JobID          int64
-	OperatorID     int64
-	OrderNo        string
-	CurrentAssetID *int64
-	DecisionType   domain.CustomizationJobDecisionType
-	Note           string
-}
-
-type ReviewCustomizationEffectParams struct {
-	JobID                  int64
-	ReviewerID             int64
-	Decision               domain.CustomizationReviewDecision
-	CurrentAssetID         *int64
-	CustomizationLevelCode string
-	CustomizationLevelName string
-	CustomizationPrice     *float64
-	CustomizationWeight    *float64
-	CustomizationNote      string
-}
-
-type TransferCustomizationProductionParams struct {
-	JobID             int64
-	OperatorID        int64
-	CurrentAssetID    *int64
-	TransferChannel   string
-	TransferReference string
-	Note              string
-}
-
-type CustomizationJobFilter struct {
-	TaskID     *int64
-	Status     *domain.CustomizationJobStatus
-	OperatorID *int64
-	Page       int
-	PageSize   int
+	// GovernedFieldsRequested is true when the caller explicitly supplied
+	// manual cost, cost-rule, or forced filing controls. Task creators may edit
+	// their own ordinary task fields but may not escalate into these controls.
+	GovernedFieldsRequested bool
 }
 
 // TaskFilter for list queries.
 type TaskFilter struct {
+	domain.TaskListSelection
 	domain.TaskQueryFilterDefinition
-	CreatorID *int64
-	// MineActorID scopes GET /v1/tasks?filter=mine to tasks owned by the actor as creator, designer, or current handler.
+	AuditState domain.TaskAuditState
+	AuditorID  *int64
+	CreatorID  *int64
+	// MineActorID scopes GET /v1/tasks?filter=mine to post-cutover non-terminal
+	// tasks created by the actor or currently requiring the actor as handler/designer.
+	// Historical designer participation alone is not a personal to-do.
 	MineActorID   *int64
 	DesignerID    *int64
 	DesignerEmpty *bool
-	NeedOutsource *bool
 	Overdue       *bool
-	Keyword       string
-	Page          int
-	PageSize      int
+	// OperationalBucket applies one authoritative task-board count predicate to the list.
+	OperationalBucket domain.TaskOperationalBucket
+	CreatedFrom       *time.Time
+	CreatedTo         *time.Time
+	Keyword           string
+	NameOnly          bool
+	// Sort is an optional order token such as "-updated_at", "task_no", or "due_at".
+	Sort     string
+	Page     int
+	PageSize int
 }
 
 type UpdateTaskSKUItemCostInfoParams struct {
+	SyncBaseline             *domain.CostEditBaseline
 	TaskID                   int64
 	SKUItemID                int64
 	OperatorID               int64
@@ -266,6 +209,7 @@ type UpdateTaskSKUItemCostInfoParams struct {
 }
 
 type UpdateTaskSKUItemInfoParams struct {
+	CostInput            *domain.CostInput
 	TaskID               int64
 	SKUItemID            int64
 	OperatorID           int64
@@ -288,23 +232,12 @@ type UpdateTaskSKUItemInfoParams struct {
 type TaskService interface {
 	Create(ctx context.Context, p CreateTaskParams) (*domain.Task, *domain.AppError)
 	List(ctx context.Context, filter TaskFilter) ([]*domain.TaskListItem, domain.PaginationMeta, *domain.AppError)
-	ListBoardCandidates(ctx context.Context, filter TaskFilter, presets []domain.TaskQueryFilterDefinition) ([]*domain.TaskListItem, *domain.AppError)
 	GetByID(ctx context.Context, id int64) (*domain.TaskReadModel, *domain.AppError)
 	GetFilingStatus(ctx context.Context, taskID int64) (*domain.TaskFilingStatusView, *domain.AppError)
 	RetryFiling(ctx context.Context, p RetryTaskFilingParams) (*domain.TaskFilingStatusView, *domain.AppError)
 	TriggerFiling(ctx context.Context, p TriggerTaskFilingParams) (*domain.TaskFilingStatusView, *domain.AppError)
 	UpdateBusinessInfo(ctx context.Context, p UpdateTaskBusinessInfoParams) (*domain.TaskDetail, *domain.AppError)
 	UpdateSKUItemInfo(ctx context.Context, p UpdateTaskSKUItemInfoParams) (*domain.TaskSKUItem, *domain.AppError)
-	UpdateProcurement(ctx context.Context, p UpdateTaskProcurementParams) (*domain.ProcurementRecord, *domain.AppError)
-	AdvanceProcurement(ctx context.Context, p AdvanceTaskProcurementParams) (*domain.ProcurementRecord, *domain.AppError)
-	PrepareWarehouse(ctx context.Context, p PrepareTaskForWarehouseParams) (*domain.Task, *domain.AppError)
-	Close(ctx context.Context, p CloseTaskParams) (*domain.TaskReadModel, *domain.AppError)
-	SubmitCustomizationReview(ctx context.Context, p SubmitCustomizationReviewParams) (*domain.CustomizationJob, *domain.AppError)
-	SubmitCustomizationEffectPreview(ctx context.Context, p SubmitCustomizationEffectPreviewParams) (*domain.CustomizationJob, *domain.AppError)
-	ReviewCustomizationEffect(ctx context.Context, p ReviewCustomizationEffectParams) (*domain.CustomizationJob, *domain.AppError)
-	TransferCustomizationProduction(ctx context.Context, p TransferCustomizationProductionParams) (*domain.CustomizationJob, *domain.AppError)
-	ListCustomizationJobs(ctx context.Context, filter CustomizationJobFilter) ([]*domain.CustomizationJob, domain.PaginationMeta, *domain.AppError)
-	GetCustomizationJob(ctx context.Context, id int64) (*domain.CustomizationJob, *domain.AppError)
 }
 
 type TaskServiceOption func(*taskService)
@@ -318,47 +251,57 @@ type ProductManagementBaseSyncQueuer interface {
 	QueuePendingBaseSyncForTask(ctx context.Context, taskID int64) (int, *domain.AppError)
 }
 
-type taskService struct {
-	taskRepo                     repo.TaskRepo
-	procurementRepo              repo.ProcurementRepo
-	taskAssetRepo                repo.TaskAssetRepo
-	designAssetRepo              repo.DesignAssetRepo
-	taskEventRepo                repo.TaskEventRepo
-	costOverrideEventRepo        repo.TaskCostOverrideEventRepo
-	costOverrideReviewRepo       repo.TaskCostOverrideReviewRepo
-	costFinanceFlagRepo          repo.TaskCostFinanceFlagRepo
-	warehouseRepo                repo.WarehouseRepo
-	customizationJobRepo         repo.CustomizationJobRepo
-	customizationPricingRuleRepo repo.CustomizationPricingRuleRepo
-	categoryRepo                 repo.CategoryRepo
-	costRuleRepo                 repo.CostRuleRepo
-	integrationCallLogRepo       repo.IntegrationCallLogRepo
-	skuTraceRepo                 repo.SKUTraceRepo
-	uploadRequestRepo            repo.UploadRequestRepo
-	assetStorageRefRepo          repo.AssetStorageRefRepo
-	referenceFileRefFlatRepo     repo.ReferenceFileRefFlatRepo
-	retouchRequirementRepo       repo.TaskRetouchRequirementRepo
-	taskReferenceAssetFormalizer TaskReferenceAssetFormalizer
-	productCodeSeqRepo           repo.ProductCodeSequenceRepo
-	erpBridgeSvc                 ERPBridgeService
-	codeRuleSvc                  CodeRuleService
-	txRunner                     repo.TxRunner
-	userDisplayNameResolver      UserDisplayNameResolver
-	dataScopeResolver            DataScopeResolver
-	scopeUserRepo                repo.UserRepo
-	customizationPricingUserRepo customizationPricingUserReader
-	referenceFileRefsEnricher    *ReferenceFileRefsEnricher
-	blueprintRuleEngine          *blueprint.RuleEngine
-	productManagementCloseSyncer ProductManagementCloseSyncer
-	notifications                taskNotificationService
+type taskResourceGroupInitializer interface {
+	EnsureGroupShells(ctx context.Context, tx repo.Tx, taskID int64, taskType domain.TaskType) error
 }
 
-type customizationPricingUserReader interface {
-	GetByID(ctx context.Context, id int64) (*domain.User, error)
+type taskService struct {
+	costSpecifications             repo.TaskCostSpecificationRepo
+	costMaintenance                repo.CostMaintenanceRepo
+	costSync                       *CostSyncService
+	costSyncNotify                 func()
+	taskRepo                       repo.TaskRepo
+	taskAssetRepo                  repo.TaskAssetRepo
+	designAssetRepo                repo.DesignAssetRepo
+	taskEventRepo                  repo.TaskEventRepo
+	costOverrideEventRepo          repo.TaskCostOverrideEventRepo
+	customizationJobRepo           repo.CustomizationJobRepo
+	customizationPricingRuleRepo   repo.CustomizationPricingRuleRepo
+	categoryRepo                   repo.CategoryRepo
+	costRuleRepo                   repo.CostRuleRepo
+	costRuleBindingRepo            repo.CostRuleBindingRepo
+	costLegacyAliasFallbackEnabled bool
+	integrationCallLogRepo         repo.IntegrationCallLogRepo
+	skuTraceRepo                   repo.SKUTraceRepo
+	uploadRequestRepo              repo.UploadRequestRepo
+	assetStorageRefRepo            repo.AssetStorageRefRepo
+	referenceFileRefFlatRepo       repo.ReferenceFileRefFlatRepo
+	retouchRequirementRepo         repo.TaskRetouchRequirementRepo
+	resourceGroupInitializer       taskResourceGroupInitializer
+	taskCreateRequestRepo          repo.TaskCreateRequestRepo
+	taskModuleRepo                 repo.TaskModuleRepo
+	taskModuleEventRepo            repo.TaskModuleEventRepo
+	taskReferenceAssetFormalizer   TaskReferenceAssetFormalizer
+	productCodeSeqRepo             repo.ProductCodeSequenceRepo
+	erpBridgeSvc                   ERPBridgeService
+	erpProductImages               *ERPProductImages
+	codeRuleSvc                    CodeRuleService
+	txRunner                       repo.TxRunner
+	userDisplayNameResolver        UserDisplayNameResolver
+	referenceFileRefsEnricher      *ReferenceFileRefsEnricher
+	blueprintRuleEngine            *blueprint.RuleEngine
+	productManagementCloseSyncer   ProductManagementCloseSyncer
+	notifications                  taskNotificationService
+	createFilingAsync              bool
 }
 
 type taskNotificationService interface {
 	CreateNotification(ctx context.Context, tx repo.Tx, userID int64, ntype domain.NotificationType, payload json.RawMessage) (*domain.Notification, error)
+}
+
+type taskSKUSyncFailureNotificationService interface {
+	NotifyTaskSKUSyncFailure(ctx context.Context, req domain.SKUSyncFailureNotificationRequest) error
+	ClearNotificationDedupeScope(ctx context.Context, scope string) error
 }
 
 const (
@@ -366,13 +309,6 @@ const (
 	taskCostPrefillSourceManualRuleReference = "manual_rule_reference"
 	taskCostOverrideAuditSourceBusinessInfo  = "task_business_info_patch"
 )
-
-func WithTaskCostOverridePlaceholderRepos(reviewRepo repo.TaskCostOverrideReviewRepo, financeRepo repo.TaskCostFinanceFlagRepo) TaskServiceOption {
-	return func(s *taskService) {
-		s.costOverrideReviewRepo = reviewRepo
-		s.costFinanceFlagRepo = financeRepo
-	}
-}
 
 func WithERPBridgeSelectionBinding(erpBridgeSvc ERPBridgeService) TaskServiceOption {
 	return func(s *taskService) {
@@ -389,6 +325,25 @@ func WithTaskERPBridgeFilingTrace(callLogRepo repo.IntegrationCallLogRepo) TaskS
 func WithTaskSKUTraceRepo(skuTraceRepo repo.SKUTraceRepo) TaskServiceOption {
 	return func(s *taskService) {
 		s.skuTraceRepo = skuTraceRepo
+	}
+}
+func WithTaskCostSyncNotifier(notify func()) TaskServiceOption {
+	return func(s *taskService) { s.costSyncNotify = notify }
+}
+
+func WithTaskCostSyncService(sync *CostSyncService) TaskServiceOption {
+	return func(s *taskService) { s.costSync = sync }
+}
+
+func WithTaskCostRuleBindingRepo(bindingRepo repo.CostRuleBindingRepo) TaskServiceOption {
+	return func(s *taskService) {
+		s.costRuleBindingRepo = bindingRepo
+	}
+}
+
+func WithTaskCostLegacyAliasFallbackEnabled(enabled bool) TaskServiceOption {
+	return func(s *taskService) {
+		s.costLegacyAliasFallbackEnabled = enabled
 	}
 }
 
@@ -411,6 +366,30 @@ func WithTaskRetouchRequirementRepo(retouchRequirementRepo repo.TaskRetouchRequi
 	}
 }
 
+func WithTaskResourceGroupInitializer(initializer taskResourceGroupInitializer) TaskServiceOption {
+	return func(s *taskService) {
+		s.resourceGroupInitializer = initializer
+	}
+}
+
+func WithTaskCreateRequestRepo(taskCreateRequestRepo repo.TaskCreateRequestRepo) TaskServiceOption {
+	return func(s *taskService) {
+		s.taskCreateRequestRepo = taskCreateRequestRepo
+	}
+}
+
+func WithTaskCreateFilingAsync() TaskServiceOption {
+	return func(s *taskService) {
+		s.createFilingAsync = true
+	}
+}
+
+func WithTaskERPProductImages(images *ERPProductImages) TaskServiceOption {
+	return func(s *taskService) {
+		s.erpProductImages = images
+	}
+}
+
 func WithTaskReferenceAssetFormalizer(formalizer TaskReferenceAssetFormalizer) TaskServiceOption {
 	return func(s *taskService) {
 		s.taskReferenceAssetFormalizer = formalizer
@@ -426,6 +405,13 @@ func WithTaskProductCodeSequenceRepo(productCodeSeqRepo repo.ProductCodeSequence
 func WithTaskCustomizationJobRepo(customizationJobRepo repo.CustomizationJobRepo) TaskServiceOption {
 	return func(s *taskService) {
 		s.customizationJobRepo = customizationJobRepo
+	}
+}
+
+func WithTaskCustomizationReviewModuleSync(moduleRepo repo.TaskModuleRepo, moduleEventRepo repo.TaskModuleEventRepo) TaskServiceOption {
+	return func(s *taskService) {
+		s.taskModuleRepo = moduleRepo
+		s.taskModuleEventRepo = moduleEventRepo
 	}
 }
 
@@ -492,19 +478,6 @@ func WithUserDisplayNameResolver(resolver UserDisplayNameResolver) TaskServiceOp
 	}
 }
 
-func WithTaskDataScopeResolver(resolver DataScopeResolver) TaskServiceOption {
-	return func(s *taskService) {
-		s.dataScopeResolver = resolver
-	}
-}
-
-func WithTaskScopeUserRepo(userRepo repo.UserRepo) TaskServiceOption {
-	return func(s *taskService) {
-		s.scopeUserRepo = userRepo
-		s.customizationPricingUserRepo = userRepo
-	}
-}
-
 func WithTaskBlueprintRuleEngine(engine *blueprint.RuleEngine) TaskServiceOption {
 	return func(s *taskService) {
 		s.blueprintRuleEngine = engine
@@ -543,25 +516,21 @@ func WithTaskReferenceFileRefsOSSDirectService(ossDirect *OSSDirectService) Task
 
 func NewTaskService(
 	taskRepo repo.TaskRepo,
-	procurementRepo repo.ProcurementRepo,
 	taskAssetRepo repo.TaskAssetRepo,
 	taskEventRepo repo.TaskEventRepo,
 	costOverrideEventRepo repo.TaskCostOverrideEventRepo,
-	warehouseRepo repo.WarehouseRepo,
 	codeRuleSvc CodeRuleService,
 	txRunner repo.TxRunner,
 	opts ...TaskServiceOption,
 ) TaskService {
-	return NewTaskServiceWithCatalog(taskRepo, procurementRepo, taskAssetRepo, taskEventRepo, costOverrideEventRepo, warehouseRepo, nil, nil, codeRuleSvc, txRunner, opts...)
+	return NewTaskServiceWithCatalog(taskRepo, taskAssetRepo, taskEventRepo, costOverrideEventRepo, nil, nil, codeRuleSvc, txRunner, opts...)
 }
 
 func NewTaskServiceWithCatalog(
 	taskRepo repo.TaskRepo,
-	procurementRepo repo.ProcurementRepo,
 	taskAssetRepo repo.TaskAssetRepo,
 	taskEventRepo repo.TaskEventRepo,
 	costOverrideEventRepo repo.TaskCostOverrideEventRepo,
-	warehouseRepo repo.WarehouseRepo,
 	categoryRepo repo.CategoryRepo,
 	costRuleRepo repo.CostRuleRepo,
 	codeRuleSvc CodeRuleService,
@@ -569,17 +538,15 @@ func NewTaskServiceWithCatalog(
 	opts ...TaskServiceOption,
 ) TaskService {
 	svc := &taskService{
-		taskRepo:              taskRepo,
-		procurementRepo:       procurementRepo,
-		taskAssetRepo:         taskAssetRepo,
-		taskEventRepo:         taskEventRepo,
-		costOverrideEventRepo: costOverrideEventRepo,
-		warehouseRepo:         warehouseRepo,
-		categoryRepo:          categoryRepo,
-		costRuleRepo:          costRuleRepo,
-		codeRuleSvc:           codeRuleSvc,
-		txRunner:              txRunner,
-		dataScopeResolver:     NewRoleBasedDataScopeResolver(),
+		taskRepo:                       taskRepo,
+		taskAssetRepo:                  taskAssetRepo,
+		taskEventRepo:                  taskEventRepo,
+		costOverrideEventRepo:          costOverrideEventRepo,
+		categoryRepo:                   categoryRepo,
+		costRuleRepo:                   costRuleRepo,
+		codeRuleSvc:                    codeRuleSvc,
+		txRunner:                       txRunner,
+		costLegacyAliasFallbackEnabled: true,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -593,11 +560,18 @@ func NewTaskServiceWithCatalog(
 }
 
 func (s *taskService) taskActionAuthorizer() *taskActionAuthorizer {
-	return newTaskActionAuthorizer(s.dataScopeResolver, s.scopeUserRepo)
+	return newTaskActionAuthorizer()
 }
 
-func (s *taskService) Create(ctx context.Context, p CreateTaskParams) (*domain.Task, *domain.AppError) {
+func (s *taskService) Create(ctx context.Context, p CreateTaskParams) (created *domain.Task, appErr *domain.AppError) {
 	p = normalizeCreateTaskRequest(p)
+	applyActorOrgOwnershipFallbackForTaskCreate(ctx, &p)
+	var reservation taskCreateIdempotencyReservation
+	defer func() {
+		if appErr != nil {
+			s.markTaskCreateIdempotencyFailed(reservation, p.CreatorID, appErr.Message)
+		}
+	}()
 	if p.RequesterID == nil {
 		requesterID := p.CreatorID
 		p.RequesterID = &requesterID
@@ -610,11 +584,25 @@ func (s *taskService) Create(ctx context.Context, p CreateTaskParams) (*domain.T
 	p.OwnerTeam = ownership.LegacyOwnerTeam
 	p.OwnerDepartment = ownership.OwnerDepartment
 	p.OwnerOrgTeam = ownership.OwnerOrgTeam
-	if appErr := s.taskActionAuthorizer().AuthorizeTaskCreate(ctx, p.OwnerDepartment, p.OwnerOrgTeam); appErr != nil {
+	if actor, ok := domain.RequestActorFromContext(ctx); ok && actor.EffectiveAccess != nil {
+		if !domain.EffectiveAccessAllowsTask(actor, domain.PermissionTaskCreate, domain.TaskAccessSubject{
+			CreatorID: p.CreatorID, RequesterID: p.RequesterID, TaskType: p.TaskType,
+			OwnerDepartmentID: p.OwnerDepartmentID, OwnerTeamID: p.OwnerTeamID,
+		}) {
+			return nil, domain.NewAppError(domain.ErrCodePermissionDenied, "task.create is outside the effective data scope", nil)
+		}
+	} else if appErr := s.taskActionAuthorizer().AuthorizeTaskCreate(ctx, p.OwnerDepartment, p.OwnerOrgTeam); appErr != nil {
 		return nil, appErr
 	}
 	if p.ReferenceImagesProvided || len(p.ReferenceImages) > 0 {
 		return nil, rejectReferenceImagesOnTaskCreate()
+	}
+	if replayTask, reserved, reserveErr := s.reserveTaskCreateIdempotency(ctx, &p); reserveErr != nil {
+		return nil, reserveErr
+	} else if replayTask != nil {
+		return replayTask, nil
+	} else {
+		reservation = reserved
 	}
 
 	if isMultipleBatchTaskRequest(p) {
@@ -701,15 +689,12 @@ func (s *taskService) createSingleTask(ctx context.Context, p CreateTaskParams) 
 
 	priority := p.Priority
 	if priority == "" {
-		priority = domain.TaskPriorityLow
+		priority = domain.TaskPriorityNormal
 	}
 
 	initialStatus := domain.TaskStatusPendingAssign
 	var initialHandlerID *int64
-	if usesCustomizationProductionFlow(p.TaskType, p.CustomizationRequired) {
-		initialStatus = domain.TaskStatusPendingCustomizationProduction
-		initialHandlerID = nil
-	} else if p.DesignerID != nil && p.TaskType != domain.TaskTypePurchaseTask {
+	if p.DesignerID != nil {
 		initialStatus = domain.TaskStatusInProgress
 		initialHandlerID = cloneInt64Ptr(p.DesignerID)
 	}
@@ -724,7 +709,9 @@ func (s *taskService) createSingleTask(ctx context.Context, p CreateTaskParams) 
 		OperatorGroupID:             p.OperatorGroupID,
 		OwnerTeam:                   strings.TrimSpace(p.OwnerTeam),
 		OwnerDepartment:             strings.TrimSpace(p.OwnerDepartment),
+		OwnerDepartmentID:           cloneInt64Ptr(p.OwnerDepartmentID),
 		OwnerOrgTeam:                strings.TrimSpace(p.OwnerOrgTeam),
+		OwnerTeamID:                 cloneInt64Ptr(p.OwnerTeamID),
 		CreatorID:                   p.CreatorID,
 		RequesterID:                 cloneInt64Ptr(p.RequesterID),
 		DesignerID:                  p.DesignerID,
@@ -732,8 +719,8 @@ func (s *taskService) createSingleTask(ctx context.Context, p CreateTaskParams) 
 		TaskStatus:                  initialStatus,
 		Priority:                    priority,
 		DeadlineAt:                  p.DeadlineAt,
-		NeedOutsource:               p.IsOutsource,
-		IsOutsource:                 p.IsOutsource,
+		NeedOutsource:               false,
+		IsOutsource:                 false,
 		BusinessLane:                p.BusinessLane,
 		CustomizationRequired:       p.CustomizationRequired,
 		CustomizationSourceType:     p.CustomizationSourceType,
@@ -746,7 +733,7 @@ func (s *taskService) createSingleTask(ctx context.Context, p CreateTaskParams) 
 		PrimarySKUCode:              p.SKUCode,
 		SKUGenerationStatus:         domain.TaskSKUGenerationStatusNotApplicable,
 	}
-	if p.TaskType == domain.TaskTypeNewProductDevelopment || p.TaskType == domain.TaskTypePurchaseTask {
+	if p.TaskType == domain.TaskTypeNewProductDevelopment {
 		task.SKUGenerationStatus = domain.TaskSKUGenerationStatusCompleted
 	}
 
@@ -773,6 +760,7 @@ func (s *taskService) createSingleTask(ctx context.Context, p CreateTaskParams) 
 		RiskFlagsJSON:         "{}",
 		ChangeRequest:         strings.TrimSpace(p.ChangeRequest),
 		DesignRequirement:     strings.TrimSpace(p.DesignRequirement),
+		SetModeHint:           p.SetModeHint,
 		ProductShortName:      defaultCreateTaskProductShortName(p),
 		MaterialMode:          strings.TrimSpace(p.MaterialMode),
 		Material:              materialValue,
@@ -780,8 +768,12 @@ func (s *taskService) createSingleTask(ctx context.Context, p CreateTaskParams) 
 		CostPriceMode:         strings.TrimSpace(p.CostPriceMode),
 		CostPrice:             p.CostPrice,
 		BaseSalePrice:         p.BaseSalePrice,
+		Width:                 cloneFloat64Ptr(p.Width),
+		Height:                cloneFloat64Ptr(p.Height),
+		Area:                  cloneFloat64Ptr(p.Area),
+		CraftText:             strings.TrimSpace(p.CraftText),
+		Process:               strings.TrimSpace(p.Process),
 		Quantity:              p.Quantity,
-		ProductChannel:        strings.TrimSpace(p.ProductChannel),
 		SKUCodeType:           p.SKUCodeType,
 		ReferenceImagesJSON:   referenceImagesJSON,
 		ReferenceFileRefsJSON: referenceFileRefsJSON,
@@ -795,6 +787,14 @@ func (s *taskService) createSingleTask(ctx context.Context, p CreateTaskParams) 
 	applyTaskProductSelection(detail, selection, task)
 
 	items := buildSingleTaskSKUItems(task, detail)
+	if p.CostInput != nil && len(items) == 1 {
+		item := items[0].Item
+		variant, appErr := setTaskSKUItemSpecInVariantJSON(item.VariantJSON, UpdateTaskSKUItemInfoParams{CostInput: p.CostInput})
+		if appErr != nil {
+			return nil, appErr
+		}
+		item.VariantJSON = variant
+	}
 	if appErr := s.applyBatchSKUItemCostPrefill(ctx, detail, items); appErr != nil {
 		return nil, appErr
 	}
@@ -844,15 +844,12 @@ func (s *taskService) createBatchTask(ctx context.Context, p CreateTaskParams) (
 
 	priority := p.Priority
 	if priority == "" {
-		priority = domain.TaskPriorityLow
+		priority = domain.TaskPriorityNormal
 	}
 
 	initialStatus := domain.TaskStatusPendingAssign
 	var initialHandlerID *int64
-	if usesCustomizationProductionFlow(p.TaskType, p.CustomizationRequired) {
-		initialStatus = domain.TaskStatusPendingCustomizationProduction
-		initialHandlerID = nil
-	} else if p.DesignerID != nil && p.TaskType != domain.TaskTypePurchaseTask {
+	if p.DesignerID != nil {
 		initialStatus = domain.TaskStatusInProgress
 		initialHandlerID = cloneInt64Ptr(p.DesignerID)
 	}
@@ -867,7 +864,9 @@ func (s *taskService) createBatchTask(ctx context.Context, p CreateTaskParams) (
 		OperatorGroupID:             p.OperatorGroupID,
 		OwnerTeam:                   strings.TrimSpace(p.OwnerTeam),
 		OwnerDepartment:             strings.TrimSpace(p.OwnerDepartment),
+		OwnerDepartmentID:           cloneInt64Ptr(p.OwnerDepartmentID),
 		OwnerOrgTeam:                strings.TrimSpace(p.OwnerOrgTeam),
+		OwnerTeamID:                 cloneInt64Ptr(p.OwnerTeamID),
 		CreatorID:                   p.CreatorID,
 		RequesterID:                 cloneInt64Ptr(p.RequesterID),
 		DesignerID:                  p.DesignerID,
@@ -875,8 +874,8 @@ func (s *taskService) createBatchTask(ctx context.Context, p CreateTaskParams) (
 		TaskStatus:                  initialStatus,
 		Priority:                    priority,
 		DeadlineAt:                  p.DeadlineAt,
-		NeedOutsource:               p.IsOutsource,
-		IsOutsource:                 p.IsOutsource,
+		NeedOutsource:               false,
+		IsOutsource:                 false,
 		BusinessLane:                p.BusinessLane,
 		CustomizationRequired:       p.CustomizationRequired,
 		CustomizationSourceType:     p.CustomizationSourceType,
@@ -906,13 +905,13 @@ func (s *taskService) createBatchTask(ctx context.Context, p CreateTaskParams) (
 		Note:                  p.Note,
 		RiskFlagsJSON:         "{}",
 		DesignRequirement:     primaryItem.DesignRequirement,
+		SetModeHint:           primaryItem.SetModeHint,
 		ProductShortName:      primaryItem.ProductShortName,
 		MaterialMode:          primaryItem.MaterialMode,
 		CostPriceMode:         primaryItem.CostPriceMode,
 		CostPrice:             cloneFloat64Ptr(primaryItem.CostPrice),
 		BaseSalePrice:         cloneFloat64Ptr(primaryItem.BaseSalePrice),
 		Quantity:              cloneInt64Ptr(primaryItem.Quantity),
-		ProductChannel:        strings.TrimSpace(p.ProductChannel),
 		SKUCodeType:           primaryItem.SKUCodeType,
 		ReferenceImagesJSON:   "[]",
 		ReferenceFileRefsJSON: referenceFileRefsJSON,
@@ -937,7 +936,7 @@ func (s *taskService) createBatchTask(ctx context.Context, p CreateTaskParams) (
 }
 
 func (s *taskService) validateBatchItemProductIIDs(ctx context.Context, p CreateTaskParams) *domain.AppError {
-	if p.TaskType != domain.TaskTypeNewProductDevelopment && p.TaskType != domain.TaskTypePurchaseTask {
+	if p.TaskType != domain.TaskTypeNewProductDevelopment {
 		return nil
 	}
 	seen := map[string]bool{}
@@ -985,13 +984,27 @@ func (s *taskService) finishTaskCreate(ctx context.Context, p CreateTaskParams, 
 	}
 	s.formalizeTaskCreateReferenceAssetsBestEffort(ctx, p, newID)
 	if shouldTriggerFilingAfterTaskCreate(p) {
-		s.triggerFilingBestEffort(ctx, TriggerTaskFilingParams{
+		filingParams := TriggerTaskFilingParams{
 			TaskID:     newID,
 			OperatorID: p.CreatorID,
 			Remark:     p.Remark,
 			Source:     TaskFilingTriggerSourceCreate,
 			Force:      p.SyncERPOnCreate,
-		}, "task_create_auto_policy")
+		}
+		if s.createFilingAsync {
+			if enqueuer, ok := s.taskRepo.(interface {
+				EnqueueTaskCreateFiling(context.Context, int64, int64) error
+			}); ok {
+				if err := enqueuer.EnqueueTaskCreateFiling(ctx, newID, p.CreatorID); err != nil {
+					log.Printf("task_create_filing_enqueue_failed task_id=%d actor_id=%d err=%v", newID, p.CreatorID, err)
+					s.triggerFilingBestEffortAsync(filingParams, "task_create_outbox_fallback")
+				}
+			} else {
+				s.triggerFilingBestEffortAsync(filingParams, "task_create_compat_fallback")
+			}
+		} else {
+			s.triggerFilingBestEffort(ctx, filingParams, "task_create_auto_policy")
+		}
 	}
 	return created, nil
 }
@@ -1040,7 +1053,7 @@ func (s *taskService) resolveCreateTaskProductIID(ctx context.Context, p *Create
 	if iid == "" {
 		return nil
 	}
-	if p.TaskType != domain.TaskTypeNewProductDevelopment && p.TaskType != domain.TaskTypePurchaseTask {
+	if p.TaskType != domain.TaskTypeNewProductDevelopment {
 		return nil
 	}
 	if s.erpBridgeSvc == nil {
@@ -1147,8 +1160,6 @@ func normalizeCreateTaskParams(p CreateTaskParams) CreateTaskParams {
 	p.ProductShortName = strings.TrimSpace(p.ProductShortName)
 	p.CostPriceMode = strings.TrimSpace(p.CostPriceMode)
 	p.ReferenceLink = strings.TrimSpace(p.ReferenceLink)
-	p.PurchaseSKU = strings.TrimSpace(p.PurchaseSKU)
-	p.ProductChannel = strings.TrimSpace(p.ProductChannel)
 	for i := range p.BatchItems {
 		p.BatchItems[i].ProductName = strings.TrimSpace(p.BatchItems[i].ProductName)
 		p.BatchItems[i].ProductShortName = strings.TrimSpace(p.BatchItems[i].ProductShortName)
@@ -1157,15 +1168,10 @@ func normalizeCreateTaskParams(p CreateTaskParams) CreateTaskParams {
 		p.BatchItems[i].MaterialMode = strings.TrimSpace(p.BatchItems[i].MaterialMode)
 		p.BatchItems[i].DesignRequirement = strings.TrimSpace(p.BatchItems[i].DesignRequirement)
 		p.BatchItems[i].NewSKU = strings.TrimSpace(p.BatchItems[i].NewSKU)
-		p.BatchItems[i].PurchaseSKU = strings.TrimSpace(p.BatchItems[i].PurchaseSKU)
 		p.BatchItems[i].CostPriceMode = strings.TrimSpace(p.BatchItems[i].CostPriceMode)
 	}
 	p.ReferenceFileRefs = domain.NormalizeReferenceFileRefs(p.ReferenceFileRefs)
-	if p.IsOutsource {
-		p.CustomizationRequired = true
-	}
 	if p.CustomizationRequired {
-		p.IsOutsource = true
 		if !p.CustomizationSourceType.Valid() {
 			if p.SourceMode == domain.TaskSourceModeExistingProduct {
 				p.CustomizationSourceType = domain.CustomizationSourceTypeExistingProduct
@@ -1203,7 +1209,7 @@ func defaultCreateTaskProductShortName(p CreateTaskParams) string {
 	return strings.TrimSpace(firstNonEmptyString(p.ProductNameSnapshot, p.ProductShortName))
 }
 
-func usesCustomizationProductionFlow(taskType domain.TaskType, customizationRequired bool) bool {
+func usesCustomizationInternalJob(taskType domain.TaskType, customizationRequired bool) bool {
 	if !customizationRequired {
 		return false
 	}
@@ -1216,11 +1222,10 @@ func usesCustomizationProductionFlow(taskType domain.TaskType, customizationRequ
 }
 
 // validateProductSelectionByTaskType enforces field whitelist: product_selection is only allowed for existing_product.
-// Prevents product_selection misuse for new_product_development/purchase_task (defense in depth if handler is bypassed).
+// Prevents product_selection misuse for new_product_development (defense in depth if handler is bypassed).
 func validateProductSelectionByTaskType(p CreateTaskParams) *domain.AppError {
 	if p.TaskType != domain.TaskTypeOriginalProductDevelopment &&
-		p.TaskType != domain.TaskTypeNewProductDevelopment &&
-		p.TaskType != domain.TaskTypePurchaseTask {
+		p.TaskType != domain.TaskTypeNewProductDevelopment {
 		return nil
 	}
 	if p.SourceMode == domain.TaskSourceModeExistingProduct {
@@ -1237,11 +1242,15 @@ func validateProductSelectionByTaskType(p CreateTaskParams) *domain.AppError {
 }
 
 func validateCreateTaskEntry(ctx context.Context, p CreateTaskParams) *domain.AppError {
-	if !p.TaskType.Valid() {
+	if p.CostInput != nil && (p.TaskType != domain.TaskTypeNewProductDevelopment || isMultipleBatchTaskRequest(p)) {
+		return taskCreateValidationError("cost_input is only allowed for a single new-product SKU", p,
+			taskCreateViolation("cost_input", "field_not_allowed_for_task_type", "Use variant_json.cost_input for each batch SKU"))
+	}
+	if !p.TaskType.Valid() || p.TaskType == domain.TaskTypePurchaseTask {
 		return taskCreateValidationError(
-			"task_type is required and must follow the PRD task categories",
+			"task_type is not supported by the active workflow",
 			p,
-			taskCreateViolation("task_type", "invalid_task_type", "task_type must be original_product_development, new_product_development, or purchase_task"),
+			taskCreateViolation("task_type", "invalid_task_type", "task_type must be one of the task types published by the current API contract"),
 		)
 	}
 	logCreateTaskOwnerTeamNormalization(ctx, p)
@@ -1295,9 +1304,9 @@ func validateCreateTaskEntry(ctx context.Context, p CreateTaskParams) *domain.Ap
 	}
 	if p.Priority != "" && !validTaskPriority(p.Priority) {
 		return taskCreateValidationError(
-			"priority must be low, normal, high, or critical",
+			"priority must be normal, high, or drawing",
 			p,
-			taskCreateViolation("priority", "invalid_priority", "priority must be low, normal, high, or critical"),
+			taskCreateViolation("priority", "invalid_priority", "priority must be normal, high, or drawing"),
 		)
 	}
 	if p.RequesterID != nil && *p.RequesterID <= 0 {
@@ -1357,8 +1366,6 @@ func validateCreateTaskEntry(ctx context.Context, p CreateTaskParams) *domain.Ap
 		return validateOriginalProductDevelopment(p)
 	case domain.TaskTypeNewProductDevelopment:
 		return validateNewProductDevelopment(p)
-	case domain.TaskTypePurchaseTask:
-		return validatePurchaseTask(p)
 	}
 
 	return nil
@@ -1408,43 +1415,9 @@ func validateTaskTypeFieldWhitelist(ctx context.Context, p CreateTaskParams) *do
 		if hasString(p.MaterialOther) {
 			addViolation("material_other")
 		}
-		if hasString(p.PurchaseSKU) {
-			addViolation("purchase_sku")
-		}
-		if hasString(p.ProductChannel) {
-			addViolation("product_channel")
-		}
 	case domain.TaskTypeNewProductDevelopment:
 		if hasString(p.ChangeRequest) {
 			addViolation("change_request")
-		}
-		if hasString(p.PurchaseSKU) {
-			addViolation("purchase_sku")
-		}
-		if hasString(p.ProductChannel) {
-			addViolation("product_channel")
-		}
-	case domain.TaskTypePurchaseTask:
-		if hasString(p.ChangeRequest) {
-			addViolation("change_request")
-		}
-		if hasString(p.MaterialMode) {
-			addViolation("material_mode")
-		}
-		if hasString(p.Material) {
-			addViolation("material")
-		}
-		if hasString(p.MaterialOther) {
-			addViolation("material_other")
-		}
-		if hasString(p.ProductShortName) {
-			addViolation("product_short_name")
-		}
-		if hasString(p.DesignRequirement) {
-			addViolation("design_requirement")
-		}
-		if hasString(p.ReferenceLink) {
-			addViolation("reference_link")
 		}
 	}
 
@@ -1553,25 +1526,6 @@ func validateNewProductDevelopment(p CreateTaskParams) *domain.AppError {
 	return nil
 }
 
-func validatePurchaseTask(p CreateTaskParams) *domain.AppError {
-	var violations []map[string]interface{}
-	hasManualSKU := strings.TrimSpace(p.SKUCode) != "" || strings.TrimSpace(p.PurchaseSKU) != "" || strings.TrimSpace(p.TopLevelPurchaseSKU) != ""
-	if !hasManualSKU && strings.TrimSpace(p.CategoryCode) == "" {
-		violations = append(violations, taskCreateViolation("category_code", "missing_category_code", "category_code is required for purchase_task"))
-	}
-
-	if strings.TrimSpace(p.CostPriceMode) == "" {
-		// allowed: missing cost_price_mode can enter pending_filing.
-	} else if !domain.CostPriceMode(p.CostPriceMode).Valid() {
-		violations = append(violations, taskCreateViolation("cost_price_mode", "invalid_cost_price_mode", "cost_price_mode must be manual or template"))
-	}
-
-	if len(violations) > 0 {
-		return taskCreateValidationError("purchase_task validation failed", p, violations...)
-	}
-	return nil
-}
-
 func (s *taskService) resolveCreateTaskSKU(ctx context.Context, p *CreateTaskParams) *domain.AppError {
 	if p == nil {
 		return domain.NewAppError(domain.ErrCodeInternalError, "task create parameters are missing", nil)
@@ -1582,7 +1536,7 @@ func (s *taskService) resolveCreateTaskSKU(ctx context.Context, p *CreateTaskPar
 	}
 	if strings.TrimSpace(p.SKUCode) != "" {
 		p.SKUCode = strings.TrimSpace(p.SKUCode)
-		if p.TaskType == domain.TaskTypeNewProductDevelopment || p.TaskType == domain.TaskTypePurchaseTask {
+		if p.TaskType == domain.TaskTypeNewProductDevelopment {
 			existing, err := s.taskRepo.GetSKUItemBySKUCode(ctx, p.SKUCode)
 			if err != nil {
 				return infraError("check sku uniqueness", err)
@@ -1613,7 +1567,7 @@ func (s *taskService) resolveCreateTaskSKU(ctx context.Context, p *CreateTaskPar
 	}
 
 	return domain.NewAppError(domain.ErrCodeInvalidRequest,
-		"automatic sku_code generation is only enabled for new_product_development and purchase_task",
+		"automatic sku_code generation is only enabled for new_product_development",
 		map[string]interface{}{"task_type": p.TaskType},
 	)
 }
@@ -1647,7 +1601,7 @@ func normalizeUpdateTaskPriority(priority string) (domain.TaskPriority, *domain.
 		return "", domain.NewAppError(domain.ErrCodeInvalidRequest, "task_priority_invalid", map[string]interface{}{
 			"field":        "priority",
 			"deny_code":    "task_priority_invalid",
-			"allowed":      []string{"low", "normal", "high", "critical"},
+			"allowed":      []string{"normal", "high", "drawing"},
 			"actual_value": normalized,
 		})
 	}
@@ -1656,7 +1610,7 @@ func normalizeUpdateTaskPriority(priority string) (domain.TaskPriority, *domain.
 
 func validTaskPriority(priority domain.TaskPriority) bool {
 	switch priority {
-	case domain.TaskPriorityLow, domain.TaskPriorityNormal, domain.TaskPriorityHigh, domain.TaskPriorityCritical:
+	case domain.TaskPriorityNormal, domain.TaskPriorityHigh, domain.TaskPriorityDrawing:
 		return true
 	default:
 		return false
@@ -1711,29 +1665,38 @@ func (s *taskService) List(ctx context.Context, filter TaskFilter) ([]*domain.Ta
 
 func (s *taskService) ListFilterOptions(ctx context.Context) (*domain.TaskFilterOptions, *domain.AppError) {
 	lister, ok := s.taskRepo.(interface {
-		ListFilterOptions(context.Context) (*domain.TaskFilterOptions, error)
+		ListFilterOptions(context.Context, repo.TaskListFilter) (*domain.TaskFilterOptions, error)
 	})
 	if !ok {
 		return nil, domain.NewAppError(domain.ErrCodeInternalError, "task filter options repo is not configured", nil)
 	}
-	options, err := lister.ListFilterOptions(ctx)
+	scopeFilter := applyTaskOrgVisibilityScope(repo.TaskListFilter{}, mainTaskReadScope(ctx))
+	options, err := lister.ListFilterOptions(ctx, scopeFilter)
 	if err != nil {
 		return nil, infraError("list task filter options", err)
 	}
 	if options == nil {
 		options = &domain.TaskFilterOptions{}
 	}
+	if options.Participants == nil {
+		options.Participants = []domain.TaskFilterActorOption{}
+	}
 	if options.Creators == nil {
 		options.Creators = []domain.TaskFilterActorOption{}
+	}
+	if options.Auditors == nil {
+		options.Auditors = []domain.TaskFilterActorOption{}
 	}
 	if options.Designers == nil {
 		options.Designers = []domain.TaskFilterActorOption{}
 	}
+	if options.OwnerDepartments == nil {
+		options.OwnerDepartments = []domain.TaskFilterOrgOption{}
+	}
+	if options.OwnerTeams == nil {
+		options.OwnerTeams = []domain.TaskFilterOrgOption{}
+	}
 	return options, nil
-}
-
-func (s *taskService) ListBoardCandidates(ctx context.Context, filter TaskFilter, presets []domain.TaskQueryFilterDefinition) ([]*domain.TaskListItem, *domain.AppError) {
-	return s.listBoardCandidates(ctx, filter, presets)
 }
 
 func (s *taskService) GetByID(ctx context.Context, id int64) (*domain.TaskReadModel, *domain.AppError) {
@@ -1806,88 +1769,41 @@ func (s *taskService) loadTaskReadModel(ctx context.Context, id int64) (*domain.
 	}
 	attachTaskProductSelection(detail, task)
 	hydrateTaskDetailFilingProjection(task, detail)
-	assets, err := s.taskAssetRepo.ListByTaskID(ctx, id)
-	if err != nil {
-		return nil, infraError("list task assets for task read model", err)
-	}
-	receipt, err := s.warehouseRepo.GetByTaskID(ctx, id)
-	if err != nil {
-		return nil, infraError("get warehouse receipt for task read model", err)
-	}
-	procurement, err := s.procurementRepo.GetByTaskID(ctx, id)
-	if err != nil {
-		return nil, infraError("get procurement for task read model", err)
-	}
 	skuItems, appErr := loadTaskSKUItems(ctx, s.taskRepo, task, detail)
 	if appErr != nil {
 		return nil, appErr
 	}
-	events, err := s.taskEventRepo.ListByTaskID(ctx, id)
-	if err != nil {
-		return nil, infraError("list task events for task read model", err)
-	}
-	var overrideEvents []*domain.TaskCostOverrideAuditEvent
-	if s.costOverrideEventRepo != nil {
-		overrideEvents, err = s.costOverrideEventRepo.ListByTaskID(ctx, id)
-		if err != nil {
-			return nil, infraError("list cost override audit events for task read model", err)
-		}
-	}
-	var reviewRecords []*domain.TaskCostOverrideReviewRecord
-	if s.costOverrideReviewRepo != nil {
-		reviewRecords, err = s.costOverrideReviewRepo.ListByTaskID(ctx, id)
-		if err != nil {
-			return nil, infraError("list cost override review records for task read model", err)
-		}
-	}
-	var financeFlags []*domain.TaskCostFinanceFlag
-	if s.costFinanceFlagRepo != nil {
-		financeFlags, err = s.costFinanceFlagRepo.ListByTaskID(ctx, id)
-		if err != nil {
-			return nil, infraError("list cost finance flags for task read model", err)
-		}
-	}
-	workflow := buildTaskWorkflowSnapshot(task, detail, procurement, hasFinalTaskAsset(assets), receipt)
-	matchedRuleGovernance, overrideSummary, governanceAuditSummary, overrideBoundary, appErr := buildTaskGovernanceReadModels(ctx, s.costRuleRepo, detail, events, overrideEvents, reviewRecords, financeFlags)
-	if appErr != nil {
-		return nil, appErr
-	}
-	designAssets, assetVersions, appErr := s.loadTaskDesignAssetReadModel(ctx, task)
-	if appErr != nil {
-		return nil, appErr
-	}
-	enrichDesignAssetVersionUploaderNames(ctx, s.userDisplayNameResolver, assetVersions)
 
 	readModel := &domain.TaskReadModel{
-		DesignAssets:           designAssets,
-		AssetVersions:          assetVersions,
-		SKUItems:               skuItems,
-		Task:                   *task,
-		Workflow:               workflow,
-		Procurement:            procurement,
-		ProcurementSummary:     buildProcurementSummary(task, detail, procurement, receipt, workflow, matchedRuleGovernance, overrideSummary, governanceAuditSummary, overrideBoundary),
-		ProductSelection:       buildTaskProductSelectionContext(task, detail),
-		MatchedRuleGovernance:  matchedRuleGovernance,
-		OverrideSummary:        overrideSummary,
-		GovernanceAuditSummary: governanceAuditSummary,
-		OverrideBoundary:       overrideBoundary,
+		SKUItems:         skuItems,
+		Task:             *task,
+		ProductSelection: buildTaskProductSelectionContext(task, detail),
 	}
 	enrichTaskSKUItemReferenceFileRefs(readModel.SKUItems, s.referenceFileRefsEnricher)
 	enrichTaskReadModelDetail(ctx, s.userDisplayNameResolver, s.referenceFileRefsEnricher, readModel, task, detail)
 	if s.referenceFileRefFlatRepo != nil {
 		flatRefs, flatErr := s.referenceFileRefFlatRepo.ListByTask(ctx, task.ID)
 		if flatErr == nil {
+			var designAssets []*domain.DesignAsset
+			if task.TaskType == domain.TaskTypeRetouchTask {
+				assets, _, assetErr := s.loadTaskDesignAssetReadModel(ctx, task)
+				if assetErr != nil {
+					return nil, assetErr
+				}
+				designAssets = assets
+			}
 			requirements := s.listTaskRetouchRequirements(ctx, task)
-			readModel.RetouchRequirements = EnrichRetouchRequirementsReadModel(ctx, requirements, flatRefs, readModel.DesignAssets, s.referenceFileRefsEnricher)
-			readModel.ReferenceFileRefs = FilterTaskLevelReferenceFileRefs(readModel.ReferenceFileRefs, flatRefs)
-			readModel.DesignAssets, readModel.AssetVersions = FilterTaskLevelDesignAssetReadModel(readModel.DesignAssets, readModel.AssetVersions)
+			readModel.RetouchRequirements = EnrichRetouchRequirementsReadModel(ctx, requirements, flatRefs, designAssets, s.referenceFileRefsEnricher)
+			readModel.ReferenceFileRefs = BuildTaskLevelDetailReferenceFileRefs(detail, flatRefs)
 		} else {
 			readModel.RetouchRequirements = s.listTaskRetouchRequirements(ctx, task)
 		}
 	} else {
 		readModel.RetouchRequirements = s.listTaskRetouchRequirements(ctx, task)
 	}
-	domain.HydrateTaskReadModelPolicy(readModel)
+	if !TaskAssetDownloadAllowed(ctx, task) {
+		RedactTaskReadModelDownloads(readModel)
+	}
 	return readModel, nil
 }
 
@@ -1899,8 +1815,17 @@ func (s *taskService) UpdateBusinessInfo(ctx context.Context, p UpdateTaskBusine
 	if task == nil {
 		return nil, domain.ErrNotFound
 	}
-	if appErr := s.taskActionAuthorizer().AuthorizeTaskAction(ctx, TaskActionUpdateBusinessInfo, task); appErr != nil {
+	access, appErr := authorizeTaskBusinessInfoUpdate(ctx, task)
+	if appErr != nil {
 		return nil, appErr
+	}
+	if p.GovernedFieldsRequested && !access.CanManageGovernedFields {
+		return nil, domain.NewAppError(domain.ErrCodePermissionDenied, "catalog.manage is required for cost-rule, manual-cost, or forced-filing fields", map[string]interface{}{
+			"action":    string(TaskActionUpdateBusinessInfo),
+			"deny_code": "governed_business_fields_require_catalog_manage",
+			"task_id":   task.ID,
+			"actor_id":  p.OperatorID,
+		})
 	}
 
 	detail, err := s.taskRepo.GetDetailByTaskID(ctx, p.TaskID)
@@ -2057,7 +1982,7 @@ func (s *taskService) UpdateBusinessInfo(ctx context.Context, p UpdateTaskBusine
 		detail.SizeText = p.SizeText
 		textMayContainCostDimensions = true
 	}
-	if strings.TrimSpace(p.Note) != "" {
+	if p.NoteSet || strings.TrimSpace(p.Note) != "" {
 		detail.Note = strings.TrimSpace(p.Note)
 		textMayContainCostDimensions = true
 	}
@@ -2131,6 +2056,9 @@ func (s *taskService) UpdateBusinessInfo(ctx context.Context, p UpdateTaskBusine
 	detail.MatchedRuleVersion = nil
 	detail.PrefillSource = ""
 	detail.PrefillAt = nil
+	if prefill.MatchTrace != nil {
+		detail.CostRuleMatchTrace = costRuleMatchTraceFromPreview(prefill, taskDetailERPIID(detail), taskBusinessInfoEventProductIID(detail, ""))
+	}
 	if prefill.Response != nil {
 		detail.EstimatedCost = cloneFloat64Ptr(prefill.Response.EstimatedCost)
 		detail.RequiresManualReview = prefill.Response.RequiresManualReview
@@ -2260,7 +2188,7 @@ func (s *taskService) UpdateBusinessInfo(ctx context.Context, p UpdateTaskBusine
 		strings.TrimSpace(previousProductIID) != strings.TrimSpace(taskBusinessInfoEventProductIID(detail, p.ProductIID))
 
 	var singleItemCostProjection *domain.TaskSKUItem
-	if !task.IsBatchTask && (task.TaskType == domain.TaskTypeNewProductDevelopment || task.TaskType == domain.TaskTypePurchaseTask) {
+	if !task.IsBatchTask && task.TaskType == domain.TaskTypeNewProductDevelopment {
 		items, err := s.taskRepo.ListSKUItemsByTaskID(ctx, p.TaskID)
 		if err != nil {
 			return nil, infraError("list task sku items for business info cost projection", err)
@@ -2335,9 +2263,9 @@ func (s *taskService) UpdateBusinessInfo(ctx context.Context, p UpdateTaskBusine
 				"reference_file_refs":         p.ReferenceFileRefs,
 				"reference_link":              detail.ReferenceLink,
 				"craft_text":                  p.CraftText,
-				"width":                       p.Width,
-				"height":                      p.Height,
-				"area":                        p.Area,
+				"width":                       detail.Width,
+				"height":                      detail.Height,
+				"area":                        detail.Area,
 				"quantity":                    p.Quantity,
 				"process":                     detail.Process,
 				"cost_price":                  detail.CostPrice,
@@ -2404,6 +2332,12 @@ func (s *taskService) UpdateBusinessInfo(ctx context.Context, p UpdateTaskBusine
 		autoTriggerFiling = false
 	}
 	baseSyncQueuedByFiling := false
+	costOnlySync := p.CostOnly && s.costSyncNotify != nil
+	if costOnlySync {
+		s.costSyncNotify()
+		autoTriggerFiling = false
+		forceTrigger = false
+	}
 	if autoTriggerFiling || forceTrigger {
 		_, filingErr := s.TriggerFiling(ctx, TriggerTaskFilingParams{
 			TaskID:     p.TaskID,
@@ -2421,7 +2355,7 @@ func (s *taskService) UpdateBusinessInfo(ctx context.Context, p UpdateTaskBusine
 			baseSyncQueuedByFiling = true
 		}
 	}
-	if productBaseChanged && !baseSyncQueuedByFiling {
+	if productBaseChanged && !baseSyncQueuedByFiling && !costOnlySync {
 		s.queueProductManagementBaseSyncAfterBusinessEdit(ctx, p.TaskID, "business_info")
 	}
 
@@ -2504,6 +2438,59 @@ func taskBusinessInfoEventProductIID(detail *domain.TaskDetail, requested string
 	return firstNonEmptyString(strings.TrimSpace(detail.Category), strings.TrimSpace(detail.CategoryName))
 }
 
+func taskDetailERPIID(detail *domain.TaskDetail) string {
+	if detail == nil {
+		return ""
+	}
+	for _, raw := range []string{detail.ProductSelectionSnapshotJSON, detail.LastFilingPayloadJSON} {
+		if value := jsonStringFromRawPaths(raw,
+			[]string{"erp_product", "i_id"},
+			[]string{"product", "i_id"},
+			[]string{"erp_i_id"},
+			[]string{"i_id"},
+		); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func taskSKUItemERPIID(item *domain.TaskSKUItem) string {
+	return taskSKUItemVariantString(item, "erp_i_id", "erp_product_i_id")
+}
+
+func jsonStringFromRawPaths(raw string, paths ...[]string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	var obj map[string]interface{}
+	if err := json.Unmarshal([]byte(raw), &obj); err != nil {
+		return ""
+	}
+	for _, path := range paths {
+		if value := jsonStringAtPath(obj, path...); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func jsonStringAtPath(obj map[string]interface{}, path ...string) string {
+	var current interface{} = obj
+	for _, key := range path {
+		asMap, ok := current.(map[string]interface{})
+		if !ok {
+			return ""
+		}
+		current = asMap[key]
+	}
+	if text, ok := current.(string); ok {
+		return strings.TrimSpace(text)
+	}
+	return ""
+}
+
 func applyTaskDetailDemandTextEdit(task *domain.Task, detail *domain.TaskDetail, changeRequest, designRequirement string) {
 	if detail == nil {
 		return
@@ -2533,28 +2520,35 @@ func (s *taskService) previewTaskCost(ctx context.Context, task *domain.Task, de
 	if appErr != nil {
 		return costPreviewComputation{}, appErr
 	}
-	if categoryID == nil && strings.TrimSpace(ruleCategoryCode) == "" {
+	ruleMatchText := taskCostPreviewTextWithTask(task, detail)
+	erpIID := taskDetailERPIID(detail)
+	productIID := taskBusinessInfoEventProductIID(detail, "")
+	if categoryID == nil && strings.TrimSpace(ruleCategoryCode) == "" && strings.TrimSpace(productIID) == "" {
 		return costPreviewComputation{}, nil
 	}
-	notes := taskCostPreviewTextWithTask(task, detail)
-	rules, err := s.listActiveCostRulesForText(ctx, categoryID, ruleCategoryCode, notes)
+	rules, matchMeta, err := s.listActiveCostRulesForBindingOrText(ctx, categoryID, ruleCategoryCode, erpIID, productIID, ruleMatchText)
 	if err != nil {
 		return costPreviewComputation{}, infraError("list active cost rules for task business info", err)
 	}
 	if len(rules) == 0 {
-		return costPreviewComputation{}, nil
+		return costPreviewComputation{MatchTrace: matchMeta.Clone()}, nil
 	}
-	width, height, area := taskCostPreviewDimensions(detail, notes)
-	return previewCostRules(domain.CostRulePreviewRequest{
+	dimensionText := taskCostDimensionText(taskCostDetailDimensionText(detail), ruleMatchText)
+	if result, ok := costModelPreview(domain.CostRulePreviewRequest{CategoryCode: matchMeta.RuleGroup, Width: costDimensionCentimetersToMeters(detail.Width), Height: costDimensionCentimetersToMeters(detail.Height), Area: detail.Area, Quantity: detail.Quantity}, rules); ok {
+		return applyCostRuleMatchMetadata(result, matchMeta), nil
+	}
+	width, height, area := taskCostPreviewDimensions(detail, dimensionText)
+	result := previewCostRulesResolvedDimensions(domain.CostRulePreviewRequest{
 		CategoryID:   categoryID,
-		CategoryCode: ruleCategoryCode,
+		CategoryCode: firstNonEmptyString(matchMeta.RuleGroup, ruleCategoryCode),
 		Width:        width,
 		Height:       height,
 		Area:         area,
 		Quantity:     detail.Quantity,
-		Process:      detail.Process,
-		Notes:        notes,
-	}, rules), nil
+		Process:      strings.Join(nonEmptyStrings(detail.Process, ruleMatchText), " "),
+		Notes:        dimensionText,
+	}, rules)
+	return applyCostRuleMatchMetadata(result, matchMeta), nil
 }
 
 type taskSKUItemCostInfoUpdater interface {
@@ -2580,10 +2574,10 @@ func (s *taskService) UpdateSKUItemInfo(ctx context.Context, p UpdateTaskSKUItem
 	if task == nil {
 		return nil, domain.ErrNotFound
 	}
-	if !isBatchNewProductTask(task) {
-		return nil, domain.NewAppError(domain.ErrCodeInvalidStateTransition, "sku item edit is only supported for batch new-product tasks", nil)
+	if task.TaskType != domain.TaskTypeNewProductDevelopment {
+		return nil, domain.NewAppError(domain.ErrCodeInvalidStateTransition, "sku item edit is only supported for new-product tasks", nil)
 	}
-	if appErr := s.taskActionAuthorizer().AuthorizeTaskAction(ctx, TaskActionUpdateBusinessInfo, task); appErr != nil {
+	if appErr := authorizeTaskSKUItemBusinessInfoUpdate(ctx, task); appErr != nil {
 		return nil, appErr
 	}
 	detail, err := s.taskRepo.GetDetailByTaskID(ctx, p.TaskID)
@@ -2646,7 +2640,7 @@ func (s *taskService) UpdateSKUItemInfo(ctx context.Context, p UpdateTaskSKUItem
 		item.VariantJSON = variantJSON
 		productIIDChanged = previousProductIID != productIID
 	}
-	specInputSubmitted := p.SpecText != nil || p.SizeText != nil || p.Width != nil || p.Height != nil || p.Area != nil || p.Quantity != nil
+	specInputSubmitted := p.CostInput != nil || p.SpecText != nil || p.SizeText != nil || p.Width != nil || p.Height != nil || p.Area != nil || p.Quantity != nil
 	if specInputSubmitted {
 		variantJSON, appErr := setTaskSKUItemSpecInVariantJSON(item.VariantJSON, p)
 		if appErr != nil {
@@ -2727,6 +2721,8 @@ func (s *taskService) UpdateSKUItemInfo(ctx context.Context, p UpdateTaskSKUItem
 				"sku_item_id":                 item.ID,
 				"sequence_no":                 item.SequenceNo,
 				"sku_code":                    item.SKUCode,
+				"task_product_name_snapshot":  task.ProductNameSnapshot,
+				"product_name_snapshot":       item.ProductNameSnapshot,
 				"previous_product_name":       previousProductName,
 				"product_name":                item.ProductNameSnapshot,
 				"previous_product_i_id":       previousProductIID,
@@ -2870,7 +2866,7 @@ func (s *taskService) UpdateSKUItemCostInfo(ctx context.Context, p UpdateTaskSKU
 	if task == nil {
 		return nil, domain.ErrNotFound
 	}
-	if appErr := s.taskActionAuthorizer().AuthorizeTaskAction(ctx, TaskActionUpdateBusinessInfo, task); appErr != nil {
+	if appErr := authorizeTaskSKUItemCostInfoUpdate(ctx, task); appErr != nil {
 		return nil, appErr
 	}
 	detail, err := s.taskRepo.GetDetailByTaskID(ctx, p.TaskID)
@@ -2893,6 +2889,18 @@ func (s *taskService) UpdateSKUItemCostInfo(ctx context.Context, p UpdateTaskSKU
 	}
 	if item == nil {
 		return nil, domain.ErrNotFound
+	}
+	if p.CostPrice != nil && !domain.ValidObservedCost(p.CostPrice) {
+		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "人工成本必须是有效的非负金额", nil)
+	}
+	var edit *ManualCostEdit
+	if s.costSync != nil && p.ManualCostOverride {
+		var appErr *domain.AppError
+		edit, appErr = s.costSync.PrepareManualEdit(ctx, item.SKUCode, p.SyncBaseline)
+		if appErr != nil {
+			return nil, appErr
+		}
+		defer edit.Close()
 	}
 
 	previousCostPrice := cloneFloat64Ptr(item.CostPrice)
@@ -2926,6 +2934,7 @@ func (s *taskService) UpdateSKUItemCostInfo(ctx context.Context, p UpdateTaskSKU
 	}
 	if item.ManualCostOverride {
 		item.OverrideActor = formatOverrideActor(p.OperatorID)
+		item.RequiresManualReview = false
 		now := time.Now().UTC()
 		item.OverrideAt = &now
 	} else {
@@ -2955,15 +2964,29 @@ func (s *taskService) UpdateSKUItemCostInfo(ctx context.Context, p UpdateTaskSKU
 		detail.OverrideAt = cloneTimePtr(item.OverrideAt)
 	}
 	txErr := s.txRunner.RunInTx(ctx, func(tx repo.Tx) error {
-		if err := updater.UpdateSKUItemCostInfo(ctx, tx, item); err != nil {
+		if err := edit.Lock(ctx, tx); err != nil {
 			return err
 		}
-		if syncDetailCost {
-			if err := s.taskRepo.UpdateDetailBusinessInfo(ctx, tx, detail); err != nil {
+		if narrow, ok := s.taskRepo.(interface {
+			UpdateSKUCostOnly(context.Context, repo.Tx, *domain.TaskSKUItem, bool) error
+		}); ok {
+			if err := narrow.UpdateSKUCostOnly(ctx, tx, item, syncDetailCost); err != nil {
 				return err
+			}
+		} else {
+			if err := updater.UpdateSKUItemCostInfo(ctx, tx, item); err != nil {
+				return err
+			}
+			if syncDetailCost {
+				if err := s.taskRepo.UpdateDetailBusinessInfo(ctx, tx, detail); err != nil {
+					return err
+				}
 			}
 		}
 		if err := s.traceTaskCostUpdate(ctx, tx, task, detail, item, p.OperatorID, skuTraceEventSourceSKUItemCost, "sku_item_cost_changed"); err != nil {
+			return err
+		}
+		if err := edit.Stage(ctx, tx, p.OperatorID, item.ManualCostOverrideReason); err != nil {
 			return err
 		}
 		_, err := s.taskEventRepo.Append(ctx, tx, p.TaskID, domain.TaskEventCostUpdated, &p.OperatorID,
@@ -2993,7 +3016,16 @@ func (s *taskService) UpdateSKUItemCostInfo(ctx context.Context, p UpdateTaskSKU
 		return err
 	})
 	if txErr != nil {
+		if appErr, ok := txErr.(*domain.AppError); ok {
+			return nil, appErr
+		}
 		return nil, infraError("update sku item cost info tx", txErr)
+	}
+	if s.costSyncNotify != nil {
+		// This transaction already captured a durable cost revision. Never use
+		// a whole product-profile write just to change its price.
+		s.costSyncNotify()
+		return item, nil
 	}
 	_, filingErr := s.TriggerFiling(ctx, TriggerTaskFilingParams{
 		TaskID:           p.TaskID,
@@ -3066,6 +3098,16 @@ func (s *taskService) applyTaskSKUItemCostPreview(ctx context.Context, detail *d
 	if item == nil {
 		return prefill, nil
 	}
+	if prefill.Response != nil && prefill.Response.Calculation != nil {
+		obj := taskSKUItemVariantObject(item.VariantJSON)
+		if obj == nil {
+			obj = map[string]interface{}{}
+		}
+		obj["cost_calculation"] = prefill.Response.Calculation
+		if raw, err := json.Marshal(obj); err == nil {
+			item.VariantJSON = raw
+		}
+	}
 	item.EstimatedCost = nil
 	item.RequiresManualReview = false
 	item.CostRuleID = nil
@@ -3074,6 +3116,9 @@ func (s *taskService) applyTaskSKUItemCostPreview(ctx context.Context, detail *d
 	item.MatchedRuleVersion = nil
 	item.PrefillSource = ""
 	item.PrefillAt = nil
+	if prefill.MatchTrace != nil {
+		item.CostRuleMatchTrace = costRuleMatchTraceFromPreview(prefill, taskSKUItemERPIID(item), taskSKUItemProductIID(item))
+	}
 	if prefill.Response != nil {
 		item.EstimatedCost = cloneFloat64Ptr(prefill.Response.EstimatedCost)
 		item.RequiresManualReview = prefill.Response.RequiresManualReview
@@ -3112,9 +3157,11 @@ func (s *taskService) previewTaskSKUItemCost(ctx context.Context, detail *domain
 		categoryCode = strings.TrimSpace(resolvedCategoryCode)
 	}
 	if categoryID == nil && categoryCode == "" {
-		return costPreviewComputation{}, nil
+		if strings.TrimSpace(taskSKUItemProductIID(item)) == "" {
+			return costPreviewComputation{}, nil
+		}
 	}
-	notes := strings.Join(uniqueNonEmptyStrings(
+	ruleMatchText := strings.Join(uniqueNonEmptyStrings(
 		taskCostPreviewText(detail),
 		taskSKUItemVariantCostNotes(item),
 		item.ProductNameSnapshot,
@@ -3123,14 +3170,28 @@ func (s *taskService) previewTaskSKUItemCost(ctx context.Context, detail *domain
 		item.CategoryCode,
 		taskSKUItemProductIID(item),
 	), " ")
-	rules, err := s.listActiveCostRulesForText(ctx, categoryID, categoryCode, notes)
+	erpIID := taskSKUItemERPIID(item)
+	productIID := taskSKUItemProductIID(item)
+	rules, matchMeta, err := s.listActiveCostRulesForBindingOrText(ctx, categoryID, categoryCode, erpIID, productIID, ruleMatchText)
 	if err != nil {
 		return costPreviewComputation{}, infraError("list active cost rules for task sku item", err)
 	}
 	if len(rules) == 0 {
-		return costPreviewComputation{}, nil
+		return costPreviewComputation{MatchTrace: matchMeta.Clone()}, nil
 	}
-	width, height, area := taskSKUItemCostPreviewDimensions(detail, item, notes)
+	primaryDimensionText := firstCostDimensionText(
+		taskSKUItemVariantCostNotes(item),
+		item.ProductNameSnapshot,
+		item.ProductShortName,
+		billableDesignRequirementDimensionText(item.DesignRequirement),
+		taskCostDetailDimensionText(detail),
+	)
+	rawWidth, rawHeight, rawArea := taskSKUItemVariantDimensions(item)
+	if result, ok := costModelPreview(domain.CostRulePreviewRequest{CategoryCode: matchMeta.RuleGroup, Width: costDimensionCentimetersToMeters(rawWidth), Height: costDimensionCentimetersToMeters(rawHeight), Area: rawArea, Quantity: item.Quantity, Input: skuCostInput(item)}, rules); ok {
+		return applyCostRuleMatchMetadata(result, matchMeta), nil
+	}
+	dimensionText := taskCostDimensionText(primaryDimensionText, ruleMatchText)
+	width, height, area := taskSKUItemCostPreviewDimensions(detail, item, dimensionText)
 	quantity := cloneInt64Ptr(item.Quantity)
 	if quantity == nil {
 		quantity = taskSKUItemVariantQuantity(item)
@@ -3138,20 +3199,28 @@ func (s *taskService) previewTaskSKUItemCost(ctx context.Context, detail *domain
 	if quantity == nil {
 		quantity = cloneInt64Ptr(detail.Quantity)
 	}
-	return previewCostRules(domain.CostRulePreviewRequest{
+	result := previewCostRulesResolvedDimensions(domain.CostRulePreviewRequest{
 		CategoryID:   categoryID,
-		CategoryCode: categoryCode,
+		CategoryCode: firstNonEmptyString(matchMeta.RuleGroup, categoryCode),
 		Width:        width,
 		Height:       height,
 		Area:         area,
 		Quantity:     quantity,
-		Process:      firstNonEmptyString(taskSKUItemVariantString(item, "process", "craft_text"), detail.Process),
-		Notes:        notes,
-	}, rules), nil
+		Process:      strings.Join(nonEmptyStrings(firstNonEmptyString(taskSKUItemVariantString(item, "process", "craft_text"), detail.Process), ruleMatchText), " "),
+		Notes:        dimensionText,
+	}, rules)
+	return applyCostRuleMatchMetadata(result, matchMeta), nil
 }
 
 func taskSKUItemCostPreviewDimensions(detail *domain.TaskDetail, item *domain.TaskSKUItem, text string) (*float64, *float64, *float64) {
 	width, height, area := taskSKUItemVariantDimensions(item)
+	itemDimensions := withMissingTextDerivedCostRuleDimensions(domain.CostRulePreviewRequest{
+		Width:  costDimensionCentimetersToMeters(width),
+		Height: costDimensionCentimetersToMeters(height),
+		Area:   area,
+		Notes:  text,
+	})
+	width, height, area = itemDimensions.Width, itemDimensions.Height, itemDimensions.Area
 	hasSKUItemDimension := width != nil || height != nil || area != nil
 	detailWidth, detailHeight, detailArea := taskCostPreviewDimensions(detail, text)
 	if width == nil {
@@ -3166,6 +3235,16 @@ func taskSKUItemCostPreviewDimensions(detail *domain.TaskDetail, item *domain.Ta
 	return width, height, area
 }
 
+func billableDesignRequirementDimensionText(text string) string {
+	normalized := strings.ToLower(strings.TrimSpace(text))
+	for _, keyword := range []string{"源文件", "参考图", "原图", "底图", "来图"} {
+		if strings.Contains(normalized, strings.ToLower(keyword)) {
+			return ""
+		}
+	}
+	return text
+}
+
 func setTaskSKUItemSpecInVariantJSON(raw json.RawMessage, p UpdateTaskSKUItemInfoParams) (json.RawMessage, *domain.AppError) {
 	normalized, appErr := normalizeVariantJSONForTaskBatchItem(raw)
 	if appErr != nil {
@@ -3178,11 +3257,25 @@ func setTaskSKUItemSpecInVariantJSON(raw json.RawMessage, p UpdateTaskSKUItemInf
 		}
 	}
 	setVariantStringValue(obj, "spec_text", p.SpecText)
+	if p.CostInput == nil && obj["cost_input"] != nil {
+		for key, value := range map[string]*float64{"width": p.Width, "height": p.Height, "area": p.Area} {
+			if value == nil {
+				continue
+			}
+			old, _ := obj[key].(float64)
+			if old != *value {
+				return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "此SKU已使用结构化计价规格，请在“计价规格”中修改用料尺寸，避免旧尺寸覆盖新模型", nil)
+			}
+		}
+	}
 	setVariantStringValue(obj, "size_text", p.SizeText)
 	setVariantFloatValue(obj, "width", p.Width)
 	setVariantFloatValue(obj, "height", p.Height)
 	setVariantFloatValue(obj, "area", p.Area)
 	setVariantInt64Value(obj, "quantity", p.Quantity)
+	if p.CostInput != nil {
+		obj["cost_input"] = p.CostInput
+	}
 	if len(obj) == 0 {
 		return nil, nil
 	}
@@ -3423,38 +3516,150 @@ func syncSKUItemProjectionFromTaskDetail(item *domain.TaskSKUItem, task *domain.
 }
 
 func (s *taskService) listActiveCostRulesForText(ctx context.Context, categoryID *int64, categoryCode, notes string) ([]*domain.CostRule, error) {
+	rules, _, err := s.listActiveCostRulesForTextWithTrace(ctx, categoryID, categoryCode, notes)
+	return rules, err
+}
+
+func (s *taskService) listActiveCostRulesForBindingOrText(ctx context.Context, categoryID *int64, categoryCode, erpIID, productIID, notes string) ([]*domain.CostRule, domain.CostRuleMatchTrace, error) {
+	trace := domain.CostRuleMatchTrace{
+		ERPIID:     strings.TrimSpace(erpIID),
+		ProductIID: strings.TrimSpace(productIID),
+	}
+	asOf := time.Now()
+	if s.costRuleBindingRepo != nil {
+		candidates := []struct {
+			raw  string
+			mode domain.CostRuleMatchMode
+		}{
+			{raw: erpIID, mode: domain.CostRuleMatchModeBindingERPIID},
+			{raw: productIID, mode: domain.CostRuleMatchModeBindingProductIID},
+		}
+		for _, candidate := range candidates {
+			normalized := domain.NormalizeIID(candidate.raw)
+			if normalized == "" {
+				continue
+			}
+			binding, err := s.costRuleBindingRepo.GetActiveByNormalizedIID(ctx, normalized)
+			if err != nil {
+				return nil, trace, err
+			}
+			if binding == nil || strings.TrimSpace(binding.RuleGroup) == "" {
+				continue
+			}
+			rules, err := s.costRuleRepo.ListActiveByCategory(ctx, nil, binding.RuleGroup, asOf)
+			if err != nil {
+				return nil, trace, err
+			}
+			if len(rules) == 0 {
+				continue
+			}
+			trace.MatchMode = candidate.mode
+			trace.NormalizedIID = normalized
+			trace.RuleGroup = strings.TrimSpace(binding.RuleGroup)
+			trace.LegacyAliasFallback = false
+			return appendVirtualCostRules(rules, trace.RuleGroup, notes), trace, nil
+		}
+	}
+	rules, fallbackTrace, err := s.listActiveCostRulesForTextWithTrace(ctx, categoryID, categoryCode, notes)
+	if fallbackTrace.ERPIID == "" {
+		fallbackTrace.ERPIID = trace.ERPIID
+	}
+	if fallbackTrace.ProductIID == "" {
+		fallbackTrace.ProductIID = trace.ProductIID
+	}
+	if fallbackTrace.NormalizedIID == "" {
+		fallbackTrace.NormalizedIID = firstNonEmptyString(domain.NormalizeIID(erpIID), domain.NormalizeIID(productIID))
+	}
+	return rules, fallbackTrace, err
+}
+
+func (s *taskService) listActiveCostRulesForTextWithTrace(ctx context.Context, categoryID *int64, categoryCode, notes string) ([]*domain.CostRule, domain.CostRuleMatchTrace, error) {
 	asOf := time.Now()
 	rules := make([]*domain.CostRule, 0, 4)
 	seen := make(map[int64]bool)
-	for _, alias := range costCategoryAliasesFromText(categoryCode, notes) {
-		aliasRules, err := s.costRuleRepo.ListActiveByCategory(ctx, nil, alias, asOf)
-		if err != nil {
-			return nil, err
-		}
-		for _, rule := range aliasRules {
-			if rule == nil || seen[rule.RuleID] {
-				continue
+	trace := domain.CostRuleMatchTrace{
+		MatchMode:           domain.CostRuleMatchModeNoMatch,
+		RuleGroup:           strings.TrimSpace(categoryCode),
+		LegacyAliasFallback: false,
+	}
+	if s.costLegacyAliasFallbackEnabled {
+		for _, alias := range costCategoryAliasesFromText(categoryCode, notes) {
+			aliasRules, err := s.costRuleRepo.ListActiveByCategory(ctx, nil, alias, asOf)
+			if err != nil {
+				return nil, trace, err
 			}
-			rules = append(rules, rule)
-			seen[rule.RuleID] = true
+			for _, rule := range aliasRules {
+				if rule == nil || seen[rule.RuleID] {
+					continue
+				}
+				rules = append(rules, rule)
+				seen[rule.RuleID] = true
+			}
+			if len(aliasRules) > 0 && trace.RuleGroup == strings.TrimSpace(categoryCode) {
+				trace.RuleGroup = alias
+			}
 		}
 	}
 	if len(rules) > 0 {
-		return append(rules, virtualCostRulesFromText(categoryCode, notes)...), nil
+		trace.MatchMode = domain.CostRuleMatchModeLegacyAlias
+		trace.LegacyAliasFallback = true
+		return appendVirtualCostRules(rules, trace.RuleGroup, notes), trace, nil
 	}
 	var err error
 	rules, err = s.costRuleRepo.ListActiveByCategory(ctx, categoryID, categoryCode, asOf)
 	if err != nil {
-		return nil, err
+		return nil, trace, err
 	}
 	if len(rules) == 0 {
-		if virtual := virtualCostRulesFromText(categoryCode, notes); len(virtual) > 0 {
-			rules = append(rules, virtual...)
-		}
-		return rules, nil
+		return appendVirtualCostRules(rules, categoryCode, notes), trace, nil
 	}
-	rules = append(rules, virtualCostRulesFromText(categoryCode, notes)...)
-	return rules, nil
+	trace.MatchMode = domain.CostRuleMatchModeLegacyAlias
+	trace.LegacyAliasFallback = false
+	return appendVirtualCostRules(rules, categoryCode, notes), trace, nil
+}
+
+func applyCostRuleMatchMetadata(result costPreviewComputation, trace domain.CostRuleMatchTrace) costPreviewComputation {
+	if result.MatchedRule != nil && (result.MatchedRule.RuleType == domain.CostRuleTypeModel || result.MatchedRule.Source == LegacyCostRestoreSource) && trace.MatchMode != domain.CostRuleMatchModeBindingERPIID && trace.MatchMode != domain.CostRuleMatchModeBindingProductIID && result.Response != nil {
+		result.Response.EstimatedCost = nil
+		result.Response.RequiresManualReview = true
+		result.Response.Explanation = "统一计价方案必须先精确绑定款式编码，不使用商品名称或类目文字猜测"
+		result.Response.Calculation = &domain.CostCalculation{Status: "missing_input", Lines: []domain.CostLine{}, Missing: []string{result.Response.Explanation}}
+	}
+	if trace.RuleGroup == "" && result.MatchedRule != nil {
+		trace.RuleGroup = strings.TrimSpace(result.MatchedRule.CategoryCode)
+	}
+	if trace.MatchMode == "" {
+		if result.MatchedRule == nil {
+			trace.MatchMode = domain.CostRuleMatchModeNoMatch
+		} else {
+			trace.MatchMode = domain.CostRuleMatchModeLegacyAlias
+		}
+	}
+	result.MatchTrace = trace.Clone()
+	if result.Response != nil {
+		result.Response.MatchMode = string(trace.MatchMode)
+		result.Response.RuleGroup = trace.RuleGroup
+		result.Response.NormalizedIID = trace.NormalizedIID
+		result.Response.LegacyAliasFallback = trace.LegacyAliasFallback
+	}
+	return result
+}
+
+func costRuleMatchTraceFromPreview(prefill costPreviewComputation, erpIID, productIID string) *domain.CostRuleMatchTrace {
+	trace := prefill.MatchTrace.Clone()
+	if trace == nil {
+		trace = &domain.CostRuleMatchTrace{MatchMode: domain.CostRuleMatchModeNoMatch}
+	}
+	if trace.ERPIID == "" {
+		trace.ERPIID = strings.TrimSpace(erpIID)
+	}
+	if trace.ProductIID == "" {
+		trace.ProductIID = strings.TrimSpace(productIID)
+	}
+	if trace.NormalizedIID == "" {
+		trace.NormalizedIID = firstNonEmptyString(domain.NormalizeIID(trace.ERPIID), domain.NormalizeIID(trace.ProductIID))
+	}
+	return trace
 }
 
 func costCategoryAliasesFromText(categoryCode, notes string) []string {
@@ -3474,6 +3679,15 @@ func costCategoryAliasesFromText(categoryCode, notes string) []string {
 		return aliases
 	}
 
+	// A stale task category must not outrank an explicit material name in the
+	// current SKU/product text. This happened to PP adhesive records that still
+	// carried an old KT category and were consequently priced by KT minimums.
+	hasPPMaterial := containsCostAliasPPMaterial(combined)
+	if (strings.Contains(combined, "无背胶") || strings.Contains(compactCostAliasText(combined), "无pp背胶")) && hasPPMaterial {
+		return add("PP_PLAIN")
+	} else if strings.Contains(combined, "背胶") && hasPPMaterial {
+		return add("PP_STICKY")
+	}
 	if strings.Contains(combined, "kt") {
 		if alias := costKTCategoryAliasFromText(categoryCode, notes); alias != "" {
 			return add(alias)
@@ -3497,7 +3711,6 @@ func costCategoryAliasesFromText(categoryCode, notes string) []string {
 		}
 		return add("PHOTO_CLOTH_STANDARD")
 	}
-	hasPPMaterial := containsCostAliasPPMaterial(combined)
 	excludedPaperOrStickyPoster := hasPPMaterial ||
 		strings.Contains(combined, "背胶") ||
 		strings.Contains(combined, "铜版纸") ||
@@ -3520,10 +3733,8 @@ func costCategoryAliasesFromText(categoryCode, notes string) []string {
 	if strings.Contains(combined, "白卡纸") {
 		return add("WHITE_CARD")
 	}
-	if strings.Contains(combined, "无背胶") && hasPPMaterial {
-		return add("PP_PLAIN")
-	} else if strings.Contains(combined, "背胶") && hasPPMaterial {
-		return add("PP_STICKY")
+	if strings.Contains(combined, "亚克力") || strings.Contains(combined, "acrylic") {
+		return add("ACRYLIC")
 	}
 	if strings.Contains(combined, "模切不干胶") || (strings.Contains(combined, "不干胶") && !hasPPMaterial) {
 		return add("DIECUT_STICKER")
@@ -3532,6 +3743,13 @@ func costCategoryAliasesFromText(categoryCode, notes string) []string {
 }
 
 func costKTCategoryAliasFromText(categoryCode, notes string) string {
+	combined := compactCostAliasText(categoryCode + " " + notes)
+	if strings.Contains(combined, "kt") && strings.Contains(combined, "覆膜") {
+		if strings.Contains(combined, "定制") {
+			return "KT_CUSTOM_FILM"
+		}
+		return "KT_STANDARD_FILM"
+	}
 	for _, fragment := range costCategoryAliasFragments(categoryCode, notes) {
 		text := strings.ToLower(strings.TrimSpace(fragment))
 		if !strings.Contains(text, "kt") {
@@ -3619,8 +3837,63 @@ func isCostAliasASCIIAlphaNum(value byte) bool {
 	return (value >= 'a' && value <= 'z') || (value >= '0' && value <= '9')
 }
 
+func appendVirtualCostRules(rules []*domain.CostRule, categoryCode, notes string) []*domain.CostRule {
+	for _, virtual := range virtualCostRulesFromText(categoryCode, notes) {
+		if virtual == nil || hasEquivalentCostRule(rules, virtual) {
+			continue
+		}
+		rules = append(rules, virtual)
+	}
+	return rules
+}
+
+func hasEquivalentCostRule(rules []*domain.CostRule, target *domain.CostRule) bool {
+	if target == nil {
+		return false
+	}
+	for _, rule := range rules {
+		if rule == nil {
+			continue
+		}
+		if !strings.EqualFold(rule.CategoryCode, target.CategoryCode) ||
+			rule.RuleType != target.RuleType ||
+			!strings.EqualFold(strings.TrimSpace(rule.SpecialProcessKeyword), strings.TrimSpace(target.SpecialProcessKeyword)) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 func virtualCostRulesFromText(categoryCode, notes string) []*domain.CostRule {
-	return nil
+	hasStandardFilm := strings.EqualFold(strings.TrimSpace(categoryCode), "KT_STANDARD_FILM")
+	if !hasStandardFilm {
+		for _, alias := range costCategoryAliasesFromText(categoryCode, notes) {
+			if alias == "KT_STANDARD_FILM" {
+				hasStandardFilm = true
+				break
+			}
+		}
+	}
+	if !hasStandardFilm {
+		return nil
+	}
+	slotPrice := 1.0
+	return []*domain.CostRule{
+		{
+			RuleName:              "常规覆膜KT板开槽加价",
+			RuleVersion:           1,
+			CategoryCode:          "KT_STANDARD_FILM",
+			ProductFamily:         "board",
+			RuleType:              domain.CostRuleTypeSpecialProcessPrice,
+			SpecialProcessKeyword: "开槽",
+			SpecialProcessPrice:   &slotPrice,
+			Priority:              30,
+			IsActive:              true,
+			Source:                "builtin_cost_rule",
+			Remark:                "常规KT板(覆膜)开槽工艺加价",
+		},
+	}
 }
 
 func (s *taskService) resolveTaskCostRuleCategory(ctx context.Context, detail *domain.TaskDetail) (*int64, string, *domain.AppError) {
@@ -3651,19 +3924,19 @@ func applyTextDerivedCostDimensions(detail *domain.TaskDetail, refreshFromText b
 	if detail == nil {
 		return
 	}
-	if refreshAreaFromWidthHeight && detail.Width != nil && detail.Height != nil && *detail.Width > 0 && *detail.Height > 0 {
-		area := (*detail.Width) * (*detail.Height)
+	if refreshAreaFromWidthHeight && !refreshFromText && detail.Width != nil && detail.Height != nil && *detail.Width > 0 && *detail.Height > 0 {
+		area := ((*detail.Width) * (*detail.Height)) / 10000
 		detail.Area = &area
 		return
 	}
-	notes := taskCostPreviewText(detail)
+	notes := taskCostDetailDimensionText(detail)
 	if refreshFromText {
 		extracted := extractCostDimensionsFromText(notes)
 		if extracted.WidthM != nil {
-			detail.Width = cloneFloat64Ptr(extracted.WidthM)
+			detail.Width = costDimensionMetersToCentimeters(extracted.WidthM)
 		}
 		if extracted.HeightM != nil {
-			detail.Height = cloneFloat64Ptr(extracted.HeightM)
+			detail.Height = costDimensionMetersToCentimeters(extracted.HeightM)
 		}
 		if extracted.AreaM2 != nil {
 			detail.Area = cloneFloat64Ptr(extracted.AreaM2)
@@ -3671,13 +3944,13 @@ func applyTextDerivedCostDimensions(detail *domain.TaskDetail, refreshFromText b
 		return
 	}
 	width, height, area := taskCostPreviewDimensions(detail, notes)
-	if detail.Width == nil && width != nil {
-		detail.Width = cloneFloat64Ptr(width)
+	if width != nil {
+		detail.Width = costDimensionMetersToCentimeters(width)
 	}
-	if detail.Height == nil && height != nil {
-		detail.Height = cloneFloat64Ptr(height)
+	if height != nil {
+		detail.Height = costDimensionMetersToCentimeters(height)
 	}
-	if detail.Area == nil && area != nil {
+	if area != nil {
 		detail.Area = cloneFloat64Ptr(area)
 	}
 }
@@ -3700,6 +3973,39 @@ func taskCostPreviewText(detail *domain.TaskDetail) string {
 	), " ")
 }
 
+func taskCostDetailDimensionText(detail *domain.TaskDetail) string {
+	if detail == nil {
+		return ""
+	}
+	return firstCostDimensionText(
+		detail.SizeText,
+		detail.SpecText,
+		detail.CraftText,
+		detail.Process,
+		detail.DesignRequirement,
+		detail.ChangeRequest,
+		detail.Note,
+		detail.Remark,
+		detail.DemandText,
+		detail.Material,
+	)
+}
+
+func firstCostDimensionText(candidates ...string) string {
+	fallback := make([]string, 0, len(candidates))
+	for _, candidate := range candidates {
+		candidate = strings.TrimSpace(candidate)
+		if candidate == "" {
+			continue
+		}
+		if hasCostDimensions(candidate) {
+			return candidate
+		}
+		fallback = append(fallback, candidate)
+	}
+	return strings.Join(uniqueNonEmptyStrings(fallback...), " ")
+}
+
 func taskCostPreviewTextWithTask(task *domain.Task, detail *domain.TaskDetail) string {
 	if task == nil {
 		return taskCostPreviewText(detail)
@@ -3711,26 +4017,50 @@ func taskCostPreviewTextWithTask(task *domain.Task, detail *domain.TaskDetail) s
 	), " ")
 }
 
+func taskCostDimensionText(primary, fallback string) string {
+	primary = strings.TrimSpace(primary)
+	if hasCostDimensions(primary) {
+		return primary
+	}
+	fallback = strings.TrimSpace(fallback)
+	if fallback == "" {
+		return primary
+	}
+	return strings.Join(uniqueNonEmptyStrings(primary, fallback), " ")
+}
+
+func hasCostDimensions(text string) bool {
+	extracted := extractCostDimensionsFromText(text)
+	return extracted.WidthM != nil || extracted.HeightM != nil || extracted.AreaM2 != nil
+}
+
 func taskCostPreviewDimensions(detail *domain.TaskDetail, text string) (*float64, *float64, *float64) {
 	if detail == nil {
 		return nil, nil, nil
 	}
-	width := cloneFloat64Ptr(detail.Width)
-	height := cloneFloat64Ptr(detail.Height)
-	area := cloneFloat64Ptr(detail.Area)
-	if area == nil && (width == nil || height == nil) {
-		extracted := extractCostDimensionsFromText(text)
-		if width == nil {
-			width = cloneFloat64Ptr(extracted.WidthM)
-		}
-		if height == nil {
-			height = cloneFloat64Ptr(extracted.HeightM)
-		}
-		if area == nil {
-			area = cloneFloat64Ptr(extracted.AreaM2)
-		}
+	req := withTextDerivedCostRuleDimensions(domain.CostRulePreviewRequest{
+		Width:  costDimensionCentimetersToMeters(detail.Width),
+		Height: costDimensionCentimetersToMeters(detail.Height),
+		Area:   cloneFloat64Ptr(detail.Area),
+		Notes:  text,
+	})
+	return req.Width, req.Height, req.Area
+}
+
+func costDimensionCentimetersToMeters(value *float64) *float64 {
+	if value == nil {
+		return nil
 	}
-	return width, height, area
+	converted := *value / 100
+	return &converted
+}
+
+func costDimensionMetersToCentimeters(value *float64) *float64 {
+	if value == nil {
+		return nil
+	}
+	converted := *value * 100
+	return &converted
 }
 
 func cloneFloat64Ptr(value *float64) *float64 {
@@ -4215,7 +4545,7 @@ func (s *taskService) createERPBridgeFilingCallLog(ctx context.Context, taskID i
 	if s.integrationCallLogRepo == nil {
 		return nil, startedAt, nil
 	}
-	actor, _ := resolveWorkbenchActorScope(ctx)
+	actor, _ := domain.RequestActorFromContext(ctx)
 	log := &domain.IntegrationCallLog{
 		ConnectorKey:   domain.IntegrationConnectorKeyERPBridgeProductUpsert,
 		OperationKey:   "erp.products.upsert",
@@ -4429,334 +4759,4 @@ func buildERPBridgeFilingEventPayload(result *domain.ERPProductUpsertResult, cal
 		payload["cost_verification"] = result.CostVerification
 	}
 	return payload
-}
-
-func (s *taskService) UpdateProcurement(ctx context.Context, p UpdateTaskProcurementParams) (*domain.ProcurementRecord, *domain.AppError) {
-	task, err := s.taskRepo.GetByID(ctx, p.TaskID)
-	if err != nil {
-		return nil, infraError("get task for procurement update", err)
-	}
-	if task == nil {
-		return nil, domain.ErrNotFound
-	}
-	if appErr := s.taskActionAuthorizer().AuthorizeTaskAction(ctx, TaskActionUpdateProcurement, task); appErr != nil {
-		return nil, appErr
-	}
-	if task.TaskType != domain.TaskTypePurchaseTask {
-		return nil, domain.NewAppError(domain.ErrCodeInvalidStateTransition, "only purchase_task supports procurement maintenance", nil)
-	}
-	if !p.Status.Valid() {
-		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "procurement.status is required and must be draft/prepared/in_progress/completed", nil)
-	}
-	previousRecord, err := s.procurementRepo.GetByTaskID(ctx, p.TaskID)
-	if err != nil {
-		return nil, infraError("get procurement before procurement update", err)
-	}
-	detail, err := s.taskRepo.GetDetailByTaskID(ctx, p.TaskID)
-	if err != nil {
-		return nil, infraError("get task detail before procurement update", err)
-	}
-
-	procurementPrice := cloneFloat64Ptr(p.ProcurementPrice)
-	if procurementPrice == nil && previousRecord != nil {
-		procurementPrice = cloneFloat64Ptr(previousRecord.ProcurementPrice)
-	}
-	quantity := cloneInt64Ptr(p.Quantity)
-	if quantity == nil && previousRecord != nil {
-		quantity = cloneInt64Ptr(previousRecord.Quantity)
-	}
-
-	record := &domain.ProcurementRecord{
-		TaskID:             p.TaskID,
-		Status:             p.Status,
-		ProcurementPrice:   procurementPrice,
-		Quantity:           quantity,
-		SupplierName:       p.SupplierName,
-		PurchaseRemark:     p.PurchaseRemark,
-		ExpectedDeliveryAt: p.ExpectedDeliveryAt,
-	}
-
-	txErr := s.txRunner.RunInTx(ctx, func(tx repo.Tx) error {
-		if err := s.procurementRepo.Upsert(ctx, tx, record); err != nil {
-			return err
-		}
-		if detail != nil {
-			if p.Quantity != nil {
-				detail.Quantity = cloneInt64Ptr(p.Quantity)
-			}
-			if p.ProcurementPrice != nil {
-				detail.ProcurementPrice = cloneFloat64Ptr(p.ProcurementPrice)
-			}
-			if err := s.taskRepo.UpdateDetailBusinessInfo(ctx, tx, detail); err != nil {
-				return err
-			}
-		}
-		_, err := s.taskEventRepo.Append(ctx, tx, p.TaskID, domain.TaskEventProcurementUpdated, &p.OperatorID,
-			mergeTaskEventPayload(taskEventBasePayload(task), map[string]interface{}{
-				"previous_status":      procurementStatusValue(previousRecord),
-				"status":               p.Status,
-				"procurement_price":    record.ProcurementPrice,
-				"quantity":             record.Quantity,
-				"supplier_name":        p.SupplierName,
-				"purchase_remark":      p.PurchaseRemark,
-				"expected_delivery_at": p.ExpectedDeliveryAt,
-				"remark":               p.Remark,
-			}),
-		)
-		return err
-	})
-	if txErr != nil {
-		return nil, infraError("update procurement tx", txErr)
-	}
-
-	updated, err := s.procurementRepo.GetByTaskID(ctx, p.TaskID)
-	if err != nil || updated == nil {
-		return nil, infraError("re-read procurement after update", err)
-	}
-	s.triggerFilingBestEffort(ctx, TriggerTaskFilingParams{
-		TaskID:     p.TaskID,
-		OperatorID: p.OperatorID,
-		Remark:     p.Remark,
-		Source:     TaskFilingTriggerSourceProcurementUpdate,
-	}, "procurement_update_auto_policy")
-	return updated, nil
-}
-
-func (s *taskService) AdvanceProcurement(ctx context.Context, p AdvanceTaskProcurementParams) (*domain.ProcurementRecord, *domain.AppError) {
-	task, err := s.taskRepo.GetByID(ctx, p.TaskID)
-	if err != nil {
-		return nil, infraError("get task for procurement action", err)
-	}
-	if task == nil {
-		return nil, domain.ErrNotFound
-	}
-	if appErr := s.taskActionAuthorizer().AuthorizeTaskAction(ctx, TaskActionAdvanceProcurement, task); appErr != nil {
-		return nil, appErr
-	}
-	if task.TaskType != domain.TaskTypePurchaseTask {
-		return nil, domain.NewAppError(domain.ErrCodeInvalidStateTransition, "only purchase_task supports procurement actions", nil)
-	}
-	if !p.Action.Valid() {
-		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "procurement.action is required and must be prepare/start/complete/reopen", nil)
-	}
-
-	record, err := s.procurementRepo.GetByTaskID(ctx, p.TaskID)
-	if err != nil {
-		return nil, infraError("get procurement for procurement action", err)
-	}
-	if record == nil {
-		record = &domain.ProcurementRecord{
-			TaskID:   p.TaskID,
-			Status:   domain.ProcurementStatusDraft,
-			Quantity: nil,
-		}
-	}
-	if !record.Status.Valid() {
-		record.Status = domain.ProcurementStatusDraft
-	}
-	if !record.Status.CanTransit(p.Action) {
-		return nil, domain.NewAppError(domain.ErrCodeInvalidStateTransition, "procurement action is not allowed from the current status", map[string]interface{}{
-			"current_status": record.Status,
-			"action":         p.Action,
-		})
-	}
-	previousStatus := record.Status
-
-	switch p.Action {
-	case domain.ProcurementActionPrepare:
-		if record.ProcurementPrice == nil {
-			return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "procurement_price is required before procurement prepare", nil)
-		}
-		if record.Quantity == nil || *record.Quantity <= 0 {
-			return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "quantity is required before procurement prepare", nil)
-		}
-		if record.SupplierName == "" {
-			return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "supplier_name is required before procurement prepare", nil)
-		}
-		record.Status = domain.ProcurementStatusPrepared
-	case domain.ProcurementActionStart:
-		record.Status = domain.ProcurementStatusInProgress
-	case domain.ProcurementActionComplete:
-		record.Status = domain.ProcurementStatusCompleted
-	case domain.ProcurementActionReopen:
-		record.Status = domain.ProcurementStatusDraft
-	}
-
-	txErr := s.txRunner.RunInTx(ctx, func(tx repo.Tx) error {
-		if err := s.procurementRepo.Upsert(ctx, tx, record); err != nil {
-			return err
-		}
-		_, err := s.taskEventRepo.Append(ctx, tx, p.TaskID, domain.TaskEventProcurementAdvanced, &p.OperatorID,
-			mergeTaskEventPayload(taskEventBasePayload(task), map[string]interface{}{
-				"action":            p.Action,
-				"previous_status":   string(previousStatus),
-				"status":            record.Status,
-				"procurement_price": record.ProcurementPrice,
-				"quantity":          record.Quantity,
-				"supplier_name":     record.SupplierName,
-				"remark":            p.Remark,
-			}),
-		)
-		return err
-	})
-	if txErr != nil {
-		return nil, infraError("advance procurement tx", txErr)
-	}
-
-	updated, err := s.procurementRepo.GetByTaskID(ctx, p.TaskID)
-	if err != nil || updated == nil {
-		return nil, infraError("re-read procurement after action", err)
-	}
-	s.triggerFilingBestEffort(ctx, TriggerTaskFilingParams{
-		TaskID:     p.TaskID,
-		OperatorID: p.OperatorID,
-		Remark:     p.Remark,
-		Source:     TaskFilingTriggerSourceProcurementAdvance,
-	}, "procurement_advance_auto_policy")
-	return updated, nil
-}
-
-func (s *taskService) PrepareWarehouse(ctx context.Context, p PrepareTaskForWarehouseParams) (*domain.Task, *domain.AppError) {
-	task, err := s.taskRepo.GetByID(ctx, p.TaskID)
-	if err != nil {
-		return nil, infraError("get task for warehouse prepare", err)
-	}
-	if task == nil {
-		return nil, domain.ErrNotFound
-	}
-	if appErr := s.taskActionAuthorizer().AuthorizeTaskAction(ctx, TaskActionWarehousePrepare, task); appErr != nil {
-		return nil, appErr
-	}
-
-	detail, err := s.taskRepo.GetDetailByTaskID(ctx, p.TaskID)
-	if err != nil {
-		return nil, infraError("get task detail for warehouse prepare", err)
-	}
-	assets, err := s.taskAssetRepo.ListByTaskID(ctx, p.TaskID)
-	if err != nil {
-		return nil, infraError("list task assets for warehouse prepare", err)
-	}
-	receipt, err := s.warehouseRepo.GetByTaskID(ctx, p.TaskID)
-	if err != nil {
-		return nil, infraError("get warehouse receipt for warehouse prepare", err)
-	}
-	procurement, err := s.procurementRepo.GetByTaskID(ctx, p.TaskID)
-	if err != nil {
-		return nil, infraError("get procurement for warehouse prepare", err)
-	}
-
-	workflow := buildTaskWorkflowSnapshot(task, detail, procurement, hasFinalTaskAsset(assets), receipt)
-	if !workflow.CanPrepareWarehouse {
-		return nil, domain.NewAppError(
-			domain.ErrCodeInvalidStateTransition,
-			"task is not ready for warehouse handoff",
-			warehouseReadinessErrorDetails(task, workflow),
-		)
-	}
-
-	txErr := s.txRunner.RunInTx(ctx, func(tx repo.Tx) error {
-		if err := s.taskRepo.UpdateStatus(ctx, tx, p.TaskID, domain.TaskStatusPendingWarehouseReceive); err != nil {
-			return err
-		}
-		if err := s.taskRepo.UpdateHandler(ctx, tx, p.TaskID, nil); err != nil {
-			return err
-		}
-		_, err := s.taskEventRepo.Append(ctx, tx, p.TaskID, domain.TaskEventWarehousePrepared, &p.OperatorID,
-			taskTransitionEventPayload(task, task.TaskStatus, domain.TaskStatusPendingWarehouseReceive, task.CurrentHandlerID, nil, map[string]interface{}{
-				"remark":              p.Remark,
-				"from_receipt_status": warehouseReceiptStatusValue(receipt),
-			}),
-		)
-		return err
-	})
-	if txErr != nil {
-		return nil, infraError("prepare warehouse tx", txErr)
-	}
-
-	updated, err := s.taskRepo.GetByID(ctx, p.TaskID)
-	if err != nil || updated == nil {
-		return nil, infraError("re-read task after warehouse prepare", err)
-	}
-	return updated, nil
-}
-
-func (s *taskService) Close(ctx context.Context, p CloseTaskParams) (*domain.TaskReadModel, *domain.AppError) {
-	task, err := s.taskRepo.GetByID(ctx, p.TaskID)
-	if err != nil {
-		return nil, infraError("get task for close", err)
-	}
-	if task == nil {
-		return nil, domain.ErrNotFound
-	}
-	if appErr := s.taskActionAuthorizer().AuthorizeTaskAction(ctx, TaskActionClose, task); appErr != nil {
-		return nil, appErr
-	}
-
-	detail, err := s.taskRepo.GetDetailByTaskID(ctx, p.TaskID)
-	if err != nil {
-		return nil, infraError("get task detail for close", err)
-	}
-	assets, err := s.taskAssetRepo.ListByTaskID(ctx, p.TaskID)
-	if err != nil {
-		return nil, infraError("list task assets for close", err)
-	}
-	receipt, err := s.warehouseRepo.GetByTaskID(ctx, p.TaskID)
-	if err != nil {
-		return nil, infraError("get warehouse receipt for close", err)
-	}
-	procurement, err := s.procurementRepo.GetByTaskID(ctx, p.TaskID)
-	if err != nil {
-		return nil, infraError("get procurement for close", err)
-	}
-
-	workflow := buildTaskWorkflowSnapshot(task, detail, procurement, hasFinalTaskAsset(assets), receipt)
-	if !workflow.Closable {
-		return nil, domain.NewAppError(
-			domain.ErrCodeInvalidStateTransition,
-			"task is not ready to close",
-			closeReadinessErrorDetails(task, workflow),
-		)
-	}
-
-	txErr := s.txRunner.RunInTx(ctx, func(tx repo.Tx) error {
-		if err := s.taskRepo.UpdateStatus(ctx, tx, p.TaskID, domain.TaskStatusCompleted); err != nil {
-			return err
-		}
-		if err := s.taskRepo.UpdateHandler(ctx, tx, p.TaskID, nil); err != nil {
-			return err
-		}
-		if _, err := s.taskEventRepo.Append(ctx, tx, p.TaskID, domain.TaskEventClosed, &p.OperatorID,
-			taskTransitionEventPayload(task, task.TaskStatus, domain.TaskStatusCompleted, task.CurrentHandlerID, nil, map[string]interface{}{
-				"main_status":      string(workflow.MainStatus),
-				"sub_status":       workflow.SubStatus,
-				"remark":           p.Remark,
-				"warehouse_status": warehouseStatusValue(receipt),
-			}),
-		); err != nil {
-			return err
-		}
-		if s.notifications != nil && task.CreatorID > 0 {
-			_, err := s.notifications.CreateNotification(ctx, tx, task.CreatorID, domain.NotificationTypeTaskClosed, mustJSON(map[string]interface{}{
-				"task_id":          task.ID,
-				"task_no":          task.TaskNo,
-				"creator_id":       task.CreatorID,
-				"designer_id":      task.DesignerID,
-				"closed_by":        p.OperatorID,
-				"remark":           p.Remark,
-				"warehouse_status": warehouseStatusValue(receipt),
-			}))
-			if err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if txErr != nil {
-		return nil, infraError("close task tx", txErr)
-	}
-	if s.productManagementCloseSyncer != nil {
-		_ = s.productManagementCloseSyncer.AutoSyncImagesAfterTaskClosed(ctx, p.TaskID, p.OperatorID)
-	}
-
-	return s.loadTaskReadModel(ctx, p.TaskID)
 }

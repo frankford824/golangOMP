@@ -1,6 +1,9 @@
 package handler
 
 import (
+	"strconv"
+	"strings"
+
 	"github.com/gin-gonic/gin"
 
 	"workflow/domain"
@@ -17,168 +20,66 @@ func NewAuditV7Handler(auditSvc service.AuditV7Service, eventSvc service.TaskEve
 	return &AuditV7Handler{auditSvc: auditSvc, eventSvc: eventSvc}
 }
 
-// ── POST /v1/tasks/:id/audit/claim ───────────────────────────────────────────
+// ── GET /v1/tasks/audit/handover-candidates ─────────────────────────────────
 
-type claimAuditReq struct {
-	AuditorID *int64 `json:"auditor_id"`
-	Stage     string `json:"stage"      binding:"required"`
-}
-
-func (h *AuditV7Handler) Claim(c *gin.Context) {
-	taskID, err := parseID(c)
-	if err != nil {
-		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "invalid task id", nil))
-		return
-	}
-	var req claimAuditReq
-	if err := c.ShouldBindJSON(&req); err != nil {
-		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, err.Error(), nil))
-		return
-	}
-	auditorID, appErr := actorIDOrRequestValue(c, req.AuditorID, "auditor_id")
+func (h *AuditV7Handler) ListHandoverCandidates(c *gin.Context) {
+	filter, appErr := parseAuditHandoverCandidateQuery(c)
 	if appErr != nil {
 		respondError(c, appErr)
 		return
 	}
-	if appErr := h.auditSvc.Claim(c.Request.Context(), service.ClaimAuditParams{
-		TaskID:    taskID,
-		AuditorID: auditorID,
-		Stage:     domain.AuditRecordStage(req.Stage),
-	}); appErr != nil {
-		respondError(c, appErr)
-		return
-	}
-	respondOK(c, gin.H{"task_id": taskID, "action": "claimed"})
-}
-
-// ── POST /v1/tasks/:id/audit/approve ─────────────────────────────────────────
-
-type approveAuditReq struct {
-	AuditorID          *int64   `json:"auditor_id"`
-	Stage              string   `json:"stage"       binding:"required"`
-	NextStatus         string   `json:"next_status" binding:"required"`
-	Comment            string   `json:"comment"`
-	IssueTypes         []string `json:"issue_types"`
-	ReplacementAssetID *int64   `json:"replacement_asset_id,omitempty"`
-	PreviousAssetID    *int64   `json:"previous_asset_id,omitempty"`
-	ReplacementNote    string   `json:"replacement_note,omitempty"`
-}
-
-func (h *AuditV7Handler) Approve(c *gin.Context) {
-	taskID, err := parseID(c)
-	if err != nil {
-		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "invalid task id", nil))
-		return
-	}
-	var req approveAuditReq
-	if err := c.ShouldBindJSON(&req); err != nil {
-		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, err.Error(), nil))
-		return
-	}
-	auditorID, appErr := actorIDOrRequestValue(c, req.AuditorID, "auditor_id")
+	result, appErr := h.auditSvc.ListHandoverCandidates(c.Request.Context(), filter)
 	if appErr != nil {
 		respondError(c, appErr)
 		return
 	}
-	if appErr := h.auditSvc.Approve(c.Request.Context(), service.ApproveAuditParams{
-		TaskID:             taskID,
-		AuditorID:          auditorID,
-		Stage:              domain.AuditRecordStage(req.Stage),
-		NextStatus:         domain.TaskStatus(req.NextStatus),
-		Comment:            req.Comment,
-		IssueTypes:         req.IssueTypes,
-		ReplacementAssetID: req.ReplacementAssetID,
-		PreviousAssetID:    req.PreviousAssetID,
-		ReplacementNote:    req.ReplacementNote,
-	}); appErr != nil {
-		respondError(c, appErr)
-		return
-	}
-	respondOK(c, gin.H{"task_id": taskID, "action": "approved"})
+	respondOK(c, result)
 }
 
-// ── POST /v1/tasks/:id/audit/reject ──────────────────────────────────────────
+// ── POST /v1/tasks/audit/handover-batch ─────────────────────────────────────
 
-type rejectAuditReq struct {
-	AuditorID          *int64   `json:"auditor_id"`
-	Stage              string   `json:"stage"           binding:"required"`
-	Comment            string   `json:"comment"         binding:"required"`
-	IssueTypes         []string `json:"issue_types"`
-	AffectsLaunch      bool     `json:"affects_launch"`
-	ReplacementAssetID *int64   `json:"replacement_asset_id,omitempty"`
-	PreviousAssetID    *int64   `json:"previous_asset_id,omitempty"`
-	ReplacementNote    string   `json:"replacement_note,omitempty"`
-}
-
-func (h *AuditV7Handler) Reject(c *gin.Context) {
-	taskID, err := parseID(c)
-	if err != nil {
-		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "invalid task id", nil))
-		return
-	}
-	var req rejectAuditReq
+func (h *AuditV7Handler) BatchHandover(c *gin.Context) {
+	var req service.BatchAuditHandoverParams
 	if err := c.ShouldBindJSON(&req); err != nil {
 		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, err.Error(), nil))
 		return
 	}
-	auditorID, appErr := actorIDOrRequestValue(c, req.AuditorID, "auditor_id")
+	result, appErr := h.auditSvc.BatchHandover(c.Request.Context(), req)
 	if appErr != nil {
 		respondError(c, appErr)
 		return
 	}
-	if appErr := h.auditSvc.Reject(c.Request.Context(), service.RejectAuditParams{
-		TaskID:             taskID,
-		AuditorID:          auditorID,
-		Stage:              domain.AuditRecordStage(req.Stage),
-		Comment:            req.Comment,
-		IssueTypes:         req.IssueTypes,
-		AffectsLaunch:      req.AffectsLaunch,
-		ReplacementAssetID: req.ReplacementAssetID,
-		PreviousAssetID:    req.PreviousAssetID,
-		ReplacementNote:    req.ReplacementNote,
-	}); appErr != nil {
-		respondError(c, appErr)
-		return
-	}
-	respondOK(c, gin.H{"task_id": taskID, "action": "rejected"})
+	respondOK(c, result)
 }
 
-// ── POST /v1/tasks/:id/audit/transfer ────────────────────────────────────────
-
-type transferAuditReq struct {
-	FromAuditorID *int64 `json:"from_auditor_id"`
-	ToAuditorID   int64  `json:"to_auditor_id"   binding:"required"`
-	Stage         string `json:"stage"           binding:"required"`
-	Comment       string `json:"comment"`
-}
-
-func (h *AuditV7Handler) Transfer(c *gin.Context) {
-	taskID, err := parseID(c)
-	if err != nil {
-		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "invalid task id", nil))
-		return
-	}
-	var req transferAuditReq
-	if err := c.ShouldBindJSON(&req); err != nil {
-		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, err.Error(), nil))
-		return
-	}
-	fromAuditorID, appErr := actorIDOrRequestValue(c, req.FromAuditorID, "from_auditor_id")
+func parseAuditHandoverCandidateQuery(c *gin.Context) (service.AuditHandoverCandidateFilter, *domain.AppError) {
+	page, appErr := parseAuditHandoverCandidateIntQuery(c, "page")
 	if appErr != nil {
-		respondError(c, appErr)
-		return
+		return service.AuditHandoverCandidateFilter{}, appErr
 	}
-	if appErr := h.auditSvc.Transfer(c.Request.Context(), service.TransferAuditParams{
-		TaskID:        taskID,
-		FromAuditorID: fromAuditorID,
-		ToAuditorID:   req.ToAuditorID,
-		Stage:         domain.AuditRecordStage(req.Stage),
-		Comment:       req.Comment,
-	}); appErr != nil {
-		respondError(c, appErr)
-		return
+	pageSize, appErr := parseAuditHandoverCandidateIntQuery(c, "page_size")
+	if appErr != nil {
+		return service.AuditHandoverCandidateFilter{}, appErr
 	}
-	respondOK(c, gin.H{"task_id": taskID, "action": "transferred"})
+	return service.AuditHandoverCandidateFilter{
+		Keyword:      strings.TrimSpace(c.Query("keyword")),
+		Status:       domain.TaskStatus(strings.TrimSpace(c.Query("status"))),
+		OwnerOrgTeam: strings.TrimSpace(c.Query("owner_org_team")),
+		Page:         page,
+		PageSize:     pageSize,
+	}, nil
+}
+
+func parseAuditHandoverCandidateIntQuery(c *gin.Context, name string) (int, *domain.AppError) {
+	raw := strings.TrimSpace(c.Query(name))
+	if raw == "" {
+		return 0, nil
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil || value < 1 {
+		return 0, domain.NewAppError(domain.ErrCodeInvalidRequest, name+" must be a positive integer", nil)
+	}
+	return value, nil
 }
 
 // ── POST /v1/tasks/:id/audit/handover ────────────────────────────────────────
@@ -189,6 +90,20 @@ type handoverAuditReq struct {
 	Reason           string `json:"reason"             binding:"required"`
 	CurrentJudgement string `json:"current_judgement"`
 	RiskRemark       string `json:"risk_remark"`
+}
+
+func (h *AuditV7Handler) ChangeOwner(c *gin.Context) {
+	id, err := parseID(c)
+	var req service.AuditOwnerChange
+	if err != nil || c.ShouldBindJSON(&req) != nil {
+		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "请检查审核操作、任务版本和原因。", nil))
+		return
+	}
+	if appErr := h.auditSvc.ChangeAuditOwner(c.Request.Context(), id, req); appErr != nil {
+		respondError(c, appErr)
+		return
+	}
+	respondOK(c, domain.AuditOwnerResult{TaskID: id})
 }
 
 func (h *AuditV7Handler) Handover(c *gin.Context) {

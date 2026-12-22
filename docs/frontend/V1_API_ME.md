@@ -1,7 +1,7 @@
 # 当前用户
 
-> Revision: V1.3-A2 i_id-first task/ERP/search integration (2026-04-27)
-> Source: docs/api/openapi.yaml (post V1.3-A2)
+> Revision: V8 current contract (2026-07-20)
+> Source: docs/api/openapi.yaml
 
 > 来源: `docs/api/openapi.yaml`；业务口径参考 V1 四份权威文档。本文不覆盖 OpenAPI 契约。
 
@@ -31,7 +31,7 @@
 
 | 参数 | 位置 | 类型 | 必填 | 说明 |
 |---|---|---|---|---|
-| `task_type` | query | string | 否 | Optional task_type filter (e.g. `new_product_development`, `purchase_task`). |
+| `task_type` | query | string | 否 | Optional task_type filter (for example `new_product_development` or `retouch_task`). |
 | `limit` | query | integer | 否 | - |
 | `cursor` | query | string | 否 | Opaque cursor returned by a previous page; omit for first page. |
 
@@ -74,7 +74,7 @@ curl -X GET https://api.example.com/v1/me/task-drafts \
 - 当前用户 family 只面向当前 token，不应用于管理其他用户。
 - `GET /v1/me/avatar-files/{filename}` 是公开随机头像资源，浏览器可直接作为图片地址加载；头像变更仍走登录后的上传/删除接口。
 - 通知路径拆到 `V1_API_NOTIFICATIONS.md`，避免重复接入。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
 - 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
 
 ## GET /v1/me
@@ -106,10 +106,10 @@ curl -X GET https://api.example.com/v1/me/task-drafts \
 ```json
 {
   "data": {
+    "must_change_password": true,
     "id": 123,
     "username": "string",
-    "account": "string",
-    "display_name": "string"
+    "account": "string"
   }
 }
 ```
@@ -154,10 +154,10 @@ Content-Type: `application/json`
 ```json
 {
   "data": {
+    "must_change_password": true,
     "id": 123,
     "username": "string",
-    "account": "string",
-    "display_name": "string"
+    "account": "string"
   }
 }
 ```
@@ -183,7 +183,7 @@ curl -X PATCH https://api.example.com/v1/me \
 - 当前用户 family 只面向当前 token，不应用于管理其他用户。
 - `GET /v1/me/avatar-files/{filename}` 是公开随机头像资源，浏览器可直接作为图片地址加载；头像变更仍走登录后的上传/删除接口。
 - 通知路径拆到 `V1_API_NOTIFICATIONS.md`，避免重复接入。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
 - 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
 
 ## POST /v1/me/avatar
@@ -219,10 +219,10 @@ Content-Type: `multipart/form-data`
 ```json
 {
   "data": {
+    "must_change_password": true,
     "id": 123,
     "username": "string",
-    "account": "string",
-    "display_name": "string"
+    "account": "string"
   }
 }
 ```
@@ -259,10 +259,10 @@ curl -X POST https://api.example.com/v1/me/avatar \
 ```json
 {
   "data": {
+    "must_change_password": true,
     "id": 123,
     "username": "string",
-    "account": "string",
-    "display_name": "string"
+    "account": "string"
   }
 }
 ```
@@ -286,7 +286,7 @@ curl -X DELETE https://api.example.com/v1/me/avatar \
 - 当前用户 family 只面向当前 token，不应用于管理其他用户。
 - `GET /v1/me/avatar-files/{filename}` 是公开随机头像资源，浏览器可直接作为图片地址加载；头像变更仍走登录后的上传/删除接口。
 - 通知路径拆到 `V1_API_NOTIFICATIONS.md`，避免重复接入。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
 - 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
 
 ## GET /v1/me/avatar-files/{filename}
@@ -335,7 +335,7 @@ curl -X GET https://api.example.com/v1/me/avatar-files/<filename>
 - 当前用户 family 只面向当前 token，不应用于管理其他用户。
 - `GET /v1/me/avatar-files/{filename}` 是公开随机头像资源，浏览器可直接作为图片地址加载；头像变更仍走登录后的上传/删除接口。
 - 通知路径拆到 `V1_API_NOTIFICATIONS.md`，避免重复接入。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
 - 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
 
 ## POST /v1/me/change-password
@@ -386,7 +386,7 @@ curl -X POST https://api.example.com/v1/me/change-password \
 - 当前用户 family 只面向当前 token，不应用于管理其他用户。
 - `GET /v1/me/avatar-files/{filename}` 是公开随机头像资源，浏览器可直接作为图片地址加载；头像变更仍走登录后的上传/删除接口。
 - 通知路径拆到 `V1_API_NOTIFICATIONS.md`，避免重复接入。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
 - 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
 
 ## GET /v1/me/org
@@ -449,6 +449,6 @@ curl -X GET https://api.example.com/v1/me/org \
 - 当前用户 family 只面向当前 token，不应用于管理其他用户。
 - `GET /v1/me/avatar-files/{filename}` 是公开随机头像资源，浏览器可直接作为图片地址加载；头像变更仍走登录后的上传/删除接口。
 - 通知路径拆到 `V1_API_NOTIFICATIONS.md`，避免重复接入。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
 - 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
 

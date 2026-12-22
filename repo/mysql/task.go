@@ -12,9 +12,30 @@ import (
 	"workflow/repo"
 )
 
-type taskRepo struct{ db *DB }
+type taskRepo struct {
+	db      *DB
+	history participantHistory
+}
 
 func NewTaskRepo(db *DB) repo.TaskRepo { return &taskRepo{db: db} }
+
+func (r *taskRepo) EnqueueTaskCreateFiling(ctx context.Context, taskID, actorID int64) error {
+	if taskID <= 0 {
+		return fmt.Errorf("task_id must be positive")
+	}
+	_, err := r.db.db.ExecContext(ctx, `
+		INSERT INTO task_erp_outbox (task_id, job_type, dedupe_key, payload_json)
+		VALUES (?, 'task_filing', ?, JSON_OBJECT(
+			'task_id', ?, 'operator_id', ?, 'source', 'task_create'
+		))
+		ON DUPLICATE KEY UPDATE
+			status = IF(status = 'succeeded' OR alert_status='stopped', status, 'pending'),
+			next_retry_at = IF(status = 'succeeded' OR alert_status='stopped', next_retry_at, NULL),
+			lease_token = IF(status = 'succeeded' OR alert_status='stopped', lease_token, NULL),
+			lease_until = IF(status = 'succeeded' OR alert_status='stopped', lease_until, NULL)`,
+		taskID, fmt.Sprintf("task_filing:create:%d", taskID), taskID, actorID)
+	return err
+}
 
 func (r *taskRepo) Create(ctx context.Context, tx repo.Tx, task *domain.Task, detail *domain.TaskDetail) (int64, error) {
 	sqlTx := Unwrap(tx)
@@ -30,11 +51,11 @@ func (r *taskRepo) Create(ctx context.Context, tx repo.Tx, task *domain.Task, de
 	res, err := sqlTx.ExecContext(ctx, `
 		INSERT INTO tasks
 		  (task_no, source_mode, product_id, sku_code, product_name_snapshot,
-		   task_type, operator_group_id, owner_team, owner_department, owner_org_team, creator_id, requester_id, designer_id, current_handler_id,
+		   task_type, operator_group_id, owner_team, owner_department, owner_department_id, owner_org_team, owner_team_id, creator_id, requester_id, designer_id, current_handler_id,
 		   task_status, priority, deadline_at, need_outsource, is_outsource, business_lane, customization_required, customization_source_type,
 		   last_customization_operator_id, warehouse_reject_reason, warehouse_reject_category,
 		   is_batch_task, batch_item_count, batch_mode, primary_sku_code, sku_generation_status)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		task.TaskNo,
 		string(task.SourceMode),
 		toNullInt64(task.ProductID),
@@ -44,7 +65,9 @@ func (r *taskRepo) Create(ctx context.Context, tx repo.Tx, task *domain.Task, de
 		toNullInt64(task.OperatorGroupID),
 		task.OwnerTeam,
 		sql.NullString{String: task.OwnerDepartment, Valid: strings.TrimSpace(task.OwnerDepartment) != ""},
+		toNullInt64(task.OwnerDepartmentID),
 		sql.NullString{String: task.OwnerOrgTeam, Valid: strings.TrimSpace(task.OwnerOrgTeam) != ""},
+		toNullInt64(task.OwnerTeamID),
 		task.CreatorID,
 		toNullInt64(task.RequesterID),
 		toNullInt64(task.DesignerID),
@@ -80,14 +103,14 @@ func (r *taskRepo) Create(ctx context.Context, tx repo.Tx, task *domain.Task, de
 		   category, category_id, category_code, category_name,
 		   source_product_id, source_product_name, source_search_entry_code, source_match_type, source_match_rule,
 		   matched_category_code, matched_search_entry_code, matched_mapping_rule_json, product_selection_snapshot_json,
-		   change_request, design_requirement, product_short_name, material_mode, material_other,
+		   change_request, design_requirement, set_mode_hint, product_short_name, material_mode, material_other,
 			   cost_price_mode, base_sale_price, product_channel, sku_code_type, reference_images_json, reference_file_refs_json, reference_link,
 		   spec_text, material, size_text, craft_text,
 		   width, height, area, quantity, process,
 		   procurement_price, cost_price, estimated_cost, cost_rule_id, cost_rule_name, cost_rule_source,
 		   matched_rule_version, prefill_source, prefill_at,
 		   requires_manual_review, manual_cost_override, manual_cost_override_reason, override_actor, override_at, filing_status, filing_error_message, filed_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		taskID,
 		detail.DemandText,
 		detail.CopyText,
@@ -110,6 +133,7 @@ func (r *taskRepo) Create(ctx context.Context, tx repo.Tx, task *domain.Task, de
 		detail.ProductSelectionSnapshotJSON,
 		detail.ChangeRequest,
 		detail.DesignRequirement,
+		detail.SetModeHint,
 		detail.ProductShortName,
 		detail.MaterialMode,
 		detail.MaterialOther,
@@ -163,13 +187,13 @@ func (r *taskRepo) CreateSKUItems(ctx context.Context, tx repo.Tx, items []*doma
 	sqlTx := Unwrap(tx)
 	stmt, err := sqlTx.PrepareContext(ctx, `
 		INSERT INTO task_sku_items
-		  (task_id, sequence_no, sku_code, sku_status, product_id, erp_product_id,
-			   product_name_snapshot, product_short_name, category_code, material_mode,
+		  (task_id, sequence_no, sku_code, sku_status, sku_origin, product_id, erp_product_id,
+			   product_name_snapshot, product_i_id, product_short_name, category_code, material_mode,
 			   cost_price_mode, quantity, base_sale_price, cost_price, estimated_cost, cost_rule_id, cost_rule_name,
 		   cost_rule_source, matched_rule_version, prefill_source, prefill_at, requires_manual_review,
 		   manual_cost_override, manual_cost_override_reason, override_actor, override_at,
-			   design_requirement, variant_json, reference_file_refs_json, dedupe_key, sku_code_type)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+			   design_requirement, set_mode_hint, variant_json, reference_file_refs_json, dedupe_key, sku_code_type)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return fmt.Errorf("prepare insert task_sku_items: %w", err)
 	}
@@ -185,9 +209,11 @@ func (r *taskRepo) CreateSKUItems(ctx context.Context, tx repo.Tx, items []*doma
 			item.SequenceNo,
 			item.SKUCode,
 			string(item.SKUStatus),
+			firstNonEmptyString(item.SKUOrigin, "native"),
 			toNullInt64(item.ProductID),
 			toNullStringPtr(item.ERPProductID),
 			item.ProductNameSnapshot,
+			item.ProductIID,
 			item.ProductShortName,
 			item.CategoryCode,
 			item.MaterialMode,
@@ -208,6 +234,7 @@ func (r *taskRepo) CreateSKUItems(ctx context.Context, tx repo.Tx, items []*doma
 			item.OverrideActor,
 			toNullTime(item.OverrideAt),
 			item.DesignRequirement,
+			item.SetModeHint,
 			toNullJSONString(item.VariantJSON),
 			marshalReferenceFileRefs(item.ReferenceFileRefs),
 			item.DedupeKey,
@@ -226,12 +253,27 @@ func (r *taskRepo) CreateSKUItems(ctx context.Context, tx repo.Tx, items []*doma
 func (r *taskRepo) GetByID(ctx context.Context, id int64) (*domain.Task, error) {
 	row := r.db.db.QueryRowContext(ctx, `
 		SELECT id, task_no, source_mode, product_id, sku_code, product_name_snapshot,
-		       task_type, operator_group_id, owner_team, owner_department, owner_org_team, creator_id, requester_id, designer_id, current_handler_id,
-		       task_status, priority, deadline_at, need_outsource, is_outsource, COALESCE(business_lane, ''), customization_required, customization_source_type,
+		       task_type, operator_group_id, owner_team, owner_department, owner_org_team, owner_department_id, owner_team_id, creator_id, requester_id, designer_id, current_handler_id,
+		       task_status, workflow_revision, priority, deadline_at, need_outsource, is_outsource, COALESCE(business_lane, ''), customization_required, customization_source_type,
 		       last_customization_operator_id, warehouse_reject_reason, warehouse_reject_category,
 		       is_batch_task, batch_item_count, batch_mode, primary_sku_code, sku_generation_status,
-		       created_at, updated_at
-		FROM tasks WHERE id = ?`, id)
+		       created_at, updated_at, (t.task_status='PendingAudit' AND `+taskPendingHandoverSQL+`)
+		FROM tasks t WHERE id = ?`, id)
+	return scanTask(row)
+}
+
+// GetByIDForUpdate returns one task while holding its row lock for the caller's
+// transaction. Upload completion uses it to revalidate terminal task state
+// before replacing a current resource.
+func (r *taskRepo) GetByIDForUpdate(ctx context.Context, tx repo.Tx, id int64) (*domain.Task, error) {
+	row := Unwrap(tx).QueryRowContext(ctx, `
+		SELECT id, task_no, source_mode, product_id, sku_code, product_name_snapshot,
+		       task_type, operator_group_id, owner_team, owner_department, owner_org_team, owner_department_id, owner_team_id, creator_id, requester_id, designer_id, current_handler_id,
+		       task_status, workflow_revision, priority, deadline_at, need_outsource, is_outsource, COALESCE(business_lane, ''), customization_required, customization_source_type,
+		       last_customization_operator_id, warehouse_reject_reason, warehouse_reject_category,
+		       is_batch_task, batch_item_count, batch_mode, primary_sku_code, sku_generation_status,
+		       created_at, updated_at, (t.task_status='PendingAudit' AND `+taskPendingHandoverSQL+`)
+		FROM tasks t WHERE id = ? FOR UPDATE`, id)
 	return scanTask(row)
 }
 
@@ -241,7 +283,7 @@ func (r *taskRepo) GetDetailByTaskID(ctx context.Context, taskID int64) (*domain
 		       category, category_id, category_code, category_name,
 		       source_product_id, source_product_name, source_search_entry_code, source_match_type, source_match_rule,
 		       matched_category_code, matched_search_entry_code, matched_mapping_rule_json, product_selection_snapshot_json,
-		       change_request, design_requirement, product_short_name, material_mode, material_other,
+		       change_request, design_requirement, COALESCE(set_mode_hint, 0), product_short_name, material_mode, material_other,
 			       cost_price_mode, base_sale_price, product_channel, COALESCE(sku_code_type, ''), reference_images_json, COALESCE(reference_file_refs_json, ''), reference_link,
 		       spec_text, material, size_text, craft_text,
 		       width, height, area, quantity, process,
@@ -265,7 +307,7 @@ func (r *taskRepo) GetDetailByTaskID(ctx context.Context, taskID int64) (*domain
 		&detail.Remark, &detail.Note, &detail.RiskFlagsJSON, &detail.Category, &categoryID, &detail.CategoryCode, &detail.CategoryName,
 		&sourceProductID, &detail.SourceProductName, &detail.SourceSearchEntryCode, &detail.SourceMatchType, &detail.SourceMatchRule,
 		&detail.MatchedCategoryCode, &detail.MatchedSearchEntryCode, &detail.MatchedMappingRuleJSON, &detail.ProductSelectionSnapshotJSON,
-		&detail.ChangeRequest, &detail.DesignRequirement, &detail.ProductShortName, &detail.MaterialMode, &detail.MaterialOther,
+		&detail.ChangeRequest, &detail.DesignRequirement, &detail.SetModeHint, &detail.ProductShortName, &detail.MaterialMode, &detail.MaterialOther,
 		&detail.CostPriceMode, &baseSalePrice, &detail.ProductChannel, &detail.SKUCodeType, &detail.ReferenceImagesJSON, &detail.ReferenceFileRefsJSON, &detail.ReferenceLink,
 		&detail.SpecText,
 		&detail.Material, &detail.SizeText, &detail.CraftText,
@@ -327,7 +369,7 @@ func (r *taskRepo) GetSKUItemBySKUCode(ctx context.Context, skuCode string) (*do
 		       cost_price_mode, quantity, base_sale_price, cost_price, estimated_cost, cost_rule_id, cost_rule_name,
 		       cost_rule_source, matched_rule_version, prefill_source, prefill_at, requires_manual_review,
 		       manual_cost_override, manual_cost_override_reason, override_actor, override_at,
-			       design_requirement, variant_json, COALESCE(reference_file_refs_json, ''),
+			       design_requirement, COALESCE(set_mode_hint, 0), variant_json, COALESCE(reference_file_refs_json, ''),
 			       dedupe_key, COALESCE(sku_code_type, ''), created_at, updated_at
 		FROM task_sku_items
 		WHERE sku_code = ?`, skuCode)
@@ -349,7 +391,7 @@ func (r *taskRepo) ListSKUItemsByTaskID(ctx context.Context, taskID int64) ([]*d
 		       cost_price_mode, quantity, base_sale_price, cost_price, estimated_cost, cost_rule_id, cost_rule_name,
 		       cost_rule_source, matched_rule_version, prefill_source, prefill_at, requires_manual_review,
 		       manual_cost_override, manual_cost_override_reason, override_actor, override_at,
-			       design_requirement, variant_json, COALESCE(reference_file_refs_json, ''),
+		       design_requirement, COALESCE(set_mode_hint, 0), variant_json, COALESCE(reference_file_refs_json, ''),
 			       dedupe_key, COALESCE(sku_code_type, ''), created_at, updated_at
 		FROM task_sku_items
 		WHERE task_id = ?
@@ -506,52 +548,111 @@ func (r *taskRepo) UpdateSKUItemCostInfo(ctx context.Context, tx repo.Tx, item *
 	return nil
 }
 
+// Keep both index columns in ORDER BY: MySQL can then stop its reverse
+// (task_id, sequence) scan as soon as it finds a qualifying event.
+const taskListBusinessTimeSQL = `COALESCE((SELECT activity_event.created_at
+     FROM task_event_logs activity_event
+    WHERE activity_event.task_id = t.id
+      AND activity_event.event_type NOT IN
+          ('task.filing.triggered','task.filing.readback_confirmed',
+           'task.erp_image.auto_synced','task.erp_image.auto_sync_failed','task.erp_image.awaiting_upload')
+      AND NOT (activity_event.event_type='task.cost.updated' AND
+            COALESCE(JSON_VALUE(activity_event.payload,'$.source'),'') IN ('cost_sync_ack','cost_sync_agree'))
+    ORDER BY activity_event.task_id DESC, activity_event.sequence DESC
+    LIMIT 1), t.created_at)`
+
+// A handover clears current_handler_id until the recipient accepts it.
+const taskPendingHandoverSQL = `EXISTS (
+	SELECT 1 FROM audit_handovers ah_pending
+	WHERE ah_pending.task_id = t.id AND ah_pending.status = 'pending_takeover'
+)`
+
 func (r *taskRepo) List(ctx context.Context, filter repo.TaskListFilter) ([]*domain.TaskListItem, int64, error) {
-	spec, err := buildTaskListQuerySpec(filter, nil)
+	matches, err := r.matchingEvents(ctx, filter)
 	if err != nil {
 		return nil, 0, err
 	}
+	opts := taskListQueryBuildOptions{
+		EventTaskIDs:             matches.ids,
+		UseSearchDocumentKeyword: !filter.NameOnly && taskListSearchDocumentKeywordSupported(filter.Keyword) && taskSearchDocumentsTableExists(ctx, r.db.db),
+	}
+	spec, err := buildTaskListQuerySpecWithOptions(filter, nil, opts)
+	if err != nil {
+		return nil, 0, err
+	}
+	items, total, err := r.queryTaskListPage(ctx, filter, spec)
+	if err != nil && spec.usesFullText && ctx.Err() == nil &&
+		(isMySQLFullTextCacheLimit(err) || isMySQLFullTextIndexMissing(err)) {
+		// Rebuild both queries once. The failed page and a successful full-text
+		// count may otherwise describe different result sets.
+		opts.LiteralDocumentKeyword = true
+		spec, err = buildTaskListQuerySpecWithOptions(filter, nil, opts)
+		if err != nil {
+			return nil, 0, err
+		}
+		items, total, err = r.queryTaskListPage(ctx, filter, spec)
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	if err := r.addTaskMatchReasons(ctx, filter, items, matches.reasons); err != nil {
+		return nil, 0, err
+	}
+	if err := r.hydrateTaskListSKUItems(ctx, items); err != nil {
+		return nil, 0, err
+	}
+	return items, total, nil
+}
 
-	countQuery := fmt.Sprintf(`SELECT COUNT(*) %s WHERE %s`, spec.fromSQL, spec.whereSQL)
+func (r *taskRepo) queryTaskListPage(ctx context.Context, filter repo.TaskListFilter, spec taskListQuerySpec) ([]*domain.TaskListItem, int64, error) {
+	countQuery := fmt.Sprintf(`SELECT COUNT(*) %s WHERE %s`, spec.countFromSQL, spec.whereSQL)
 	var total int64
-	if err := r.db.db.QueryRowContext(ctx, countQuery, spec.args...).Scan(&total); err != nil {
+	countCtx, cancelCount := mysqlReadQueryContext(ctx)
+	if err := r.db.db.QueryRowContext(countCtx, countQuery, spec.args...).Scan(&total); err != nil {
+		cancelCount()
 		return nil, 0, fmt.Errorf("count tasks: %w", err)
 	}
+	cancelCount()
 
 	page, pageSize := normalizePage(filter.Page, filter.PageSize)
 	offset := (page - 1) * pageSize
 
 	query := fmt.Sprintf(`
 		SELECT t.id, t.task_no, t.product_id, t.sku_code, t.product_name_snapshot,
-		       t.task_type, t.source_mode, t.owner_team, COALESCE(t.owner_department, ''), COALESCE(t.owner_org_team, ''), t.priority, t.creator_id, t.requester_id, t.designer_id, t.current_handler_id,
+		       t.task_type, t.source_mode, t.owner_team, COALESCE(t.owner_department, ''), COALESCE(t.owner_org_team, ''), t.owner_department_id, t.owner_team_id, t.workflow_revision, t.priority, t.creator_id, t.requester_id, t.designer_id, t.current_handler_id,
 		       COALESCE(requester_user.display_name, requester_user.username, ''), COALESCE(creator_user.display_name, creator_user.username, ''), COALESCE(designer_user.display_name, designer_user.username, ''), COALESCE(handler_user.display_name, handler_user.username, ''),
-		       t.task_status, t.created_at, t.updated_at, t.deadline_at, t.need_outsource, t.is_outsource, COALESCE(t.business_lane, ''), t.customization_required, COALESCE(t.customization_source_type, ''),
-		       t.last_customization_operator_id, COALESCE(t.warehouse_reject_reason, ''), COALESCE(t.warehouse_reject_category, ''),
-			       t.is_batch_task, t.batch_item_count, t.batch_mode, COALESCE(t.primary_sku_code, ''), COALESCE(td.sku_code_type, ''),
+		       t.task_status, t.created_at,
+		       `+taskListBusinessTimeSQL+` AS business_updated_at,
+		       t.deadline_at, COALESCE(t.business_lane, ''), t.customization_required,
+		       t.is_batch_task, t.batch_item_count, t.batch_mode, COALESCE(t.primary_sku_code, ''), COALESCE(td.sku_code_type, ''),
 		       td.category, td.category_code, td.category_name,
 		       td.source_product_id, td.source_product_name, td.source_search_entry_code, td.source_match_type, td.source_match_rule,
 		       td.matched_category_code, td.matched_search_entry_code, td.product_selection_snapshot_json,
 		       td.spec_text, td.material, td.size_text, td.craft_text,
-		       pr.procurement_price, pr.status AS procurement_status, pr.quantity, pr.supplier_name, pr.expected_delivery_at,
 		       td.cost_price, td.estimated_cost, td.cost_rule_id, td.cost_rule_name, td.cost_rule_source,
 		       td.matched_rule_version, td.prefill_source, td.prefill_at,
 		       td.requires_manual_review, td.manual_cost_override, td.manual_cost_override_reason, td.override_actor, td.override_at,
 		       td.filing_status, COALESCE(td.filing_error_message, ''), COALESCE(td.filing_trigger_source, ''),
 		       td.last_filing_attempt_at, td.last_filed_at, COALESCE(td.erp_sync_required, 0), COALESCE(td.erp_sync_version, 0),
 		       COALESCE(td.last_filing_payload_hash, ''), COALESCE(td.last_filing_payload_json, ''), td.filed_at,
-		       wr.status AS warehouse_status,
-		       %s AS latest_asset_type
+		       CASE WHEN t.task_status <> 'PendingAudit' THEN ''
+		            WHEN t.current_handler_id > 0 THEN 'claimed'
+		            WHEN `+taskPendingHandoverSQL+` THEN 'handover'
+		            ELSE 'unclaimed' END AS audit_state
 		%s
 		%s
 		WHERE %s
-		ORDER BY t.updated_at DESC, t.id DESC
-		LIMIT ? OFFSET ?`, spec.latestAssetExpr, spec.fromSQL, taskActorNameJoins(), spec.whereSQL)
+		ORDER BY %s
+		LIMIT ? OFFSET ?`, spec.fromSQL, taskActorNameJoins(), spec.whereSQL, taskListOrderBy(filter.Sort))
 	pageArgs := append(append([]interface{}{}, spec.args...), pageSize, offset)
 
-	rows, err := r.db.db.QueryContext(ctx, query, pageArgs...)
+	queryCtx, cancelQuery := mysqlReadQueryContext(ctx)
+	rows, err := r.db.db.QueryContext(queryCtx, query, pageArgs...)
 	if err != nil {
+		cancelQuery()
 		return nil, 0, fmt.Errorf("list tasks: %w", err)
 	}
+	defer cancelQuery()
 	defer rows.Close()
 
 	var items []*domain.TaskListItem
@@ -565,52 +666,116 @@ func (r *taskRepo) List(ctx context.Context, filter repo.TaskListFilter) ([]*dom
 	if err := rows.Err(); err != nil {
 		return nil, 0, err
 	}
-	if err := r.hydrateTaskListSKUItems(ctx, items); err != nil {
-		return nil, 0, err
-	}
 	return items, total, nil
 }
 
-func (r *taskRepo) ListFilterOptions(ctx context.Context) (*domain.TaskFilterOptions, error) {
-	creators, err := r.listTaskActorFilterOptions(ctx, "creator_id")
+func taskListOrderBy(sortToken string) string {
+	token := strings.TrimSpace(sortToken)
+	desc := strings.HasPrefix(token, "-")
+	field := strings.TrimPrefix(token, "-")
+	column := "business_updated_at"
+	switch field {
+	case "task_no":
+		column = "t.task_no"
+	case "due_at":
+		column = "t.deadline_at"
+	case "created_at":
+		column = "t.created_at"
+	case "updated_at", "":
+		// Task list "updated_at" is the latest business event, not the physical
+		// tasks.updated_at column. Maintenance backfills may touch thousands of
+		// task rows in one second and must not scramble the user-facing order.
+		column = "business_updated_at"
+	default:
+		column = "business_updated_at"
+		desc = true
+	}
+	direction := "ASC"
+	if desc || field == "" {
+		direction = "DESC"
+	}
+	return column + " " + direction + ", t.id DESC"
+}
+
+func taskActorNameJoins() string {
+	return `
+			LEFT JOIN users requester_user ON requester_user.id = t.requester_id
+			LEFT JOIN users creator_user ON creator_user.id = t.creator_id
+			LEFT JOIN users designer_user ON designer_user.id = t.designer_id
+			LEFT JOIN users handler_user ON handler_user.id = t.current_handler_id`
+}
+
+func (r *taskRepo) ListFilterOptions(ctx context.Context, filter repo.TaskListFilter) (*domain.TaskFilterOptions, error) {
+	participants, err := r.listTaskActorFilterOptions(ctx, "participants", filter)
+	if err != nil {
+		return nil, fmt.Errorf("list task participants: %w", err)
+	}
+	creators, err := r.listTaskActorFilterOptions(ctx, "creator_id", filter)
 	if err != nil {
 		return nil, fmt.Errorf("list task creator filter options: %w", err)
 	}
-	designers, err := r.listTaskActorFilterOptions(ctx, "designer_id")
+	designers, err := r.listTaskActorFilterOptions(ctx, "designer_id", filter)
 	if err != nil {
 		return nil, fmt.Errorf("list task designer filter options: %w", err)
 	}
+	auditors, err := r.listTaskActorFilterOptions(ctx, "current_handler_id", filter)
+	if err != nil {
+		return nil, fmt.Errorf("list current task auditors: %w", err)
+	}
+	departments, err := r.listTaskDepartmentFilterOptions(ctx, filter)
+	if err != nil {
+		return nil, fmt.Errorf("list task department filter options: %w", err)
+	}
+	teams, err := r.listTaskTeamFilterOptions(ctx, filter)
+	if err != nil {
+		return nil, fmt.Errorf("list task team filter options: %w", err)
+	}
 	return &domain.TaskFilterOptions{
-		Creators:  creators,
-		Designers: designers,
+		Participants:     participants,
+		Creators:         creators,
+		Auditors:         auditors,
+		Designers:        designers,
+		OwnerDepartments: departments,
+		OwnerTeams:       teams,
 	}, nil
 }
 
-func (r *taskRepo) listTaskActorFilterOptions(ctx context.Context, actorColumn string) ([]domain.TaskFilterActorOption, error) {
+func (r *taskRepo) listTaskActorFilterOptions(ctx context.Context, actorColumn string, filter repo.TaskListFilter) ([]domain.TaskFilterActorOption, error) {
 	switch actorColumn {
-	case "creator_id", "designer_id":
+	case "creator_id", "designer_id", "current_handler_id", "participants":
 	default:
 		return nil, fmt.Errorf("unsupported task actor filter column %q", actorColumn)
 	}
+	whereSQL, scopeArgs := taskFilterOptionsScopeWhere(filter)
+	if actorColumn == "current_handler_id" {
+		whereSQL += " AND t.task_status = 'PendingAudit'"
+	}
+	var source string
+	if actorColumn == "participants" {
+		pairs, err := r.participantPairs(ctx)
+		if err != nil {
+			return nil, err
+		}
+		source = participantSourceSQL(whereSQL)
+		scopeArgs = append(scopeArgs, pairs)
+	} else {
+		source = "SELECT t.id,t.updated_at,t." + actorColumn + " AS actor_id FROM tasks t WHERE " + whereSQL
+	}
 	query := fmt.Sprintf(`
-		SELECT actor_id,
+        SELECT actor_id,
 		       COALESCE(NULLIF(u.display_name, ''), NULLIF(u.username, ''), CAST(actor_id AS CHAR)) AS name,
 		       COALESCE(u.username, '') AS username,
 		       COALESCE(u.display_name, '') AS display_name,
 		       COALESCE(u.department, '') AS department,
 		       COALESCE(u.team, '') AS team,
-		       COUNT(*) AS task_count,
-		       MAX(actor_tasks.updated_at) AS last_used_at
-		  FROM (
-		        SELECT t.%s AS actor_id, t.updated_at
-		          FROM tasks t
-		         WHERE t.%s IS NOT NULL AND t.%s > 0
-		       ) actor_tasks
-		  LEFT JOIN users u ON u.id = actor_tasks.actor_id
+		       COUNT(DISTINCT actor_tasks.id) AS task_count,
+               MAX(actor_tasks.updated_at) AS last_used_at
+          FROM (%s) actor_tasks
+          LEFT JOIN users u ON u.id = actor_tasks.actor_id
+         WHERE actor_tasks.actor_id > 0
 		 GROUP BY actor_id, u.username, u.display_name, u.department, u.team
-		 ORDER BY last_used_at DESC, task_count DESC, actor_id DESC
-		 LIMIT 500`, actorColumn, actorColumn, actorColumn)
-	rows, err := r.db.db.QueryContext(ctx, query)
+		 ORDER BY last_used_at DESC, task_count DESC, actor_id DESC`, source)
+	rows, err := r.db.db.QueryContext(ctx, query, scopeArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -653,67 +818,76 @@ func (r *taskRepo) listTaskActorFilterOptions(ctx context.Context, actorColumn s
 	return options, nil
 }
 
-func (r *taskRepo) ListBoardCandidates(ctx context.Context, filter repo.TaskBoardCandidateFilter) ([]*domain.TaskListItem, error) {
-	if len(filter.CandidateFilters) == 0 {
-		return []*domain.TaskListItem{}, nil
-	}
-
-	spec, err := buildTaskListQuerySpec(filter.TaskListFilter, filter.CandidateFilters)
+func (r *taskRepo) listTaskDepartmentFilterOptions(ctx context.Context, filter repo.TaskListFilter) ([]domain.TaskFilterOrgOption, error) {
+	whereSQL, scopeArgs := taskFilterOptionsScopeWhere(filter)
+	rows, err := r.db.db.QueryContext(ctx, `
+		SELECT t.owner_department_id,
+		       COALESCE(NULLIF(d.name, ''), NULLIF(MAX(t.owner_department), ''), CAST(t.owner_department_id AS CHAR)) AS name,
+		       COUNT(*) AS task_count,
+		       MAX(t.updated_at) AS last_used_at
+		  FROM tasks t
+		  LEFT JOIN org_departments d ON d.id = t.owner_department_id
+		 WHERE t.owner_department_id IS NOT NULL AND t.owner_department_id > 0 AND `+whereSQL+`
+		 GROUP BY t.owner_department_id, d.name
+		 ORDER BY last_used_at DESC, task_count DESC, t.owner_department_id DESC`, scopeArgs...)
 	if err != nil {
 		return nil, err
-	}
-
-	query := fmt.Sprintf(`
-		SELECT t.id, t.task_no, t.product_id, t.sku_code, t.product_name_snapshot,
-		       t.task_type, t.source_mode, t.owner_team, COALESCE(t.owner_department, ''), COALESCE(t.owner_org_team, ''), t.priority, t.creator_id, t.requester_id, t.designer_id, t.current_handler_id,
-		       COALESCE(requester_user.display_name, requester_user.username, ''), COALESCE(creator_user.display_name, creator_user.username, ''), COALESCE(designer_user.display_name, designer_user.username, ''), COALESCE(handler_user.display_name, handler_user.username, ''),
-		       t.task_status, t.created_at, t.updated_at, t.deadline_at, t.need_outsource, t.is_outsource, COALESCE(t.business_lane, ''), t.customization_required, COALESCE(t.customization_source_type, ''),
-		       t.last_customization_operator_id, COALESCE(t.warehouse_reject_reason, ''), COALESCE(t.warehouse_reject_category, ''),
-			       t.is_batch_task, t.batch_item_count, t.batch_mode, COALESCE(t.primary_sku_code, ''), COALESCE(td.sku_code_type, ''),
-		       td.category, td.category_code, td.category_name,
-		       td.source_product_id, td.source_product_name, td.source_search_entry_code, td.source_match_type, td.source_match_rule,
-		       td.matched_category_code, td.matched_search_entry_code, td.product_selection_snapshot_json,
-		       td.spec_text, td.material, td.size_text, td.craft_text,
-		       pr.procurement_price, pr.status AS procurement_status, pr.quantity, pr.supplier_name, pr.expected_delivery_at,
-		       td.cost_price, td.estimated_cost, td.cost_rule_id, td.cost_rule_name, td.cost_rule_source,
-		       td.matched_rule_version, td.prefill_source, td.prefill_at,
-		       td.requires_manual_review, td.manual_cost_override, td.manual_cost_override_reason, td.override_actor, td.override_at,
-		       td.filing_status, COALESCE(td.filing_error_message, ''), COALESCE(td.filing_trigger_source, ''),
-		       td.last_filing_attempt_at, td.last_filed_at, COALESCE(td.erp_sync_required, 0), COALESCE(td.erp_sync_version, 0),
-		       COALESCE(td.last_filing_payload_hash, ''), COALESCE(td.last_filing_payload_json, ''), td.filed_at,
-		       wr.status AS warehouse_status,
-		       %s AS latest_asset_type
-		%s
-		%s
-		WHERE %s
-		ORDER BY t.updated_at DESC, t.id DESC`, spec.latestAssetExpr, spec.fromSQL, taskActorNameJoins(), spec.whereSQL)
-
-	rows, err := r.db.db.QueryContext(ctx, query, spec.args...)
-	if err != nil {
-		return nil, fmt.Errorf("list board candidates: %w", err)
 	}
 	defer rows.Close()
-
-	var items []*domain.TaskListItem
+	options := make([]domain.TaskFilterOrgOption, 0, 32)
 	for rows.Next() {
-		item, err := scanTaskListItemRow(rows)
-		if err != nil {
+		var option domain.TaskFilterOrgOption
+		var lastUsedAt sql.NullTime
+		if err := rows.Scan(&option.ID, &option.Name, &option.TaskCount, &lastUsedAt); err != nil {
 			return nil, err
 		}
-		items = append(items, item)
+		option.LastUsedAt = fromNullTime(lastUsedAt)
+		options = append(options, option)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+	return options, rows.Err()
 }
 
-func taskActorNameJoins() string {
-	return `
-			LEFT JOIN users requester_user ON requester_user.id = t.requester_id
-			LEFT JOIN users creator_user ON creator_user.id = t.creator_id
-			LEFT JOIN users designer_user ON designer_user.id = t.designer_id
-			LEFT JOIN users handler_user ON handler_user.id = t.current_handler_id`
+func (r *taskRepo) listTaskTeamFilterOptions(ctx context.Context, filter repo.TaskListFilter) ([]domain.TaskFilterOrgOption, error) {
+	whereSQL, scopeArgs := taskFilterOptionsScopeWhere(filter)
+	rows, err := r.db.db.QueryContext(ctx, `
+		SELECT t.owner_team_id,
+		       COALESCE(NULLIF(team.name, ''), NULLIF(MAX(t.owner_org_team), ''), CAST(t.owner_team_id AS CHAR)) AS name,
+		       COALESCE(team.department_id, MAX(t.owner_department_id)) AS department_id,
+		       COALESCE(NULLIF(department.name, ''), NULLIF(MAX(t.owner_department), '')) AS department_name,
+		       COUNT(*) AS task_count,
+		       MAX(t.updated_at) AS last_used_at
+		  FROM tasks t
+		  LEFT JOIN org_teams team ON team.id = t.owner_team_id
+		  LEFT JOIN org_departments department ON department.id = team.department_id
+		 WHERE t.owner_team_id IS NOT NULL AND t.owner_team_id > 0 AND `+whereSQL+`
+		 GROUP BY t.owner_team_id, team.name, team.department_id, department.name
+		 ORDER BY last_used_at DESC, task_count DESC, t.owner_team_id DESC`, scopeArgs...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	options := make([]domain.TaskFilterOrgOption, 0, 64)
+	for rows.Next() {
+		var option domain.TaskFilterOrgOption
+		var departmentID sql.NullInt64
+		var departmentName sql.NullString
+		var lastUsedAt sql.NullTime
+		if err := rows.Scan(&option.ID, &option.Name, &departmentID, &departmentName, &option.TaskCount, &lastUsedAt); err != nil {
+			return nil, err
+		}
+		option.DepartmentID = fromNullInt64(departmentID)
+		option.DepartmentName = departmentName.String
+		option.LastUsedAt = fromNullTime(lastUsedAt)
+		options = append(options, option)
+	}
+	return options, rows.Err()
+}
+
+func taskFilterOptionsScopeWhere(filter repo.TaskListFilter) (string, []interface{}) {
+	where := []string{"1=1"}
+	args := make([]interface{}, 0, 16)
+	appendTaskDataScopeWhere(&where, &args, filter)
+	return strings.Join(where, " AND "), args
 }
 
 func (r *taskRepo) hydrateTaskListSKUItems(ctx context.Context, items []*domain.TaskListItem) error {
@@ -967,6 +1141,11 @@ func (r *taskRepo) UpdateDetailBusinessInfo(ctx context.Context, tx repo.Tx, det
 	if err != nil {
 		return fmt.Errorf("update task detail business info: %w", err)
 	}
+	// 列表与详情展示的「更新时间」读的是 tasks.updated_at。只改 task_details 时它不会动，
+	// 运营编辑完备注或设计需求后看到的仍是旧时间。
+	if _, err := sqlTx.ExecContext(ctx, `UPDATE tasks SET updated_at = CURRENT_TIMESTAMP WHERE id = ?`, detail.TaskID); err != nil {
+		return fmt.Errorf("touch task updated_at after business info update: %w", err)
+	}
 	if err := reindexTaskSearchDocument(ctx, sqlTx, detail.TaskID); err != nil {
 		return err
 	}
@@ -1083,53 +1262,19 @@ func (r *taskRepo) UpdateHandler(ctx context.Context, tx repo.Tx, id int64, hand
 	return nil
 }
 
-func (r *taskRepo) UpdateNeedOutsource(ctx context.Context, tx repo.Tx, id int64, needOutsource bool) error {
-	sqlTx := Unwrap(tx)
-	_, err := sqlTx.ExecContext(ctx,
-		`UPDATE tasks SET need_outsource = ? WHERE id = ?`,
-		needOutsource, id,
-	)
-	if err != nil {
-		return fmt.Errorf("update task need_outsource: %w", err)
-	}
-	return nil
-}
-
-func (r *taskRepo) UpdateCustomizationState(ctx context.Context, tx repo.Tx, id int64, lastOperatorID *int64, rejectReason, rejectCategory string) error {
-	sqlTx := Unwrap(tx)
-	_, err := sqlTx.ExecContext(ctx,
-		`UPDATE tasks
-		 SET last_customization_operator_id = ?,
-		     warehouse_reject_reason = ?,
-		     warehouse_reject_category = ?
-		 WHERE id = ?`,
-		toNullInt64(lastOperatorID),
-		rejectReason,
-		rejectCategory,
-		id,
-	)
-	if err != nil {
-		return fmt.Errorf("update task customization state: %w", err)
-	}
-	if err := reindexTaskSearchDocument(ctx, sqlTx, id); err != nil {
-		return err
-	}
-	return nil
-}
-
 func scanTask(row *sql.Row) (*domain.Task, error) {
 	var t domain.Task
-	var productID, operatorGroupID, requesterID, designerID, currentHandlerID, lastCustomizationOperatorID sql.NullInt64
+	var productID, operatorGroupID, ownerDepartmentID, ownerTeamID, requesterID, designerID, currentHandlerID, lastCustomizationOperatorID sql.NullInt64
 	var deadlineAt sql.NullTime
 	var ownerDepartment, ownerOrgTeam, businessLane, customizationSourceType, warehouseRejectReason, warehouseRejectCategory sql.NullString
 	var primarySKUCode sql.NullString
 	err := row.Scan(
 		&t.ID, &t.TaskNo, &t.SourceMode, &productID, &t.SKUCode, &t.ProductNameSnapshot,
-		&t.TaskType, &operatorGroupID, &t.OwnerTeam, &ownerDepartment, &ownerOrgTeam, &t.CreatorID, &requesterID, &designerID, &currentHandlerID,
-		&t.TaskStatus, &t.Priority, &deadlineAt, &t.NeedOutsource, &t.IsOutsource, &businessLane, &t.CustomizationRequired, &customizationSourceType,
+		&t.TaskType, &operatorGroupID, &t.OwnerTeam, &ownerDepartment, &ownerOrgTeam, &ownerDepartmentID, &ownerTeamID, &t.CreatorID, &requesterID, &designerID, &currentHandlerID,
+		&t.TaskStatus, &t.WorkflowRevision, &t.Priority, &deadlineAt, &t.NeedOutsource, &t.IsOutsource, &businessLane, &t.CustomizationRequired, &customizationSourceType,
 		&lastCustomizationOperatorID, &warehouseRejectReason, &warehouseRejectCategory,
 		&t.IsBatchTask, &t.BatchItemCount, &t.BatchMode, &primarySKUCode, &t.SKUGenerationStatus,
-		&t.CreatedAt, &t.UpdatedAt,
+		&t.CreatedAt, &t.UpdatedAt, &t.PendingAuditHandover,
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -1139,6 +1284,8 @@ func scanTask(row *sql.Row) (*domain.Task, error) {
 	}
 	t.ProductID = fromNullInt64(productID)
 	t.OperatorGroupID = fromNullInt64(operatorGroupID)
+	t.OwnerDepartmentID = fromNullInt64(ownerDepartmentID)
+	t.OwnerTeamID = fromNullInt64(ownerTeamID)
 	t.RequesterID = fromNullInt64(requesterID)
 	t.DesignerID = fromNullInt64(designerID)
 	t.CurrentHandlerID = fromNullInt64(currentHandlerID)
@@ -1188,23 +1335,26 @@ func scanTask(row *sql.Row) (*domain.Task, error) {
 
 func scanTaskRow(rows *sql.Rows) (*domain.Task, error) {
 	var t domain.Task
-	var productID, operatorGroupID, requesterID, designerID, currentHandlerID, lastCustomizationOperatorID sql.NullInt64
+	var productID, operatorGroupID, ownerDepartmentID, ownerTeamID, requesterID, designerID, currentHandlerID, lastCustomizationOperatorID sql.NullInt64
 	var deadlineAt sql.NullTime
 	var ownerDepartment, ownerOrgTeam, businessLane, customizationSourceType, warehouseRejectReason, warehouseRejectCategory sql.NullString
 	var primarySKUCode sql.NullString
 	err := rows.Scan(
 		&t.ID, &t.TaskNo, &t.SourceMode, &productID, &t.SKUCode, &t.ProductNameSnapshot,
-		&t.TaskType, &operatorGroupID, &t.OwnerTeam, &ownerDepartment, &ownerOrgTeam, &t.CreatorID, &requesterID, &designerID, &currentHandlerID,
-		&t.TaskStatus, &t.Priority, &deadlineAt, &t.NeedOutsource, &t.IsOutsource, &businessLane, &t.CustomizationRequired, &customizationSourceType,
+		&t.TaskType, &operatorGroupID, &t.OwnerTeam, &ownerDepartment, &ownerOrgTeam, &ownerDepartmentID, &ownerTeamID,
+		&t.CreatorID, &requesterID, &designerID, &currentHandlerID,
+		&t.TaskStatus, &t.WorkflowRevision, &t.Priority, &deadlineAt, &t.NeedOutsource, &t.IsOutsource, &businessLane, &t.CustomizationRequired, &customizationSourceType,
 		&lastCustomizationOperatorID, &warehouseRejectReason, &warehouseRejectCategory,
 		&t.IsBatchTask, &t.BatchItemCount, &t.BatchMode, &primarySKUCode, &t.SKUGenerationStatus,
-		&t.CreatedAt, &t.UpdatedAt,
+		&t.CreatedAt, &t.UpdatedAt, &t.PendingAuditHandover,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("scan task row: %w", err)
 	}
 	t.ProductID = fromNullInt64(productID)
 	t.OperatorGroupID = fromNullInt64(operatorGroupID)
+	t.OwnerDepartmentID = fromNullInt64(ownerDepartmentID)
+	t.OwnerTeamID = fromNullInt64(ownerTeamID)
 	t.RequesterID = fromNullInt64(requesterID)
 	t.DesignerID = fromNullInt64(designerID)
 	t.CurrentHandlerID = fromNullInt64(currentHandlerID)
@@ -1256,21 +1406,13 @@ func scanTaskListItemRow(rows *sql.Rows) (*domain.TaskListItem, error) {
 	var item domain.TaskListItem
 	var productID, requesterID, designerID, currentHandlerID sql.NullInt64
 	var sourceProductID sql.NullInt64
+	var ownerDepartmentID, ownerTeamID sql.NullInt64
 	var deadlineAt sql.NullTime
 	var batchMode sql.NullString
 	var primarySKUCode sql.NullString
-	var businessLane, customizationSourceType sql.NullString
-	var lastCustomizationOperatorID sql.NullInt64
-	var warehouseRejectReason sql.NullString
-	var warehouseRejectCategory sql.NullString
-	var warehouseStatus sql.NullString
-	var latestAssetType sql.NullString
-	var procurementStatus sql.NullString
-	var procurementQuantity sql.NullInt64
-	var supplierName sql.NullString
-	var expectedDeliveryAt sql.NullTime
+	var businessLane sql.NullString
 	var costRuleID, matchedRuleVersion sql.NullInt64
-	var procurementPrice, costPrice, estimatedCost sql.NullFloat64
+	var costPrice, estimatedCost sql.NullFloat64
 	var category, categoryCode, categoryName sql.NullString
 	var sourceProductName, sourceSearchEntryCode, sourceMatchType, sourceMatchRule sql.NullString
 	var matchedCategoryCode, matchedSearchEntryCode sql.NullString
@@ -1286,26 +1428,25 @@ func scanTaskListItemRow(rows *sql.Rows) (*domain.TaskListItem, error) {
 	var prefillAt, overrideAt, filedAt, lastFilingAttemptAt, lastFiledAt sql.NullTime
 	if err := rows.Scan(
 		&item.ID, &item.TaskNo, &productID, &item.SKUCode, &item.ProductNameSnapshot,
-		&item.TaskType, &item.SourceMode, &item.OwnerTeam, &item.OwnerDepartment, &item.OwnerOrgTeam, &item.Priority, &item.CreatorID, &requesterID, &designerID, &currentHandlerID,
+		&item.TaskType, &item.SourceMode, &item.OwnerTeam, &item.OwnerDepartment, &item.OwnerOrgTeam, &ownerDepartmentID, &ownerTeamID, &item.WorkflowRevision, &item.Priority, &item.CreatorID, &requesterID, &designerID, &currentHandlerID,
 		&requesterName, &creatorName, &designerName, &currentHandlerName,
-		&item.TaskStatus, &item.CreatedAt, &item.UpdatedAt, &deadlineAt, &item.NeedOutsource, &item.IsOutsource, &businessLane, &item.CustomizationRequired, &customizationSourceType,
-		&lastCustomizationOperatorID, &warehouseRejectReason, &warehouseRejectCategory,
+		&item.TaskStatus, &item.CreatedAt, &item.UpdatedAt, &deadlineAt, &businessLane, &item.CustomizationRequired,
 		&item.IsBatchTask, &item.BatchItemCount, &batchMode, &primarySKUCode, &item.SKUCodeType,
 		&category, &categoryCode, &categoryName,
 		&sourceProductID, &sourceProductName, &sourceSearchEntryCode, &sourceMatchType, &sourceMatchRule,
 		&matchedCategoryCode, &matchedSearchEntryCode, &productSelectionSnapshotJSON,
 		&specText, &material, &sizeText, &craftText,
-		&procurementPrice, &procurementStatus, &procurementQuantity, &supplierName, &expectedDeliveryAt,
 		&costPrice, &estimatedCost, &costRuleID, &costRuleName, &costRuleSource,
 		&matchedRuleVersion, &prefillSource, &prefillAt,
 		&requiresManualReview, &manualCostOverride, &manualCostOverrideReason, &overrideActor, &overrideAt,
 		&filingStatus, &filingErrorMessage, &filingTriggerSource, &lastFilingAttemptAt, &lastFiledAt, &erpSyncRequired, &erpSyncVersion,
-		&lastFilingPayloadHash, &lastFilingPayloadJSON, &filedAt,
-		&warehouseStatus, &latestAssetType,
+		&lastFilingPayloadHash, &lastFilingPayloadJSON, &filedAt, &item.AuditState,
 	); err != nil {
 		return nil, fmt.Errorf("scan task list item: %w", err)
 	}
 	item.ProductID = fromNullInt64(productID)
+	item.OwnerDepartmentID = fromNullInt64(ownerDepartmentID)
+	item.OwnerTeamID = fromNullInt64(ownerTeamID)
 	item.RequesterID = fromNullInt64(requesterID)
 	item.DesignerID = fromNullInt64(designerID)
 	item.CurrentHandlerID = fromNullInt64(currentHandlerID)
@@ -1316,16 +1457,6 @@ func scanTaskListItemRow(rows *sql.Rows) (*domain.TaskListItem, error) {
 		item.BusinessLane = domain.TaskBusinessLaneFromLegacy(item.CustomizationRequired)
 	}
 	item.WorkflowLane = item.BusinessLane.WorkflowLane()
-	item.LastCustomizationOperatorID = fromNullInt64(lastCustomizationOperatorID)
-	if customizationSourceType.Valid {
-		item.CustomizationSourceType = domain.CustomizationSourceType(customizationSourceType.String)
-	}
-	if warehouseRejectReason.Valid {
-		item.WarehouseRejectReason = warehouseRejectReason.String
-	}
-	if warehouseRejectCategory.Valid {
-		item.WarehouseRejectCategory = warehouseRejectCategory.String
-	}
 	if batchMode.Valid {
 		item.BatchMode = domain.TaskBatchMode(batchMode.String)
 	}
@@ -1359,15 +1490,6 @@ func scanTaskListItemRow(rows *sql.Rows) (*domain.TaskListItem, error) {
 	if currentHandlerName.Valid {
 		item.CurrentHandlerName = currentHandlerName.String
 	}
-	if warehouseStatus.Valid {
-		status := domain.WarehouseReceiptStatus(warehouseStatus.String)
-		item.WarehouseStatus = &status
-	}
-	if latestAssetType.Valid {
-		assetType := domain.TaskAssetType(latestAssetType.String)
-		item.LatestAssetType = &assetType
-	}
-	item.ProcurementPrice = fromNullFloat64(procurementPrice)
 	if categoryCode.Valid {
 		item.CategoryCode = categoryCode.String
 	}
@@ -1408,15 +1530,6 @@ func scanTaskListItemRow(rows *sql.Rows) (*domain.TaskListItem, error) {
 	if craftText.Valid {
 		item.CraftText = craftText.String
 	}
-	if procurementStatus.Valid {
-		status := domain.ProcurementStatus(procurementStatus.String)
-		item.ProcurementStatus = &status
-	}
-	item.ProcurementQuantity = fromNullInt64(procurementQuantity)
-	if supplierName.Valid {
-		item.SupplierName = supplierName.String
-	}
-	item.ExpectedDeliveryAt = fromNullTime(expectedDeliveryAt)
 	item.CostPrice = fromNullFloat64(costPrice)
 	item.EstimatedCost = fromNullFloat64(estimatedCost)
 	item.CostRuleID = fromNullInt64(costRuleID)
@@ -1527,6 +1640,7 @@ func scanTaskSKUItem(scanner interface{ Scan(...interface{}) error }) (*domain.T
 		&item.OverrideActor,
 		&overrideAt,
 		&item.DesignRequirement,
+		&item.SetModeHint,
 		&variantJSON,
 		&referenceFileRefsJSON,
 		&item.DedupeKey,
@@ -1648,52 +1762,78 @@ func marshalReferenceFileRefs(refs []domain.ReferenceFileRef) string {
 	return string(raw)
 }
 
-type taskListQueryExpressions struct {
-	mainStatusExpr            string
-	latestAssetExpr           string
-	subStatusExprs            map[domain.TaskSubStatusScope]string
-	coordinationStatusExpr    string
-	warehousePrepareReadyExpr string
-	warehouseReceiveReadyExpr string
+type taskListQuerySpec struct {
+	usesFullText bool
+	fromSQL      string
+	countFromSQL string
+	whereSQL     string
+	args         []interface{}
 }
 
-type taskListQuerySpec struct {
-	fromSQL         string
-	whereSQL        string
-	args            []interface{}
-	latestAssetExpr string
+type taskListQueryBuildOptions struct {
+	EventTaskIDs             []int64
+	LiteralDocumentKeyword   bool
+	UseSearchDocumentKeyword bool
 }
 
 func buildTaskListQuerySpec(filter repo.TaskListFilter, candidateFilters []domain.TaskQueryFilterDefinition) (taskListQuerySpec, error) {
-	exprs := taskListQueryExpressions{
-		mainStatusExpr:            taskMainStatusExpr(),
-		latestAssetExpr:           taskLatestAssetTypeExpr(),
-		coordinationStatusExpr:    taskCoordinationStatusExpr(),
-		warehouseReceiveReadyExpr: taskWarehouseReceiveReadyExpr(),
-	}
-	exprs.subStatusExprs = taskSubStatusExprs(exprs.latestAssetExpr)
-	exprs.warehousePrepareReadyExpr = taskWarehousePrepareReadyExpr(exprs.latestAssetExpr)
+	return buildTaskListQuerySpecWithOptions(filter, candidateFilters, taskListQueryBuildOptions{})
+}
 
+func buildTaskListQuerySpecWithOptions(filter repo.TaskListFilter, candidateFilters []domain.TaskQueryFilterDefinition, options taskListQueryBuildOptions) (taskListQuerySpec, error) {
 	where := []string{"1=1"}
 	args := []interface{}{}
 
-	if err := appendTaskQueryDefinitionWhere(&where, &args, filter.TaskQueryFilterDefinition, exprs); err != nil {
+	if err := appendTaskQueryDefinitionWhere(&where, &args, filter.TaskQueryFilterDefinition); err != nil {
 		return taskListQuerySpec{}, err
 	}
-	if clause, clauseArgs, err := buildTaskBoardCandidateScopeClause(candidateFilters, exprs); err != nil {
+	if clause, clauseArgs, err := buildTaskBoardCandidateScopeClause(candidateFilters); err != nil {
 		return taskListQuerySpec{}, err
 	} else if clause != "" {
 		where = append(where, clause)
 		args = append(args, clauseArgs...)
 	}
+	if err := appendTaskOperationalBucketWhere(&where, &args, filter.OperationalBucket, time.Now().UTC()); err != nil {
+		return taskListQuerySpec{}, err
+	}
 
 	if filter.MineActorID != nil {
 		actorID := *filter.MineActorID
-		where = append(where, "(t.creator_id = ? OR t.designer_id = ? OR t.current_handler_id = ?)")
-		args = append(args, actorID, actorID, actorID)
-	} else if filter.CreatorID != nil {
+		where = append(where, `(
+			t.created_at >= ?
+			AND (
+				t.creator_id = ?
+				OR t.current_handler_id = ?
+				OR (COALESCE(t.current_handler_id,0)=0 AND t.designer_id = ? AND t.task_status IN (?, ?, ?))
+			)
+		)`)
+		args = append(args,
+			time.Date(2026, time.June, 30, 0, 0, 0, 0, taskOperationalLocation()),
+			actorID,
+			actorID,
+			actorID, string(domain.TaskStatusAssigned), string(domain.TaskStatusInProgress), string(domain.TaskStatusBlocked),
+		)
+		where = append(where, "t.task_status NOT IN (?, ?, ?)")
+		args = append(args, string(domain.TaskStatusCompleted), string(domain.TaskStatusArchived), string(domain.TaskStatusCancelled))
+	}
+	if err := appendTaskSelection(&where, &args, filter, options.EventTaskIDs); err != nil {
+		return taskListQuerySpec{}, err
+	}
+	if filter.CreatorID != nil {
 		where = append(where, "t.creator_id = ?")
 		args = append(args, *filter.CreatorID)
+	}
+	switch filter.AuditState {
+	case domain.TaskAuditClaimed:
+		where = append(where, "t.current_handler_id > 0")
+	case domain.TaskAuditUnclaimed:
+		where = append(where, "COALESCE(t.current_handler_id, 0) = 0", "NOT "+taskPendingHandoverSQL)
+	case domain.TaskAuditHandover:
+		where = append(where, "COALESCE(t.current_handler_id, 0) = 0", taskPendingHandoverSQL)
+	}
+	if filter.CurrentHandlerID != nil {
+		where = append(where, "t.current_handler_id = ?")
+		args = append(args, *filter.CurrentHandlerID)
 	}
 	if filter.DesignerID != nil {
 		where = append(where, "t.designer_id = ?")
@@ -1701,10 +1841,6 @@ func buildTaskListQuerySpec(filter repo.TaskListFilter, candidateFilters []domai
 	}
 	if filter.DesignerEmpty != nil && *filter.DesignerEmpty {
 		where = append(where, "(t.designer_id IS NULL OR t.designer_id = 0)")
-	}
-	if filter.NeedOutsource != nil {
-		where = append(where, "t.need_outsource = ?")
-		args = append(args, *filter.NeedOutsource)
 	}
 	if filter.Overdue != nil {
 		overdueExpr := `(t.deadline_at IS NOT NULL AND t.deadline_at < ? AND t.task_status NOT IN (?, ?, ?))`
@@ -1716,14 +1852,58 @@ func buildTaskListQuerySpec(filter repo.TaskListFilter, candidateFilters []domai
 			args = append(args, time.Now(), string(domain.TaskStatusCompleted), string(domain.TaskStatusArchived), string(domain.TaskStatusCancelled))
 		}
 	}
-	if filter.Keyword != "" {
-		kw := normalizeSearchKeyword(filter.Keyword)
-		keywordClauses := []string{
-			"t.product_name_snapshot LIKE ?",
-			"t.owner_team LIKE ?",
-			"COALESCE(t.owner_department, '') LIKE ?",
-			"COALESCE(t.owner_org_team, '') LIKE ?",
-			`EXISTS (
+	if filter.CreatedFrom != nil {
+		where = append(where, "t.created_at >= ?")
+		args = append(args, *filter.CreatedFrom)
+	}
+	if filter.CreatedTo != nil {
+		where = append(where, "t.created_at <= ?")
+		args = append(args, *filter.CreatedTo)
+	}
+	usesFullText := false
+	if terms := strings.Fields(filter.Keyword); filter.NameOnly && len(terms) > 0 {
+		clause, values := taskListNameMatch(terms)
+		where = append(where, clause)
+		args = append(args, values...)
+	} else if !filter.NameOnly && strings.TrimSpace(filter.Keyword) != "" {
+		kw := normalizeTaskListKeyword(filter.Keyword)
+		if codes := taskListKeywordCodes(filter.Keyword); len(codes) > 0 {
+			// A pasted list is a union of exact identities, not a full-text
+			// phrase. Use source tables so child SKUs do not wait for indexing.
+			placeholders := strings.TrimRight(strings.Repeat("?,", len(codes)), ",")
+			branches := []string{
+				"SELECT id FROM tasks WHERE task_no IN (" + placeholders + ")",
+				"SELECT id FROM tasks WHERE sku_code IN (" + placeholders + ")",
+				"SELECT id FROM tasks WHERE primary_sku_code IN (" + placeholders + ")",
+				"SELECT task_id FROM task_sku_items WHERE sku_code IN (" + placeholders + ")",
+			}
+			where = append(where, "t.id IN ("+strings.Join(branches, " UNION ALL ")+")")
+			for range branches {
+				for _, code := range codes {
+					args = append(args, code)
+				}
+			}
+		} else if options.UseSearchDocumentKeyword {
+			// Recall matching task ids from the search-document read model via a
+			// UNION ALL of indexed lookups, then semi-join with t.id IN (...).
+			// Keeping the union inside an IN subquery lets each branch use its own
+			// BTREE / FULLTEXT index and keeps every placeholder in WHERE order,
+			// instead of an OR predicate that scans the whole document table.
+			recallSQL, recallArgs, fullText := taskSearchDocumentKeywordRecall(kw, options.LiteralDocumentKeyword)
+			usesFullText = fullText
+			if recallSQL != "" {
+				where = append(where, "t.id IN ("+recallSQL+")")
+				args = append(args, recallArgs...)
+			} else {
+				where = append(where, "1 = 0")
+			}
+		} else {
+			keywordClauses := []string{
+				"t.product_name_snapshot LIKE ?",
+				"t.owner_team LIKE ?",
+				"COALESCE(t.owner_department, '') LIKE ?",
+				"COALESCE(t.owner_org_team, '') LIKE ?",
+				`EXISTS (
 				SELECT 1
 				  FROM users task_keyword_actor
 				 WHERE task_keyword_actor.id IN (t.creator_id, t.requester_id, t.designer_id, t.current_handler_id)
@@ -1732,7 +1912,7 @@ func buildTaskListQuerySpec(filter repo.TaskListFilter, candidateFilters []domai
 						OR task_keyword_actor.username LIKE ?
 					   )
 			)`,
-			`EXISTS (
+				`EXISTS (
 				SELECT 1
 				  FROM task_sku_items tsi_text
 				 WHERE tsi_text.task_id = t.id
@@ -1742,58 +1922,171 @@ func buildTaskListQuerySpec(filter repo.TaskListFilter, candidateFilters []domai
 					OR tsi_text.design_requirement LIKE ?
 				   )
 			)`,
-		}
-		keywordArgs := []interface{}{kw.Like, kw.Like, kw.Like, kw.Like, kw.Like, kw.Like, kw.Like, kw.Like, kw.Like}
-		if kw.HasInt64 {
-			keywordClauses = append(keywordClauses, "t.id = ?")
-			keywordArgs = append(keywordArgs, kw.Int64)
-		}
-		if kw.IsCode {
-			keywordClauses = append(keywordClauses,
-				"t.task_no = ?",
-				"t.sku_code = ?",
-				"t.primary_sku_code = ?",
-				"t.task_no LIKE ?",
-				"t.sku_code LIKE ?",
-				"t.primary_sku_code LIKE ?",
-				`EXISTS (
+			}
+			keywordArgs := []interface{}{kw.Like, kw.Like, kw.Like, kw.Like, kw.Like, kw.Like, kw.Like, kw.Like, kw.Like}
+			if kw.HasInt64 {
+				keywordClauses = append(keywordClauses, "t.id = ?")
+				keywordArgs = append(keywordArgs, kw.Int64)
+			}
+			if kw.IsCode {
+				keywordClauses = append(keywordClauses,
+					"t.task_no = ?",
+					"t.sku_code = ?",
+					"t.primary_sku_code = ?",
+					"t.task_no LIKE ?",
+					"t.sku_code LIKE ?",
+					"t.primary_sku_code LIKE ?",
+					`EXISTS (
 					SELECT 1
 					  FROM task_sku_items tsi
 					 WHERE tsi.task_id = t.id
 					   AND (tsi.sku_code = ? OR tsi.sku_code LIKE ?)
 				)`,
-			)
-			keywordArgs = append(keywordArgs, kw.Upper, kw.Upper, kw.Upper, kw.Upper+"%", kw.Upper+"%", kw.Upper+"%", kw.Upper, kw.Upper+"%")
-		} else {
-			keywordClauses = append(keywordClauses,
-				"t.task_no LIKE ?",
-				"t.sku_code LIKE ?",
-				"t.primary_sku_code LIKE ?",
-				`EXISTS (
+				)
+				keywordArgs = append(keywordArgs, kw.Upper, kw.Upper, kw.Upper, kw.Upper+"%", kw.Upper+"%", kw.Upper+"%", kw.Upper, kw.Upper+"%")
+			} else {
+				keywordClauses = append(keywordClauses,
+					"t.task_no LIKE ?",
+					"t.sku_code LIKE ?",
+					"t.primary_sku_code LIKE ?",
+					`EXISTS (
 					SELECT 1
 					  FROM task_sku_items tsi
 					 WHERE tsi.task_id = t.id
 					   AND tsi.sku_code LIKE ?
 				)`,
-			)
-			keywordArgs = append(keywordArgs, kw.Like, kw.Like, kw.Like, kw.Like)
+				)
+				keywordArgs = append(keywordArgs, kw.Like, kw.Like, kw.Like, kw.Like)
+			}
+			where = append(where, "("+strings.Join(keywordClauses, " OR ")+")")
+			args = append(args, keywordArgs...)
 		}
-		where = append(where, "("+strings.Join(keywordClauses, " OR ")+")")
-		args = append(args, keywordArgs...)
+	}
+	if filter.ExcludePendingAuditHandover {
+		where = append(where, `NOT EXISTS (
+			SELECT 1
+			  FROM audit_handovers ah_pending
+			 WHERE ah_pending.task_id = t.id
+			   AND ah_pending.status = ?
+		)`)
+		args = append(args, string(domain.HandoverStatusPendingTakeover))
 	}
 	appendTaskDataScopeWhere(&where, &args, filter)
 
+	whereSQL := strings.Join(where, " AND ")
+	baseFromSQL := taskListBaseFromSQL()
 	return taskListQuerySpec{
-		fromSQL: `
-		FROM tasks t
-		LEFT JOIN task_details td ON td.task_id = t.id
-		LEFT JOIN procurement_records pr ON pr.task_id = t.id
-		LEFT JOIN warehouse_receipts wr ON wr.task_id = t.id
-		` + taskLatestAssetJoinSQL(),
-		whereSQL:        strings.Join(where, " AND "),
-		args:            args,
-		latestAssetExpr: exprs.latestAssetExpr,
+		fromSQL:      baseFromSQL,
+		usesFullText: usesFullText,
+		countFromSQL: baseFromSQL,
+		whereSQL:     whereSQL,
+		args:         args,
 	}, nil
+}
+
+func appendTaskOperationalBucketWhere(
+	where *[]string,
+	args *[]interface{},
+	bucket domain.TaskOperationalBucket,
+	now time.Time,
+) error {
+	if bucket == "" {
+		return nil
+	}
+	if !bucket.Valid() {
+		return fmt.Errorf("invalid task operational bucket %q", bucket)
+	}
+
+	todayStart, tomorrowStart, _, _ := taskOperationalBoundaries(now, taskOperationalLocation())
+	switch bucket {
+	case domain.TaskOperationalBucketActive:
+		*where = append(*where, "t.task_status NOT IN ('Completed', 'Archived', 'Cancelled')")
+	case domain.TaskOperationalBucketDesignPending:
+		*where = append(*where, "t.task_status IN ('Draft', 'PendingAssign', 'Assigned', 'InProgress')")
+	case domain.TaskOperationalBucketPendingAudit:
+		*where = append(*where, "t.task_status = 'PendingAudit'", "t.task_type <> 'retouch_task'")
+	case domain.TaskOperationalBucketHandover:
+		*where = append(*where, "t.task_status = 'PendingAudit'", "COALESCE(t.current_handler_id, 0) = 0", taskPendingHandoverSQL)
+	case domain.TaskOperationalBucketCustomizationInProgress:
+		*where = append(*where,
+			"t.task_status NOT IN ('Completed', 'Archived', 'Cancelled')",
+			"(COALESCE(t.business_lane, '') = 'customization' OR t.customization_required = 1)",
+		)
+	case domain.TaskOperationalBucketOverdue:
+		*where = append(*where,
+			"t.task_status NOT IN ('Completed', 'Archived', 'Cancelled')",
+			"t.deadline_at IS NOT NULL",
+			"t.deadline_at < ?",
+		)
+		*args = append(*args, todayStart)
+	case domain.TaskOperationalBucketDueToday:
+		*where = append(*where, "t.deadline_at >= ?", "t.deadline_at < ?")
+		*args = append(*args, todayStart, tomorrowStart)
+	case domain.TaskOperationalBucketTodayCreated:
+		*where = append(*where, "t.created_at >= ?", "t.created_at < ?")
+		*args = append(*args, todayStart, tomorrowStart)
+	}
+	return nil
+}
+
+func taskListBaseFromSQL() string {
+	return `
+		FROM tasks t
+		LEFT JOIN task_details td ON td.task_id = t.id`
+}
+
+func taskListSearchDocumentKeywordSupported(keyword string) bool {
+	kw := normalizeTaskListKeyword(keyword)
+	return kw.HasInt64 || kw.IsCode || len([]rune(kw.Raw)) >= 2
+}
+
+// taskSearchDocumentKeywordRecall returns a subquery selecting matching task ids
+// from task_search_documents plus its ordered args, for use as
+// `t.id IN (<recall>)`. Code / numeric keywords recall through a UNION ALL of
+// indexed lookups. The final return value indicates whether MATCH was used.
+func taskSearchDocumentKeywordRecall(kw normalizedSearchKeyword, literal bool) (string, []interface{}, bool) {
+	if kw.HasInt64 || kw.IsCode {
+		branches := make([]string, 0, 14)
+		args := make([]interface{}, 0, 14)
+		if kw.HasInt64 {
+			branches = append(branches, "SELECT task_id FROM task_search_documents WHERE task_id = ?")
+			args = append(args, kw.Int64)
+			if len([]rune(kw.Raw)) >= 2 {
+				branches = append(branches, "SELECT task_id FROM task_sku_items WHERE sku_code LIKE ?")
+				args = append(args, kw.Like)
+			}
+		}
+		if kw.IsCode {
+			exact := []string{"task_no", "sku_code", "primary_sku_code", "product_i_id"}
+			for _, col := range exact {
+				branches = append(branches, "SELECT task_id FROM task_search_documents WHERE "+col+" = ?")
+				args = append(args, kw.Upper)
+			}
+			for _, col := range exact {
+				branches = append(branches, "SELECT task_id FROM task_search_documents WHERE "+col+" LIKE ?")
+				args = append(args, kw.Upper+"%")
+			}
+			branches = append(branches,
+				"SELECT task_id FROM task_sku_items WHERE sku_code = ?",
+				"SELECT task_id FROM task_sku_items WHERE sku_code LIKE ?",
+			)
+			args = append(args, kw.Upper, kw.Upper+"%")
+		}
+		if len(branches) == 0 {
+			return "", nil, false
+		}
+		return "SELECT task_id FROM (" + strings.Join(branches, " UNION ALL ") + ") tsd_kw", args, false
+	}
+	if len([]rune(kw.Raw)) >= 2 {
+		// Pasted product paths contain many common ngrams. InnoDB can exhaust
+		// its per-query result cache even when just one title matches. Search
+		// the same document literally, including punctuation and dimensions.
+		if literal || strings.Count(kw.Raw, "/")+strings.Count(kw.Raw, "／") >= 2 {
+			return "SELECT task_id FROM task_search_documents WHERE INSTR(search_text, ?) > 0", []interface{}{kw.Raw}, false
+		}
+		return "SELECT task_id FROM task_search_documents WHERE MATCH(search_text) AGAINST (? IN BOOLEAN MODE)", []interface{}{booleanPhraseSearchQuery(kw.Raw)}, true
+	}
+	return "", nil, false
 }
 
 func appendTaskDataScopeWhere(where *[]string, args *[]interface{}, filter repo.TaskListFilter) {
@@ -1815,52 +2108,19 @@ func appendTaskDataScopeWhere(where *[]string, args *[]interface{}, filter repo.
 			scopeArgs = append(scopeArgs, userIDs...)
 		}
 	}
-	if len(filter.ScopeDepartmentCodes) > 0 {
-		clause, clauseArgs := buildInClause("t.owner_department", stringsToSlice(filter.ScopeDepartmentCodes))
+	if len(filter.ScopeDepartmentIDs) > 0 {
+		clause, clauseArgs := buildInt64InClause("t.owner_department_id", filter.ScopeDepartmentIDs)
 		if clause != "" {
 			scopeClauses = append(scopeClauses, clause)
 			scopeArgs = append(scopeArgs, clauseArgs...)
 		}
 	}
-	if len(filter.ScopeTeamCodes) > 0 {
-		clause, clauseArgs := buildInClause("t.owner_org_team", stringsToSlice(filter.ScopeTeamCodes))
+	if len(filter.ScopeTeamIDs) > 0 {
+		clause, clauseArgs := buildInt64InClause("t.owner_team_id", filter.ScopeTeamIDs)
 		if clause != "" {
 			scopeClauses = append(scopeClauses, clause)
 			scopeArgs = append(scopeArgs, clauseArgs...)
 		}
-	}
-	if len(filter.ScopeManagedDepartmentCodes) > 0 {
-		clause, clauseArgs := buildManagedDepartmentScopeClause(stringsToSlice(filter.ScopeManagedDepartmentCodes))
-		if clause != "" {
-			scopeClauses = append(scopeClauses, clause)
-			scopeArgs = append(scopeArgs, clauseArgs...)
-		}
-	}
-	if len(filter.ScopeManagedTeamCodes) > 0 {
-		clause, clauseArgs := buildManagedTeamScopeClause(stringsToSlice(filter.ScopeManagedTeamCodes))
-		if clause != "" {
-			scopeClauses = append(scopeClauses, clause)
-			scopeArgs = append(scopeArgs, clauseArgs...)
-		}
-	}
-	for _, visibility := range filter.ScopeStageVisibilities {
-		statusClause, statusArgs := buildInClause("t.task_status", comparableValuesToStrings(visibility.Statuses))
-		if statusClause == "" {
-			continue
-		}
-		if visibility.Lane == nil {
-			scopeClauses = append(scopeClauses, statusClause)
-			scopeArgs = append(scopeArgs, statusArgs...)
-			continue
-		}
-		laneClause := workflowLaneConditionSQL(*visibility.Lane)
-		if laneClause == "" {
-			scopeClauses = append(scopeClauses, statusClause)
-			scopeArgs = append(scopeArgs, statusArgs...)
-			continue
-		}
-		scopeClauses = append(scopeClauses, "("+statusClause+" AND "+laneClause+")")
-		scopeArgs = append(scopeArgs, statusArgs...)
 	}
 	if len(scopeClauses) == 0 {
 		*where = append(*where, "1=0")
@@ -1870,51 +2130,12 @@ func appendTaskDataScopeWhere(where *[]string, args *[]interface{}, filter repo.
 	*args = append(*args, scopeArgs...)
 }
 
-func buildManagedDepartmentScopeClause(departments []string) (string, []interface{}) {
-	return buildManagedUserScopeClause("department", "t.owner_department", departments)
-}
-
-func buildManagedTeamScopeClause(teams []string) (string, []interface{}) {
-	return buildManagedUserScopeClause("team", "t.owner_org_team", teams)
-}
-
-func buildManagedUserScopeClause(userColumn, ownerExpr string, values []string) (string, []interface{}) {
-	values = stringsToSlice(values)
-	if len(values) == 0 {
-		return "", nil
-	}
-	expressions := []string{
-		ownerExpr,
-		"(SELECT " + userColumn + " FROM users WHERE id = t.creator_id)",
-		"(SELECT " + userColumn + " FROM users WHERE id = t.designer_id)",
-		"(SELECT " + userColumn + " FROM users WHERE id = t.current_handler_id)",
-	}
-	clauses := make([]string, 0, len(expressions))
-	args := make([]interface{}, 0, len(expressions)*len(values))
-	for _, expr := range expressions {
-		clause, clauseArgs := buildInClause(expr, values)
-		if clause == "" {
-			continue
-		}
-		clauses = append(clauses, clause)
-		args = append(args, clauseArgs...)
-	}
-	if len(clauses) == 0 {
-		return "", nil
-	}
-	return "(" + strings.Join(clauses, " OR ") + ")", args
-}
-
-func workflowLaneConditionSQL(lane domain.WorkflowLane) string {
-	return businessLaneConditionSQL(domain.TaskBusinessLaneFromWorkflowLane(lane))
-}
-
 func businessLaneConditionSQL(lane domain.TaskBusinessLane) string {
 	switch lane {
 	case domain.TaskBusinessLaneCustomization:
-		return "COALESCE(t.business_lane, '') = 'customization'"
+		return "(COALESCE(t.business_lane, '') = 'customization' OR (COALESCE(t.business_lane,'') NOT IN ('normal','customization') AND t.customization_required = 1))"
 	case domain.TaskBusinessLaneNormal:
-		return "(COALESCE(t.business_lane, '') = '' OR t.business_lane = 'normal')"
+		return "(t.business_lane = 'normal' OR (COALESCE(t.business_lane,'') NOT IN ('normal','customization') AND COALESCE(t.customization_required,0) = 0))"
 	default:
 		return ""
 	}
@@ -1948,91 +2169,15 @@ func stringsToSlice(values []string) []string {
 	return out
 }
 
-func appendTaskQueryDefinitionWhere(where *[]string, args *[]interface{}, filter domain.TaskQueryFilterDefinition, exprs taskListQueryExpressions) error {
+func appendTaskQueryDefinitionWhere(where *[]string, args *[]interface{}, filter domain.TaskQueryFilterDefinition) error {
 	appendInClause(where, args, "t.task_status", comparableValuesToStrings(filter.Statuses))
 	appendInClause(where, args, "t.priority", comparableValuesToStrings(filter.Priorities))
 	appendInClause(where, args, "t.task_type", comparableValuesToStrings(filter.TaskTypes))
 	appendInClause(where, args, "t.source_mode", comparableValuesToStrings(filter.SourceModes))
 	appendBusinessLaneClause(where, args, filter.BusinessLanes)
-	appendWorkflowLaneClause(where, args, filter.WorkflowLanes)
-	appendInClause(where, args, "t.owner_department", stringsToSlice(filter.OwnerDepartments))
-	appendInClause(where, args, "t.owner_org_team", stringsToSlice(filter.OwnerOrgTeams))
-	appendInClause(where, args, exprs.mainStatusExpr, comparableValuesToStrings(filter.MainStatuses))
-
-	if len(filter.SubStatusCodes) > 0 {
-		if filter.SubStatusScope != nil {
-			scopeExpr, ok := exprs.subStatusExprs[*filter.SubStatusScope]
-			if !ok {
-				return fmt.Errorf("unsupported task sub-status scope: %s", *filter.SubStatusScope)
-			}
-			appendInClause(where, args, scopeExpr, comparableValuesToStrings(filter.SubStatusCodes))
-		} else {
-			codes := comparableValuesToStrings(filter.SubStatusCodes)
-			scopeWhere := make([]string, 0, len(taskSubStatusScopeOrder()))
-			scopeArgs := make([]interface{}, 0, len(taskSubStatusScopeOrder())*len(codes))
-			for _, scope := range taskSubStatusScopeOrder() {
-				scopeExpr, ok := exprs.subStatusExprs[scope]
-				if !ok {
-					continue
-				}
-				clause, clauseArgs := buildInClause(scopeExpr, codes)
-				if clause == "" {
-					continue
-				}
-				scopeWhere = append(scopeWhere, clause)
-				scopeArgs = append(scopeArgs, clauseArgs...)
-			}
-			if len(scopeWhere) > 0 {
-				*where = append(*where, "("+strings.Join(scopeWhere, " OR ")+")")
-				*args = append(*args, scopeArgs...)
-			}
-		}
-	}
-
-	appendInClause(where, args, exprs.coordinationStatusExpr, comparableValuesToStrings(filter.CoordinationStatuses))
-	if filter.WarehousePrepareReady != nil {
-		*where = append(*where, exprs.warehousePrepareReadyExpr+" = ?")
-		*args = append(*args, boolToInt(*filter.WarehousePrepareReady))
-	}
-	if filter.WarehouseReceiveReady != nil {
-		*where = append(*where, exprs.warehouseReceiveReadyExpr+" = ?")
-		*args = append(*args, boolToInt(*filter.WarehouseReceiveReady))
-	}
-	if len(filter.WarehouseBlockingReasonCodes) > 0 {
-		conditions := make([]string, 0, len(filter.WarehouseBlockingReasonCodes))
-		for _, code := range filter.WarehouseBlockingReasonCodes {
-			condition := taskWarehouseBlockingReasonCondition(code, exprs.latestAssetExpr)
-			if condition == "" {
-				return fmt.Errorf("unsupported workflow reason code: %s", code)
-			}
-			conditions = append(conditions, "("+condition+")")
-		}
-		if len(conditions) > 0 {
-			*where = append(*where, "("+strings.Join(conditions, " OR ")+")")
-		}
-	}
+	appendInClause(where, args, "t.owner_department", domain.ExpandOrgDepartmentAliases(stringsToSlice(filter.OwnerDepartments)))
+	appendInClause(where, args, "t.owner_org_team", domain.ExpandOrgTeamAliases(stringsToSlice(filter.OwnerOrgTeams)))
 	return nil
-}
-
-func appendWorkflowLaneClause(where *[]string, args *[]interface{}, lanes []domain.WorkflowLane) {
-	if len(lanes) == 0 {
-		return
-	}
-	seen := map[domain.WorkflowLane]struct{}{}
-	conditions := make([]string, 0, len(lanes))
-	for _, lane := range lanes {
-		if _, exists := seen[lane]; exists {
-			continue
-		}
-		seen[lane] = struct{}{}
-		if cond := businessLaneConditionSQL(domain.TaskBusinessLaneFromWorkflowLane(lane)); cond != "" {
-			conditions = append(conditions, cond)
-		}
-	}
-	if len(conditions) == 0 {
-		return
-	}
-	*where = append(*where, "("+strings.Join(conditions, " OR ")+")")
 }
 
 func appendBusinessLaneClause(where *[]string, args *[]interface{}, lanes []domain.TaskBusinessLane) {
@@ -2057,7 +2202,7 @@ func appendBusinessLaneClause(where *[]string, args *[]interface{}, lanes []doma
 	*where = append(*where, "("+strings.Join(conditions, " OR ")+")")
 }
 
-func buildTaskBoardCandidateScopeClause(candidateFilters []domain.TaskQueryFilterDefinition, exprs taskListQueryExpressions) (string, []interface{}, error) {
+func buildTaskBoardCandidateScopeClause(candidateFilters []domain.TaskQueryFilterDefinition) (string, []interface{}, error) {
 	if len(candidateFilters) == 0 {
 		return "", nil, nil
 	}
@@ -2067,7 +2212,7 @@ func buildTaskBoardCandidateScopeClause(candidateFilters []domain.TaskQueryFilte
 	for _, candidate := range candidateFilters {
 		candidateWhere := make([]string, 0, 8)
 		candidateArgs := make([]interface{}, 0, 16)
-		if err := appendTaskQueryDefinitionWhere(&candidateWhere, &candidateArgs, candidate, exprs); err != nil {
+		if err := appendTaskQueryDefinitionWhere(&candidateWhere, &candidateArgs, candidate); err != nil {
 			return "", nil, err
 		}
 		if len(candidateWhere) == 0 {
@@ -2078,30 +2223,6 @@ func buildTaskBoardCandidateScopeClause(candidateFilters []domain.TaskQueryFilte
 		scopeArgs = append(scopeArgs, candidateArgs...)
 	}
 	return "(" + strings.Join(scopeClauses, " OR ") + ")", scopeArgs, nil
-}
-
-func taskLatestAssetTypeExpr() string {
-	return `CASE
-		WHEN la.asset_type = 'original' THEN 'source'
-		WHEN la.asset_type IN ('draft', 'revised', 'final', 'outsource_return') THEN 'delivery'
-		ELSE la.asset_type
-	END`
-}
-
-func taskLatestAssetJoinSQL() string {
-	return `LEFT JOIN (
-			SELECT task_id,
-			       CASE
-			         WHEN SUM(CASE WHEN asset_type IN ('delivery', 'draft', 'revised', 'final', 'outsource_return') THEN 1 ELSE 0 END) > 0 THEN 'delivery'
-			         WHEN SUM(CASE WHEN asset_type IN ('source', 'original') THEN 1 ELSE 0 END) > 0 THEN 'source'
-			         WHEN SUM(CASE WHEN asset_type = 'preview' THEN 1 ELSE 0 END) > 0 THEN 'preview'
-			         WHEN SUM(CASE WHEN asset_type = 'design_thumb' THEN 1 ELSE 0 END) > 0 THEN 'design_thumb'
-			         WHEN SUM(CASE WHEN asset_type = 'reference' THEN 1 ELSE 0 END) > 0 THEN 'reference'
-			         ELSE MAX(asset_type)
-			       END AS asset_type
-			FROM task_assets
-			GROUP BY task_id
-		) la ON la.task_id = t.id`
 }
 
 func appendInClause(where *[]string, args *[]interface{}, expr string, values []string) {
@@ -2135,199 +2256,4 @@ func comparableValuesToStrings[T ~string](values []T) []string {
 		out = append(out, string(value))
 	}
 	return out
-}
-
-func boolToInt(value bool) int {
-	if value {
-		return 1
-	}
-	return 0
-}
-
-func taskSubStatusScopeOrder() []domain.TaskSubStatusScope {
-	return []domain.TaskSubStatusScope{
-		domain.TaskSubStatusScopeDesign,
-		domain.TaskSubStatusScopeAudit,
-		domain.TaskSubStatusScopeProcurement,
-		domain.TaskSubStatusScopeWarehouse,
-		domain.TaskSubStatusScopeCustomization,
-		domain.TaskSubStatusScopeProduction,
-	}
-}
-
-func taskMainStatusExpr() string {
-	return `CASE
-		WHEN t.task_status = 'Completed' THEN 'closed'
-		WHEN t.task_status = 'PendingClose' THEN 'pending_close'
-		WHEN wr.status = 'completed' THEN 'pending_close'
-		WHEN wr.status = 'received' THEN 'warehouse_processing'
-		WHEN t.task_status = 'PendingWarehouseReceive' THEN 'pending_warehouse_receive'
-		WHEN td.filing_status = 'filed' OR (COALESCE(td.filing_status, '') = '' AND td.filed_at IS NOT NULL) THEN 'filed'
-		ELSE 'created'
-	END`
-}
-
-func taskCoordinationStatusExpr() string {
-	return `CASE
-		WHEN t.task_type <> 'purchase_task' THEN NULL
-		WHEN pr.task_id IS NULL THEN 'preparing'
-		WHEN t.task_status IN ('PendingClose', 'Completed') THEN 'warehouse_completed'
-		WHEN wr.status = 'completed' THEN 'warehouse_completed'
-		WHEN t.task_status = 'PendingWarehouseReceive' THEN 'handed_to_warehouse'
-		WHEN wr.task_id IS NOT NULL THEN 'handed_to_warehouse'
-		WHEN pr.status = 'completed' THEN 'ready_for_warehouse'
-		WHEN pr.status = 'in_progress' THEN 'awaiting_arrival'
-		ELSE 'preparing'
-	END`
-}
-
-func taskWarehousePrepareReadyExpr(latestAssetExpr string) string {
-	return fmt.Sprintf(`CASE
-		WHEN %s THEN 0
-		ELSE 1
-	END`, taskWarehouseBlockingAnyCondition(latestAssetExpr))
-}
-
-func taskWarehouseReceiveReadyExpr() string {
-	return `CASE
-		WHEN t.task_status = 'PendingWarehouseReceive' AND wr.task_id IS NULL THEN 1
-		ELSE 0
-	END`
-}
-
-func taskWarehouseBlockingAnyCondition(latestAssetExpr string) string {
-	conditions := []string{
-		taskWarehouseBlockingReasonCondition(domain.WorkflowReasonTaskDetailMissing, latestAssetExpr),
-		taskWarehouseBlockingReasonCondition(domain.WorkflowReasonFiledAtMissing, latestAssetExpr),
-		taskWarehouseBlockingReasonCondition(domain.WorkflowReasonCategoryMissing, latestAssetExpr),
-		taskWarehouseBlockingReasonCondition(domain.WorkflowReasonSpecMissing, latestAssetExpr),
-		taskWarehouseBlockingReasonCondition(domain.WorkflowReasonCostPriceMissing, latestAssetExpr),
-		taskWarehouseBlockingReasonCondition(domain.WorkflowReasonProcurementMissing, latestAssetExpr),
-		taskWarehouseBlockingReasonCondition(domain.WorkflowReasonProcurementPriceMissing, latestAssetExpr),
-		taskWarehouseBlockingReasonCondition(domain.WorkflowReasonProcurementQuantityMissing, latestAssetExpr),
-		taskWarehouseBlockingReasonCondition(domain.WorkflowReasonProcurementNotReady, latestAssetExpr),
-		taskWarehouseBlockingReasonCondition(domain.WorkflowReasonTaskAlreadyPendingWH, latestAssetExpr),
-		taskWarehouseBlockingReasonCondition(domain.WorkflowReasonTaskAwaitingClose, latestAssetExpr),
-		taskWarehouseBlockingReasonCondition(domain.WorkflowReasonTaskAlreadyClosed, latestAssetExpr),
-		taskWarehouseBlockingReasonCondition(domain.WorkflowReasonTaskBlocked, latestAssetExpr),
-		taskWarehouseBlockingReasonCondition(domain.WorkflowReasonWarehouseAlreadyReceived, latestAssetExpr),
-		taskWarehouseBlockingReasonCondition(domain.WorkflowReasonWarehouseAlreadyDone, latestAssetExpr),
-		taskWarehouseBlockingReasonCondition(domain.WorkflowReasonMissingFinalAsset, latestAssetExpr),
-		taskWarehouseBlockingReasonCondition(domain.WorkflowReasonAuditNotApproved, latestAssetExpr),
-	}
-	return strings.Join(conditions, " OR ")
-}
-
-func taskWarehouseBlockingReasonCondition(code domain.WorkflowReasonCode, latestAssetExpr string) string {
-	detailMissing := "td.task_id IS NULL"
-	requiresBusinessInfo := "td.task_id IS NOT NULL"
-	purchaseTask := "t.task_type = 'purchase_task'"
-	requiresDesign := "t.task_type IN ('original_product_development', 'new_product_development')"
-
-	switch code {
-	case domain.WorkflowReasonTaskDetailMissing:
-		return detailMissing
-	case domain.WorkflowReasonFiledAtMissing:
-		return requiresBusinessInfo + " AND COALESCE(td.filing_status, '') <> 'filed' AND NOT (COALESCE(td.filing_status, '') = '' AND td.filed_at IS NOT NULL)"
-	case domain.WorkflowReasonCategoryMissing:
-		return requiresBusinessInfo + " AND TRIM(COALESCE(td.category, '')) = ''"
-	case domain.WorkflowReasonSpecMissing:
-		return requiresBusinessInfo + " AND TRIM(COALESCE(td.spec_text, '')) = ''"
-	case domain.WorkflowReasonCostPriceMissing:
-		return requiresBusinessInfo + " AND td.cost_price IS NULL"
-	case domain.WorkflowReasonProcurementMissing:
-		return purchaseTask + " AND pr.task_id IS NULL"
-	case domain.WorkflowReasonProcurementPriceMissing:
-		return purchaseTask + " AND pr.task_id IS NOT NULL AND pr.procurement_price IS NULL"
-	case domain.WorkflowReasonProcurementQuantityMissing:
-		return purchaseTask + " AND pr.task_id IS NOT NULL AND (pr.quantity IS NULL OR pr.quantity <= 0)"
-	case domain.WorkflowReasonProcurementNotReady:
-		return purchaseTask + " AND pr.task_id IS NOT NULL AND pr.status <> 'completed'"
-	case domain.WorkflowReasonTaskAlreadyPendingWH:
-		return "t.task_status = 'PendingWarehouseReceive'"
-	case domain.WorkflowReasonTaskAwaitingClose:
-		return "t.task_status = 'PendingClose'"
-	case domain.WorkflowReasonTaskAlreadyClosed:
-		return "t.task_status = 'Completed'"
-	case domain.WorkflowReasonTaskBlocked:
-		return "t.task_status = 'Blocked'"
-	case domain.WorkflowReasonWarehouseAlreadyReceived:
-		return "wr.status = 'received'"
-	case domain.WorkflowReasonWarehouseAlreadyDone:
-		return "wr.status = 'completed'"
-	case domain.WorkflowReasonMissingFinalAsset:
-		return fmt.Sprintf("%s AND COALESCE(%s, '') <> 'delivery'", requiresDesign, latestAssetExpr)
-	case domain.WorkflowReasonAuditNotApproved:
-		return requiresDesign + " AND t.task_status NOT IN ('PendingWarehouseReceive', 'PendingClose', 'Completed')"
-	default:
-		return ""
-	}
-}
-
-func taskSubStatusExprs(latestAssetExpr string) map[domain.TaskSubStatusScope]string {
-	customizationExpr := `CASE
-			WHEN t.customization_required = 0
-			     AND t.need_outsource = 0
-			     AND t.task_status NOT IN ('PendingOutsource', 'Outsourcing', 'PendingOutsourceReview') THEN 'not_triggered'
-			WHEN t.task_status = 'PendingCustomizationReview' THEN 'pending_review'
-			WHEN t.task_status IN ('PendingCustomizationProduction', 'PendingEffectRevision') THEN 'in_progress'
-			WHEN t.task_status = 'PendingEffectReview' THEN 'pending_review'
-			WHEN t.task_status = 'PendingProductionTransfer' THEN 'ready'
-			WHEN t.task_status = 'PendingWarehouseQC' THEN 'pending_receive'
-			WHEN t.task_status = 'RejectedByWarehouse' THEN 'rejected'
-			WHEN t.task_status IN ('PendingOutsource', 'Outsourcing') THEN 'in_progress'
-			WHEN t.task_status = 'PendingOutsourceReview' THEN 'pending_review'
-			WHEN t.task_status IN ('PendingWarehouseReceive', 'PendingClose', 'Completed') THEN 'completed'
-			ELSE 'not_triggered'
-		END`
-	return map[domain.TaskSubStatusScope]string{
-		domain.TaskSubStatusScopeDesign: fmt.Sprintf(`CASE
-			WHEN t.task_type = 'purchase_task' THEN 'not_required'
-			WHEN t.task_status IN (
-				'PendingCustomizationReview',
-				'PendingCustomizationProduction',
-				'PendingEffectReview',
-				'PendingEffectRevision',
-				'PendingProductionTransfer',
-				'PendingWarehouseQC',
-				'RejectedByWarehouse'
-			) THEN 'not_required'
-			WHEN t.task_status = 'PendingAssign' THEN 'pending_design'
-			WHEN t.task_status = 'InProgress' THEN 'designing'
-			WHEN t.task_status IN ('RejectedByAuditA', 'RejectedByAuditB', 'Blocked') THEN 'rework_required'
-			WHEN t.task_status IN ('PendingAuditA', 'PendingAuditB', 'PendingOutsourceReview') THEN 'pending_audit'
-			WHEN t.task_status IN ('PendingOutsource', 'Outsourcing') THEN 'outsourcing'
-			WHEN t.task_status IN ('PendingWarehouseReceive', 'PendingClose', 'Completed') AND %s = 'delivery' THEN 'final_ready'
-			WHEN %s = 'delivery' THEN 'final_ready'
-			ELSE 'pending_design'
-		END`, latestAssetExpr, latestAssetExpr),
-		domain.TaskSubStatusScopeAudit: `CASE
-			WHEN t.task_type = 'purchase_task' THEN 'not_triggered'
-			WHEN t.task_status IN ('PendingAuditA', 'PendingAuditB', 'PendingOutsourceReview') THEN 'in_review'
-			WHEN t.task_status IN ('RejectedByAuditA', 'RejectedByAuditB', 'Blocked') THEN 'rejected'
-			WHEN t.task_status IN ('PendingOutsource', 'Outsourcing') THEN 'outsourced'
-			WHEN t.task_status IN ('PendingWarehouseReceive', 'PendingClose', 'Completed') THEN 'approved'
-			ELSE 'not_triggered'
-		END`,
-		domain.TaskSubStatusScopeProcurement: `CASE
-			WHEN t.task_type <> 'purchase_task' THEN 'not_triggered'
-			WHEN t.task_status IN ('PendingClose', 'Completed') THEN 'completed'
-			WHEN wr.status = 'completed' THEN 'completed'
-			WHEN pr.status IS NULL THEN 'not_started'
-			WHEN pr.status = 'completed' THEN 'ready'
-			WHEN pr.status = 'in_progress' THEN 'pending_inbound'
-			WHEN pr.status = 'prepared' THEN 'preparing'
-			ELSE 'preparing'
-		END`,
-		domain.TaskSubStatusScopeWarehouse: `CASE
-			WHEN wr.status = 'completed' THEN 'completed'
-			WHEN wr.status = 'received' THEN 'received'
-			WHEN wr.status = 'rejected' THEN 'rejected'
-			WHEN t.task_status = 'PendingWarehouseReceive' THEN 'pending_receive'
-			ELSE 'not_triggered'
-		END`,
-		domain.TaskSubStatusScopeCustomization: customizationExpr,
-		domain.TaskSubStatusScopeOutsource:     customizationExpr,
-		domain.TaskSubStatusScopeProduction:    `'reserved'`,
-	}
 }

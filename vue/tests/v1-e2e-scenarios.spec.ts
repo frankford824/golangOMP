@@ -1,9 +1,25 @@
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 import http from '../src/services/http'
 import { authApi } from '../src/services/api/authApi'
 import { tasksApi } from '../src/services/api/tasksApi'
 import { taskDraftsApi } from '../src/services/api/taskDraftsApi'
 import { notificationsApi } from '../src/services/api/notificationsApi'
+
+const storage = new Map<string, string>()
+
+Object.defineProperty(globalThis, 'localStorage', {
+  value: {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, String(value)),
+    removeItem: (key: string) => storage.delete(key),
+    clear: () => storage.clear(),
+  },
+  configurable: true,
+})
+
+beforeEach(() => {
+  storage.clear()
+})
 
 describe('V1 mock E2E flow', () => {
   it('auth login + me returns demo user with super_admin frontend_access', async () => {
@@ -54,20 +70,6 @@ describe('V1 mock E2E flow', () => {
     expect(data.page_size).toBe(1)
   })
 
-  it('module pool requires pool team match in mock', async () => {
-    const emptyPool = await tasksApi.pool()
-    const emptyItems = (emptyPool.data as { items?: Array<{ module_key?: string }> }).items ?? []
-    expect(emptyItems.length).toBe(0)
-
-    const matchedPool = await tasksApi.pool({ pool_team_code: 'design_standard' })
-    const matchedItems = (matchedPool.data as { items?: Array<{ module_key?: string }> }).items ?? []
-    expect(matchedItems.length).toBeGreaterThan(0)
-    for (const row of matchedItems) {
-      expect(typeof row.module_key).toBe('string')
-      expect((row.module_key ?? '').length).toBeGreaterThan(0)
-    }
-  })
-
   it('pending assign list uses /v1/tasks with task_status', async () => {
     const res = await tasksApi.list({ task_status: 'PendingAssign', page: 1, page_size: 20 })
     const data = res.data as { items?: Array<{ status?: string }>; total?: number }
@@ -76,24 +78,24 @@ describe('V1 mock E2E flow', () => {
     expect(Number(data.total ?? 0)).toBeGreaterThanOrEqual(items.length)
   })
 
-  it('cancel returns 409 when task already claimed, force closes it', async () => {
+  it('asks creators for ordinary confirmation, never accepts the legacy force flag', async () => {
     const res = await tasksApi.list({ status: 'in_progress', page_size: 10 })
     const list = (res.data as { items?: Array<{ id: string }> }).items ?? []
-    const taskId = list[0]?.id
-    expect(taskId).toBeTruthy()
-    if (!taskId) return
-    let conflict = false
-    try {
-      await tasksApi.cancel(taskId, { reason: 'test cancel', force: false })
-    } catch (err) {
-      const status =
-        (err as { status?: number; response?: { status?: number } }).status ??
-        (err as { response?: { status?: number } }).response?.status
-      if (status === 409) conflict = true
-    }
-    expect(conflict).toBe(true)
-    const forced = await tasksApi.cancel(taskId, { reason: 'admin force close', force: true })
-    expect((forced.data as { status?: string }).status).toBe('closed')
+    const taskId = list[0]!.id
+    const id = taskId.replace(/^task_/, '')
+    const before = (await tasksApi.getById(id)).data as { task_status: string; workflow_revision: number; allowed_actions: string[] }
+    expect(before.allowed_actions).toContain('task.terminate')
+    const body = { reason: '客户撤单', force: false, expected_status: before.task_status,
+      expected_handler_id: 0, expected_workflow_revision: before.workflow_revision }
+    await expect(tasksApi.cancel(taskId, body)).rejects.toMatchObject({ status: 409, code: 'TASK_CREATOR_CONFIRMATION_REQUIRED' })
+    await expect(tasksApi.cancel(taskId, { ...body, force: true })).rejects.toMatchObject({ status: 403, code: 'PERMISSION_DENIED' })
+    await expect(tasksApi.cancel(id, { ...body, confirm_started: true, expected_workflow_revision: 99 }))
+      .rejects.toMatchObject({ status: 409, code: 'INVALID_STATE_TRANSITION' })
+    expect((await tasksApi.getById(id)).data).toMatchObject({ task_status: before.task_status })
+    const result = await tasksApi.cancel(id, { ...body, confirm_started: true })
+    expect(result.data).toMatchObject({ data: { task_id: Number(id), cancelled: true, force: false } })
+    expect((await tasksApi.getById(id)).data).toMatchObject({ task_status: 'Cancelled', allowed_actions: [] })
+    await expect(tasksApi.cancel(id, { ...body, confirm_started: true })).rejects.toMatchObject({ status: 409 })
   })
 
   it('excel batch preview returns steps, preview rows, and violations', async () => {

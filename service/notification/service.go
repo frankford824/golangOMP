@@ -18,6 +18,16 @@ import (
 
 const CodeNotificationNotOwner = "notification_not_owner"
 
+var (
+	mainOpsNotificationScope = repo.NotificationScope{
+		TypePrefix: domain.NotificationTypeAssetWorkbenchNotificationPrefix,
+		Exclude:    true,
+	}
+	assetWorkbenchNotificationScope = repo.NotificationScope{
+		TypePrefix: domain.NotificationTypeAssetWorkbenchNotificationPrefix,
+	}
+)
+
 type Broadcaster interface {
 	BroadcastToUser(userID int64, event domain.WebSocketEvent)
 }
@@ -30,6 +40,7 @@ type Service struct {
 	logs          repo.PermissionLogRepo
 	hub           Broadcaster
 	external      ExternalNotifier
+	webPush       WebPushConfig
 	now           func() time.Time
 	logger        *zap.Logger
 }
@@ -61,6 +72,35 @@ func WithTxRunner(txRunner repo.TxRunner) ServiceOption {
 func WithExternalNotifier(notifier ExternalNotifier) ServiceOption {
 	return func(s *Service) {
 		s.external = notifier
+	}
+}
+
+type WebPushConfig struct {
+	Enabled     bool
+	PublicKey   string
+	PrivateKey  string
+	Subject     string
+	KeyHash     string
+	LeaseTTL    time.Duration
+	RetryBase   time.Duration
+	MaxAttempts int
+}
+
+func WithWebPushConfig(config WebPushConfig) ServiceOption {
+	return func(s *Service) {
+		if strings.TrimSpace(config.KeyHash) == "" {
+			config.KeyHash = PublicKeyHash(config.PublicKey)
+		}
+		if config.LeaseTTL <= 0 {
+			config.LeaseTTL = 2 * time.Minute
+		}
+		if config.RetryBase <= 0 {
+			config.RetryBase = 30 * time.Second
+		}
+		if config.MaxAttempts <= 0 {
+			config.MaxAttempts = 5
+		}
+		s.webPush = config
 	}
 }
 
@@ -104,8 +144,8 @@ func NewService(notifications repo.NotificationRepo, logs repo.PermissionLogRepo
 }
 
 func (s *Service) Broadcast(ctx context.Context, actor domain.RequestActor, params BroadcastParams) (*BroadcastResult, *domain.AppError) {
-	if !canBroadcastNotifications(actor) {
-		return nil, domain.NewAppError(domain.ErrCodePermissionDenied, "notification broadcast requires admin role", map[string]interface{}{
+	if !domain.ActorHasPermission(actor, domain.PermissionSystemManage) {
+		return nil, domain.NewAppError(domain.ErrCodePermissionDenied, "notification broadcast requires system.manage", map[string]interface{}{
 			"deny_code": "notification_broadcast_forbidden",
 		})
 	}
@@ -165,11 +205,6 @@ func (s *Service) Broadcast(ctx context.Context, actor domain.RequestActor, para
 func (s *Service) resolveBroadcastRecipients(ctx context.Context, actor domain.RequestActor, params BroadcastParams) ([]int64, *domain.AppError) {
 	switch params.Audience {
 	case BroadcastAudienceAll:
-		if !canBroadcastAllNotifications(actor) {
-			return nil, domain.NewAppError(domain.ErrCodePermissionDenied, "broadcast to all users requires super admin, admin, or HR admin", map[string]interface{}{
-				"deny_code": "notification_broadcast_all_forbidden",
-			})
-		}
 		return s.listAllActiveUserIDs(ctx)
 	case BroadcastAudienceUsers, "":
 		ids := uniquePositiveInt64s(params.UserIDs)
@@ -222,6 +257,14 @@ func (s *Service) activeUserIDsByIDs(ctx context.Context, ids []int64) ([]int64,
 }
 
 func (s *Service) List(ctx context.Context, actor domain.RequestActor, filter ListFilter) ([]domain.Notification, string, *domain.AppError) {
+	return s.listScoped(ctx, actor, filter, mainOpsNotificationScope)
+}
+
+func (s *Service) ListAssetWorkbench(ctx context.Context, actor domain.RequestActor, filter ListFilter) ([]domain.Notification, string, *domain.AppError) {
+	return s.listScoped(ctx, actor, filter, assetWorkbenchNotificationScope)
+}
+
+func (s *Service) listScoped(ctx context.Context, actor domain.RequestActor, filter ListFilter, scope repo.NotificationScope) ([]domain.Notification, string, *domain.AppError) {
 	beforeTime, beforeID, appErr := decodeCursor(filter.Cursor)
 	if appErr != nil {
 		return nil, "", appErr
@@ -236,6 +279,7 @@ func (s *Service) List(ctx context.Context, actor domain.RequestActor, filter Li
 		Limit:      limit + 1,
 		BeforeTime: beforeTime,
 		BeforeID:   beforeID,
+		Scope:      scope,
 	})
 	if err != nil {
 		return nil, "", domain.NewAppError(domain.ErrCodeInternalError, err.Error(), nil)
@@ -250,7 +294,15 @@ func (s *Service) List(ctx context.Context, actor domain.RequestActor, filter Li
 }
 
 func (s *Service) MarkRead(ctx context.Context, actor domain.RequestActor, id int64) *domain.AppError {
-	affected, err := s.notifications.MarkRead(ctx, id, actor.ID, s.now().UTC())
+	return s.markReadScoped(ctx, actor, id, mainOpsNotificationScope)
+}
+
+func (s *Service) MarkAssetWorkbenchRead(ctx context.Context, actor domain.RequestActor, id int64) *domain.AppError {
+	return s.markReadScoped(ctx, actor, id, assetWorkbenchNotificationScope)
+}
+
+func (s *Service) markReadScoped(ctx context.Context, actor domain.RequestActor, id int64, scope repo.NotificationScope) *domain.AppError {
+	affected, err := s.notifications.MarkReadScoped(ctx, id, actor.ID, s.now().UTC(), scope)
 	if err != nil {
 		return domain.NewAppError(domain.ErrCodeInternalError, err.Error(), nil)
 	}
@@ -268,22 +320,53 @@ func (s *Service) MarkRead(ctx context.Context, actor domain.RequestActor, id in
 		s.recordDenied(ctx, actor, id)
 		return domain.NewAppError(CodeNotificationNotOwner, "not the notification owner", nil)
 	}
+	if !notificationMatchesScope(n.NotificationType, scope) {
+		return domain.ErrNotFound
+	}
 	return nil
 }
 
 func (s *Service) MarkAllRead(ctx context.Context, actor domain.RequestActor) *domain.AppError {
-	if _, err := s.notifications.MarkAllRead(ctx, actor.ID, s.now().UTC()); err != nil {
+	return s.markAllReadScoped(ctx, actor, mainOpsNotificationScope)
+}
+
+func (s *Service) MarkAllAssetWorkbenchRead(ctx context.Context, actor domain.RequestActor) *domain.AppError {
+	return s.markAllReadScoped(ctx, actor, assetWorkbenchNotificationScope)
+}
+
+func (s *Service) markAllReadScoped(ctx context.Context, actor domain.RequestActor, scope repo.NotificationScope) *domain.AppError {
+	if _, err := s.notifications.MarkAllReadScoped(ctx, actor.ID, s.now().UTC(), scope); err != nil {
 		return domain.NewAppError(domain.ErrCodeInternalError, err.Error(), nil)
 	}
 	return nil
 }
 
 func (s *Service) UnreadCount(ctx context.Context, actor domain.RequestActor) (int, *domain.AppError) {
-	count, err := s.notifications.UnreadCount(ctx, actor.ID)
+	return s.unreadCountScoped(ctx, actor, mainOpsNotificationScope)
+}
+
+func (s *Service) AssetWorkbenchUnreadCount(ctx context.Context, actor domain.RequestActor) (int, *domain.AppError) {
+	return s.unreadCountScoped(ctx, actor, assetWorkbenchNotificationScope)
+}
+
+func (s *Service) unreadCountScoped(ctx context.Context, actor domain.RequestActor, scope repo.NotificationScope) (int, *domain.AppError) {
+	count, err := s.notifications.UnreadCountScoped(ctx, actor.ID, scope)
 	if err != nil {
 		return 0, domain.NewAppError(domain.ErrCodeInternalError, err.Error(), nil)
 	}
 	return count, nil
+}
+
+func notificationMatchesScope(ntype domain.NotificationType, scope repo.NotificationScope) bool {
+	prefix := strings.TrimSpace(scope.TypePrefix)
+	if prefix == "" {
+		return true
+	}
+	matches := strings.HasPrefix(string(ntype), prefix)
+	if scope.Exclude {
+		return !matches
+	}
+	return matches
 }
 
 func (s *Service) CreateNotification(ctx context.Context, tx repo.Tx, userID int64, ntype domain.NotificationType, payload json.RawMessage) (*domain.Notification, error) {
@@ -294,19 +377,31 @@ func (s *Service) CreateNotification(ctx context.Context, tx repo.Tx, userID int
 	if !json.Valid(payload) {
 		payload = json.RawMessage(`{}`)
 	}
-	payload = s.enrichPayload(ctx, userID, ntype, payload)
+	// Cancellation already holds the task lock and supplies its snapshot.
+	// Avoid reserving a second connection for task and user lookups.
+	if ntype != domain.NotificationTypeTaskCancelled || payloadString(payloadMap(payload), "task_no") == "" {
+		payload = s.enrichPayload(ctx, userID, ntype, payload)
+	}
 	n, err := s.notifications.Create(ctx, tx, &domain.Notification{UserID: userID, NotificationType: ntype, Payload: payload})
 	if err != nil {
+		return nil, err
+	}
+	if err := s.enqueueWebPushDeliveries(ctx, tx, n); err != nil {
 		return nil, err
 	}
 	if s.hub != nil || s.external != nil {
 		registerAfterCommit(tx, func() {
 			if s.hub != nil {
-				unread, _ := s.notifications.UnreadCount(context.Background(), userID)
+				scope := mainOpsNotificationScope
+				if n.NotificationType.IsAssetWorkbench() {
+					scope = assetWorkbenchNotificationScope
+				}
+				unread, _ := s.notifications.UnreadCountScoped(context.Background(), userID, scope)
 				s.hub.BroadcastToUser(userID, domain.NewWebSocketEvent(domain.WebSocketEventNotificationArrived, map[string]interface{}{
 					"notification_id":   n.ID,
 					"notification_type": string(n.NotificationType),
 					"unread_count":      unread,
+					"scope":             map[bool]string{true: "asset_workbench", false: "main_ops"}[n.NotificationType.IsAssetWorkbench()],
 				}))
 			}
 			if s.external != nil {
@@ -400,25 +495,6 @@ func (s *Service) recordDenied(ctx context.Context, actor domain.RequestActor, i
 		Reason:        fmt.Sprintf(`{"actor":%d,"notification_id":%d,"reason":"not_owner"}`, actor.ID, id),
 		CreatedAt:     now,
 	})
-}
-
-func canBroadcastNotifications(actor domain.RequestActor) bool {
-	return hasAnyBroadcastRole(actor, domain.RoleSuperAdmin, domain.RoleAdmin, domain.RoleHRAdmin, domain.RoleDeptAdmin)
-}
-
-func canBroadcastAllNotifications(actor domain.RequestActor) bool {
-	return hasAnyBroadcastRole(actor, domain.RoleSuperAdmin, domain.RoleAdmin, domain.RoleHRAdmin)
-}
-
-func hasAnyBroadcastRole(actor domain.RequestActor, allowed ...domain.Role) bool {
-	for _, role := range actor.Roles {
-		for _, candidate := range allowed {
-			if role == candidate {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func uniquePositiveInt64s(values []int64) []int64 {

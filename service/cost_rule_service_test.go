@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"strings"
 	"testing"
@@ -116,6 +117,12 @@ func TestCostRulePreviewAppliesFixedThresholdAndProcessSurcharge(t *testing.T) {
 	if result.EstimatedCost == nil || *result.EstimatedCost <= 0 {
 		t.Fatalf("estimated_cost = %+v, want > 0", result.EstimatedCost)
 	}
+	if !strings.Contains(result.Explanation, "固定单价部分") || !strings.Contains(result.Explanation, "特殊工艺附加") {
+		t.Fatalf("explanation = %q, want plain Chinese calculation details", result.Explanation)
+	}
+	if strings.Contains(result.Explanation, " applied ") || strings.Contains(result.Explanation, " requires ") {
+		t.Fatalf("explanation leaks technical English: %q", result.Explanation)
+	}
 }
 
 func TestCostRulePreviewAppliesSurchargeTaxMultiplier(t *testing.T) {
@@ -167,6 +174,41 @@ func TestCostRulePreviewAppliesSurchargeTaxMultiplier(t *testing.T) {
 	}
 	if result.EstimatedCost == nil || math.Abs(*result.EstimatedCost-0.83) > 0.000001 {
 		t.Fatalf("estimated_cost = %+v, want 0.83", result.EstimatedCost)
+	}
+}
+
+func TestCostRulePreviewPricesPPStickyByAreaAndPunching(t *testing.T) {
+	rules := []*domain.CostRule{
+		{RuleID: 201, RuleVersion: 1, RuleName: "常规PP背胶面积成本", CategoryCode: "PP_STICKY", RuleType: domain.CostRuleTypeFixedUnitPrice, BasePrice: costRuleFloat64Ptr(8), Priority: 10, IsActive: true, Source: "test"},
+		{RuleID: 202, RuleVersion: 1, RuleName: "常规PP背胶打孔附加", CategoryCode: "PP_STICKY", RuleType: domain.CostRuleTypeSpecialProcessPrice, SpecialProcessKeyword: "打孔", SpecialProcessPrice: costRuleFloat64Ptr(1), Priority: 20, IsActive: true, Source: "test"},
+	}
+	for _, tt := range []struct {
+		name     string
+		area     *float64
+		quantity *int64
+		process  string
+		want     *float64
+		manual   bool
+	}{
+		{name: "100x10cm laminated", area: costRuleFloat64Ptr(0.1), want: costRuleFloat64Ptr(0.8)},
+		{name: "100x10cm punched", area: costRuleFloat64Ptr(0.1), process: "覆膜 四角打孔", want: costRuleFloat64Ptr(1.8)},
+		{name: "two punched pieces", area: costRuleFloat64Ptr(0.1), quantity: func() *int64 { v := int64(2); return &v }(), process: "打孔", want: costRuleFloat64Ptr(3.6)},
+		{name: "missing area", process: "覆膜", manual: true},
+		{name: "missing area with punch", process: "打孔", manual: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			result := previewCostRules(domain.CostRulePreviewRequest{CategoryCode: "PP_STICKY", Area: tt.area, Quantity: tt.quantity, Process: tt.process}, rules).Response
+			if result.RequiresManualReview != tt.manual {
+				t.Fatalf("manual review = %v, want %v; result=%+v", result.RequiresManualReview, tt.manual, result)
+			}
+			if tt.want == nil {
+				if result.EstimatedCost != nil {
+					t.Fatalf("estimated cost = %v, want nil", *result.EstimatedCost)
+				}
+			} else if result.EstimatedCost == nil || math.Abs(*result.EstimatedCost-*tt.want) > 0.000001 {
+				t.Fatalf("estimated cost = %+v, want %.3f", result.EstimatedCost, *tt.want)
+			}
+		})
 	}
 }
 
@@ -317,6 +359,217 @@ func TestCostRulePreviewExtractsSizeFromNotes(t *testing.T) {
 	}
 }
 
+func TestCostRulePreviewPrefersTextDimensionsOverStaleNumericPayload(t *testing.T) {
+	rules := []*domain.CostRule{
+		{
+			RuleID:       31,
+			RuleVersion:  1,
+			RuleName:     "常规覆膜KT板小面积保底",
+			CategoryCode: "KT_STANDARD_FILM",
+			RuleType:     domain.CostRuleTypeMinimumBillableArea,
+			MinArea:      costRuleFloat64Ptr(0.15),
+			Priority:     5,
+			IsActive:     true,
+			Source:       "test",
+		},
+		{
+			RuleID:        32,
+			RuleVersion:   1,
+			RuleName:      "常规覆膜KT板基础单价",
+			CategoryCode:  "KT_STANDARD_FILM",
+			RuleType:      domain.CostRuleTypeFixedUnitPrice,
+			BasePrice:     costRuleFloat64Ptr(13),
+			TaxMultiplier: costRuleFloat64Ptr(1.1),
+			Priority:      10,
+			IsActive:      true,
+			Source:        "test",
+		},
+	}
+
+	result := previewCostRules(domain.CostRulePreviewRequest{
+		CategoryCode: "KT_STANDARD_FILM",
+		Width:        costRuleFloat64Ptr(0.56),
+		Height:       costRuleFloat64Ptr(1.2),
+		Area:         costRuleFloat64Ptr(1.224),
+		Process:      "历史商品名 汪敏/常规KT板/覆膜/帕恰狗黄色圆点/56*120cm",
+		Notes:        "汪敏/常规KT板/覆膜/帕恰狗黄色圆点/46*120cm",
+	}, rules).Response
+
+	if result.EstimatedCost == nil || math.Abs(*result.EstimatedCost-7.894) > 0.000001 {
+		t.Fatalf("estimated_cost = %+v, want 7.894", result.EstimatedCost)
+	}
+}
+
+func TestTaskCostPreviewDimensionsPrefersTextOverStaleDetailArea(t *testing.T) {
+	width := 0.56
+	height := 1.2
+	area := 1.224
+	detail := &domain.TaskDetail{
+		SpecText: "46*120cm",
+		Remark:   "历史备注 汪敏/定制KT板/覆膜/帕恰狗黄色圆点/56*120cm",
+		Width:    &width,
+		Height:   &height,
+		Area:     &area,
+	}
+
+	applyTextDerivedCostDimensions(detail, true, false)
+
+	if detail.Width == nil || math.Abs(*detail.Width-46) > 0.000001 {
+		t.Fatalf("width = %+v, want 46 cm", detail.Width)
+	}
+	if detail.Height == nil || math.Abs(*detail.Height-120) > 0.000001 {
+		t.Fatalf("height = %+v, want 120 cm", detail.Height)
+	}
+	if detail.Area == nil || math.Abs(*detail.Area-0.552) > 0.000001 {
+		t.Fatalf("area = %+v, want 0.552", detail.Area)
+	}
+}
+
+func TestTaskCostPreviewDimensionsConvertsStructuredCentimetersToMeters(t *testing.T) {
+	widthCM := 180.0
+	heightCM := 90.0
+	detail := &domain.TaskDetail{Width: &widthCM, Height: &heightCM}
+
+	widthM, heightM, area := taskCostPreviewDimensions(detail, "")
+	if widthM == nil || math.Abs(*widthM-1.8) > 0.000001 {
+		t.Fatalf("width = %+v, want 1.8 m", widthM)
+	}
+	if heightM == nil || math.Abs(*heightM-0.9) > 0.000001 {
+		t.Fatalf("height = %+v, want 0.9 m", heightM)
+	}
+	if area != nil {
+		t.Fatalf("area = %+v, want nil when only structured width/height exist", area)
+	}
+}
+
+func TestTaskSKUItemCostPreviewDimensionsConvertsVariantCentimeters(t *testing.T) {
+	item := &domain.TaskSKUItem{VariantJSON: json.RawMessage(`{"width":180,"height":90}`)}
+
+	widthM, heightM, area := taskSKUItemCostPreviewDimensions(&domain.TaskDetail{}, item, "")
+	if widthM == nil || math.Abs(*widthM-1.8) > 0.000001 {
+		t.Fatalf("width = %+v, want 1.8 m", widthM)
+	}
+	if heightM == nil || math.Abs(*heightM-0.9) > 0.000001 {
+		t.Fatalf("height = %+v, want 0.9 m", heightM)
+	}
+	if area != nil {
+		t.Fatalf("area = %+v, want nil when only structured width/height exist", area)
+	}
+	rules := []*domain.CostRule{{
+		RuleID: 10, RuleVersion: 1, RuleName: "常规覆膜KT板基础单价", CategoryCode: "KT_STANDARD_FILM",
+		RuleType: domain.CostRuleTypeFixedUnitPrice, BasePrice: costRuleFloat64Ptr(13), TaxMultiplier: costRuleFloat64Ptr(1.1), IsActive: true,
+	}}
+	preview := previewCostRules(domain.CostRulePreviewRequest{Width: widthM, Height: heightM}, rules).Response
+	if preview.EstimatedCost == nil || math.Abs(*preview.EstimatedCost-23.166) > 0.000001 {
+		t.Fatalf("estimated_cost = %+v, want 23.166", preview.EstimatedCost)
+	}
+}
+
+func TestCostRulePreviewBlocksSuspiciousAutomaticAmount(t *testing.T) {
+	rules := []*domain.CostRule{{
+		RuleID: 10, RuleVersion: 1, RuleName: "常规覆膜KT板基础单价", CategoryCode: "KT_STANDARD_FILM",
+		RuleType: domain.CostRuleTypeFixedUnitPrice, BasePrice: costRuleFloat64Ptr(13), TaxMultiplier: costRuleFloat64Ptr(1.1), IsActive: true,
+	}}
+	result := previewCostRules(domain.CostRulePreviewRequest{
+		CategoryCode: "KT_STANDARD_FILM",
+		Width:        costRuleFloat64Ptr(180),
+		Height:       costRuleFloat64Ptr(90),
+	}, rules).Response
+
+	if !result.RequiresManualReview {
+		t.Fatalf("requires_manual_review = false, want true")
+	}
+	if result.EstimatedCost != nil {
+		t.Fatalf("estimated_cost = %+v, want nil when amount guard blocks automatic write", result.EstimatedCost)
+	}
+	if !strings.Contains(result.Explanation, "超过自动写入上限") {
+		t.Fatalf("explanation = %q, want amount-guard message", result.Explanation)
+	}
+}
+
+func TestCostRulePreviewRegularFilmKTSlotSurcharge(t *testing.T) {
+	categoryRepo := newCategoryRepoStub()
+	costRuleRepo := newCostRuleRepoStub()
+	categoryRepo.mustCreate(&domain.Category{
+		CategoryID:   31,
+		CategoryCode: "KT_STANDARD_FILM",
+		CategoryName: "常规kt板(覆膜)",
+		DisplayName:  "常规kt板(覆膜)",
+		CategoryType: domain.CategoryTypeBoard,
+		IsActive:     true,
+		Level:        1,
+	})
+	costRuleRepo.rules = []*domain.CostRule{
+		{
+			RuleID:       31,
+			RuleVersion:  1,
+			RuleName:     "常规覆膜KT板小面积保底",
+			CategoryCode: "KT_STANDARD_FILM",
+			RuleType:     domain.CostRuleTypeMinimumBillableArea,
+			MinArea:      costRuleFloat64Ptr(0.15),
+			Priority:     5,
+			IsActive:     true,
+			Source:       "test",
+		},
+		{
+			RuleID:        32,
+			RuleVersion:   1,
+			RuleName:      "常规覆膜KT板基础单价",
+			CategoryCode:  "KT_STANDARD_FILM",
+			RuleType:      domain.CostRuleTypeFixedUnitPrice,
+			BasePrice:     costRuleFloat64Ptr(13),
+			TaxMultiplier: costRuleFloat64Ptr(1.1),
+			Priority:      10,
+			IsActive:      true,
+			Source:        "test",
+		},
+	}
+	svc := NewCostRuleService(costRuleRepo, categoryRepo, noopTxRunner{}).(*costRuleService)
+
+	result, appErr := svc.Preview(context.Background(), domain.CostRulePreviewRequest{
+		CategoryCode: "KT_STANDARD_FILM",
+		Notes:        "常规kt板(覆膜) 需要开槽 46*120cm",
+	})
+	if appErr != nil {
+		t.Fatalf("Preview() unexpected error: %+v", appErr)
+	}
+	if result.EstimatedCost == nil || math.Abs(*result.EstimatedCost-8.894) > 0.000001 {
+		t.Fatalf("estimated_cost = %+v, want 8.894", result.EstimatedCost)
+	}
+	if len(result.AppliedRules) != 2 {
+		t.Fatalf("applied_rules len = %d, want 2", len(result.AppliedRules))
+	}
+	if got := result.AppliedRules[1].RuleName; got != "常规覆膜KT板开槽加价" {
+		t.Fatalf("slot surcharge rule = %q", got)
+	}
+
+	costRuleRepo.rules = append(costRuleRepo.rules, &domain.CostRule{
+		RuleID:                33,
+		RuleVersion:           1,
+		RuleName:              "数据库常规覆膜KT板开槽加价",
+		CategoryCode:          "KT_STANDARD_FILM",
+		RuleType:              domain.CostRuleTypeSpecialProcessPrice,
+		SpecialProcessKeyword: "开槽",
+		SpecialProcessPrice:   costRuleFloat64Ptr(1),
+		Priority:              30,
+		IsActive:              true,
+		Source:                "test",
+	})
+	result, appErr = svc.Preview(context.Background(), domain.CostRulePreviewRequest{
+		CategoryCode: "KT_STANDARD_FILM",
+		Notes:        "常规kt板(覆膜) 需要开槽 46*120cm",
+	})
+	if appErr != nil {
+		t.Fatalf("Preview(with persisted slot rule) unexpected error: %+v", appErr)
+	}
+	if result.EstimatedCost == nil || math.Abs(*result.EstimatedCost-8.894) > 0.000001 {
+		t.Fatalf("estimated_cost with persisted rule = %+v, want 8.894", result.EstimatedCost)
+	}
+	if len(result.AppliedRules) != 2 {
+		t.Fatalf("applied_rules with persisted rule len = %d, want 2", len(result.AppliedRules))
+	}
+}
+
 func TestCostRulePreviewRegularKTUsesTaxedStandardUnitPrice(t *testing.T) {
 	categoryRepo := newCategoryRepoStub()
 	costRuleRepo := newCostRuleRepoStub()
@@ -412,6 +665,47 @@ func TestCostRulePreviewTreatsTrailingMultiplierAsBoxFaces(t *testing.T) {
 	}
 }
 
+func TestCostRulePreviewKeepsExplicitBillableAreaWhenNotesContainFaceDimensions(t *testing.T) {
+	result := previewCostRules(domain.CostRulePreviewRequest{
+		CategoryCode: "KT_STANDARD",
+		Area:         costRuleFloat64Ptr(0.54),
+		Process:      "开槽",
+		Notes:        "CPT-常规KT板/教师节抽奖箱（需开槽）/30*30cm",
+	}, []*domain.CostRule{
+		{
+			RuleID:        61,
+			RuleVersion:   1,
+			RuleName:      "常规KT板基础单价",
+			CategoryCode:  "KT_STANDARD",
+			RuleType:      domain.CostRuleTypeFixedUnitPrice,
+			BasePrice:     costRuleFloat64Ptr(11),
+			TaxMultiplier: costRuleFloat64Ptr(1.1),
+			Priority:      10,
+			IsActive:      true,
+			Source:        "test",
+		},
+		{
+			RuleID:          62,
+			RuleVersion:     1,
+			RuleName:        "常规KT板小面积附加",
+			CategoryCode:    "KT_STANDARD",
+			RuleType:        domain.CostRuleTypeAreaThresholdSurcharge,
+			AreaThreshold:   costRuleFloat64Ptr(0.15),
+			SurchargeAmount: costRuleFloat64Ptr(3),
+			Priority:        20,
+			IsActive:        true,
+			Source:          "test",
+		},
+	}).Response
+
+	if result.EstimatedCost == nil || math.Abs(*result.EstimatedCost-6.534) > 0.000001 {
+		t.Fatalf("estimated_cost = %+v, want 6.534 from explicit billable area", result.EstimatedCost)
+	}
+	if len(result.AppliedRules) != 1 {
+		t.Fatalf("applied rules = %d, want base rule only", len(result.AppliedRules))
+	}
+}
+
 func TestCostRulePreviewExtractsLongestSideFromNotes(t *testing.T) {
 	categoryRepo := newCategoryRepoStub()
 	costRuleRepo := newCostRuleRepoStub()
@@ -493,6 +787,71 @@ func TestCostRulePreviewCopperPaperSizeLookupUsesNameAndPrintSide(t *testing.T) 
 	}
 }
 
+func TestCostRulePreviewCopperPaperCardSetCapsMultiDesignQuantityAtTwo(t *testing.T) {
+	rule := &domain.CostRule{
+		RuleID:            22,
+		RuleVersion:       1,
+		RuleName:          "铜版纸尺寸规则骨架",
+		CategoryCode:      "COPPER_PAPER",
+		RuleType:          domain.CostRuleTypeSizeBasedFormula,
+		FormulaExpression: "size_lookup_required",
+		Priority:          10,
+		IsActive:          true,
+		Source:            "test",
+	}
+
+	tests := []struct {
+		name     string
+		notes    string
+		quantity *int64
+		want     float64
+	}{
+		{name: "single card", notes: "常规250g铜版纸/双面接亲卡片/20*28.5cm/共1张", want: 0.6},
+		{name: "two design set inferred from name", notes: "常规250g铜版纸/双面接亲卡片/20*28.5cm/共2张", want: 1.2},
+		{name: "seven design set does not multiply seven times", notes: "常规250g铜版纸/双面接亲卡片/20*28.5cm/共7张", quantity: costRuleInt64Ptr(7), want: 1.2},
+		{name: "eight design set inferred from name", notes: "常规250g铜版纸/双面接亲卡片/20*28.5cm/共8张", want: 1.2},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := previewCostRules(domain.CostRulePreviewRequest{
+				CategoryCode: "COPPER_PAPER",
+				Quantity:     tt.quantity,
+				Notes:        tt.notes,
+			}, []*domain.CostRule{rule}).Response
+			if result.RequiresManualReview {
+				t.Fatalf("requires_manual_review = true, want false; result=%+v", result)
+			}
+			if result.EstimatedCost == nil || math.Abs(*result.EstimatedCost-tt.want) > 0.000001 {
+				t.Fatalf("estimated_cost = %+v, want %.3f", result.EstimatedCost, tt.want)
+			}
+		})
+	}
+}
+
+func TestCostRulePreviewCopperPaperNonCardRetainsQuantityMultiplier(t *testing.T) {
+	quantity := int64(7)
+	result := previewCostRules(domain.CostRulePreviewRequest{
+		CategoryCode: "COPPER_PAPER",
+		Quantity:     &quantity,
+		Notes:        "常规250g铜版纸/双面菜单/20*28.5cm",
+	}, []*domain.CostRule{{
+		RuleID:            22,
+		RuleVersion:       1,
+		RuleName:          "铜版纸尺寸规则骨架",
+		CategoryCode:      "COPPER_PAPER",
+		RuleType:          domain.CostRuleTypeSizeBasedFormula,
+		FormulaExpression: "size_lookup_required",
+		Priority:          10,
+		IsActive:          true,
+		Source:            "test",
+	}}).Response
+
+	if result.EstimatedCost == nil || math.Abs(*result.EstimatedCost-4.2) > 0.000001 {
+		t.Fatalf("estimated_cost = %+v, want 4.2 for a non-card copper-paper product", result.EstimatedCost)
+	}
+}
+
 func TestCostCategoryAliasesFromTextPrefersOneSpecificNameMatch(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -505,6 +864,18 @@ func TestCostCategoryAliasesFromTextPrefersOneSpecificNameMatch(t *testing.T) {
 			categoryCode: "GENERAL",
 			notes:        "定制覆膜kt板 30*40cm",
 			want:         []string{"KT_CUSTOM_FILM"},
+		},
+		{
+			name:         "custom film kt split by slash still keeps film",
+			categoryCode: "GENERAL",
+			notes:        "汪敏/定制KT板/覆膜/帕恰狗黄色圆点/46*120cm",
+			want:         []string{"KT_CUSTOM_FILM"},
+		},
+		{
+			name:         "regular film kt split by slash still keeps film",
+			categoryCode: "GENERAL",
+			notes:        "汪敏/常规KT板/覆膜/帕恰狗黄色圆点/46*120cm",
+			want:         []string{"KT_STANDARD_FILM"},
 		},
 		{
 			name:         "regular kt keeps material when variant name has red",
@@ -541,6 +912,18 @@ func TestCostCategoryAliasesFromTextPrefersOneSpecificNameMatch(t *testing.T) {
 			categoryCode: "PP_STICKY",
 			notes:        "PP纸无背胶 20*30cm",
 			want:         []string{"PP_PLAIN"},
+		},
+		{
+			name:         "explicit pp material outranks stale kt category",
+			categoryCode: "常规kt板",
+			notes:        "露余常规pp背胶/覆膜/中秋地贴/博饼游戏月亮桂花树/1*2.5m",
+			want:         []string{"PP_STICKY"},
+		},
+		{
+			name:         "legacy chinese acrylic category maps to acrylic rule",
+			categoryCode: "亚克力",
+			notes:        "CPT紫定制亚克力/教师节/24.5*17cm厚4.5cm",
+			want:         []string{"ACRYLIC"},
 		},
 		{
 			name:         "regular poster maps to poster rule",
@@ -638,6 +1021,99 @@ func TestCostRulePreviewReturnsManualReviewForManualQuote(t *testing.T) {
 	}
 	if result.MatchedRuleVersion == nil || *result.MatchedRuleVersion != 3 {
 		t.Fatalf("matched_rule_version = %+v, want 3", result.MatchedRuleVersion)
+	}
+}
+
+func TestCostRulePreviewCalculatesKeywordAreaUnitPrice(t *testing.T) {
+	categoryRepo := newCategoryRepoStub()
+	costRuleRepo := newCostRuleRepoStub()
+	categoryRepo.mustCreate(&domain.Category{
+		CategoryID:   2,
+		CategoryCode: "ACRYLIC",
+		CategoryName: "亚克力",
+		DisplayName:  "亚克力",
+		CategoryType: domain.CategoryTypeMaterial,
+		IsActive:     true,
+		Level:        1,
+	})
+	costRuleRepo.rules = []*domain.CostRule{{
+		RuleID:            26,
+		RuleVersion:       2,
+		RuleName:          "教师节亚克力面积成本",
+		CategoryCode:      "ACRYLIC",
+		RuleType:          domain.CostRuleTypeSizeBasedFormula,
+		FormulaExpression: "keyword_area_unit_price:教师节=264",
+		Priority:          10,
+		IsActive:          true,
+		Source:            "test",
+	}}
+
+	svc := NewCostRuleService(costRuleRepo, categoryRepo, noopTxRunner{}).(*costRuleService)
+	result, appErr := svc.Preview(context.Background(), domain.CostRulePreviewRequest{
+		CategoryCode: "ACRYLIC",
+		Area:         costRuleFloat64Ptr(0.035475),
+		Notes:        "定制亚克力/教师节/16.5*21.5cm厚4.5mm",
+	})
+	if appErr != nil {
+		t.Fatalf("Preview() unexpected error: %+v", appErr)
+	}
+	if result.RequiresManualReview {
+		t.Fatalf("requires_manual_review = true, want false; result=%+v", result)
+	}
+	if result.EstimatedCost == nil || *result.EstimatedCost != 9.37 {
+		t.Fatalf("estimated_cost = %+v, want 9.37", result.EstimatedCost)
+	}
+	result, appErr = svc.Preview(context.Background(), domain.CostRulePreviewRequest{
+		CategoryCode: "ACRYLIC",
+		Area:         costRuleFloat64Ptr(0.03335),
+		Notes:        "定制亚克力/教师节/14.5*23.5cm",
+	})
+	if appErr != nil {
+		t.Fatalf("Preview() with stale structured area unexpected error: %+v", appErr)
+	}
+	if result.EstimatedCost == nil || *result.EstimatedCost != 9.00 {
+		t.Fatalf("text-authoritative estimated_cost = %+v, want 9.00", result.EstimatedCost)
+	}
+	for _, tt := range []struct {
+		name string
+		area float64
+		want float64
+	}{
+		{name: "DZA000036", area: 0.03335, want: 8.80},
+		{name: "DZA000037", area: 0.03960, want: 10.45},
+		{name: "DZA000039", area: 0.03360, want: 8.87},
+		{name: "DZA000043", area: 0.034075, want: 9.00},
+		{name: "DZA000048", area: 0.04165, want: 11.00},
+		{name: "DZA000049", area: 0.03335, want: 8.80},
+		{name: "DZA000050", area: 0.034075, want: 9.00},
+		{name: "DZA000052", area: 0.028275, want: 7.46},
+		{name: "DZA000053", area: 0.034075, want: 9.00},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			result, appErr := svc.Preview(context.Background(), domain.CostRulePreviewRequest{
+				CategoryCode: "ACRYLIC",
+				Area:         costRuleFloat64Ptr(tt.area),
+				Notes:        "定制亚克力/教师节",
+			})
+			if appErr != nil {
+				t.Fatalf("Preview() unexpected error: %+v", appErr)
+			}
+			if result.EstimatedCost == nil || *result.EstimatedCost != tt.want {
+				t.Fatalf("estimated_cost = %+v, want %.2f", result.EstimatedCost, tt.want)
+			}
+		})
+	}
+
+	result, appErr = svc.Preview(context.Background(), domain.CostRulePreviewRequest{
+		CategoryCode: "ACRYLIC",
+		Area:         costRuleFloat64Ptr(0.0015),
+		Notes:        "定制亚克力/钥匙扣/5*3cm厚2mm",
+	})
+	if appErr != nil {
+		t.Fatalf("Preview() without keyword unexpected error: %+v", appErr)
+	}
+	if !result.RequiresManualReview || result.EstimatedCost != nil {
+		t.Fatalf("non-teacher acrylic result = %+v, want manual review without estimate", result)
 	}
 }
 
@@ -955,5 +1431,9 @@ func (r *costRuleRepoStub) copyRuleWithDerivedLineage(rule *domain.CostRule) *do
 }
 
 func costRuleFloat64Ptr(v float64) *float64 {
+	return &v
+}
+
+func costRuleInt64Ptr(v int64) *int64 {
 	return &v
 }

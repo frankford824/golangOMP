@@ -160,10 +160,34 @@ func groupRequirementReferenceFileRefs(
 		if _, ok := hasDesignRefs[reqID]; ok {
 			continue
 		}
-		out[reqID] = append(out[reqID], domain.ReferenceFileRef{
-			AssetID: flat.RefID,
-			RefID:   flat.RefID,
-		})
+		assetID := flat.RefID
+		if flat.DesignAssetID != nil && *flat.DesignAssetID > 0 {
+			assetID = strconv.FormatInt(*flat.DesignAssetID, 10)
+		}
+		ref := domain.ReferenceFileRef{
+			AssetID:    assetID,
+			RefID:      flat.RefID,
+			Filename:   strings.TrimSpace(flat.FileName),
+			MimeType:   strings.TrimSpace(flat.MimeType),
+			StorageKey: strings.TrimSpace(flat.StorageKey),
+		}
+		if flat.FileSize != nil {
+			ref.FileSize = domain.CloneInt64Ptr(flat.FileSize)
+		}
+		if domain.AssetStorageRefStatus(strings.TrimSpace(flat.StorageStatus)) ==
+			domain.AssetStorageRefStatusRecorded && ref.StorageKey != "" {
+			downloadURL := domain.BuildRelativeEscapedURLPath(
+				"/v1/assets/files",
+				ref.StorageKey,
+			)
+			ref.DownloadURL = &downloadURL
+			ref.URL = &downloadURL
+			ref.Source = domain.ReferenceFileRefSourceTaskCreateAssetCenter
+			ref.Status = domain.ReferenceFileRefStatusUploaded
+		} else {
+			ref.StorageKey = ""
+		}
+		out[reqID] = append(out[reqID], ref)
 	}
 	for reqID, refs := range out {
 		out[reqID] = domain.NormalizeReferenceFileRefs(refs)
@@ -222,11 +246,14 @@ func groupRequirementSourceAssets(designAssets []*domain.DesignAsset) map[int64]
 }
 
 func BuildTaskLevelDetailReferenceFileRefs(detail *domain.TaskDetail, flatRefs []*domain.ReferenceFileRefFlat) []domain.ReferenceFileRef {
-	refs := buildDetailReferenceFileRefsFromDetail(detail, flatRefs)
+	if refs := buildTaskLevelReferenceFileRefsFromFlat(flatRefs); len(refs) > 0 {
+		return refs
+	}
+	refs := buildDetailReferenceFileRefsFromJSON(detail)
 	return FilterTaskLevelReferenceFileRefs(refs, flatRefs)
 }
 
-func buildDetailReferenceFileRefsFromDetail(detail *domain.TaskDetail, flatRefs []*domain.ReferenceFileRefFlat) []domain.ReferenceFileRef {
+func buildDetailReferenceFileRefsFromJSON(detail *domain.TaskDetail) []domain.ReferenceFileRef {
 	if detail != nil {
 		if refs := domain.ParseReferenceFileRefsJSON(detail.ReferenceFileRefsJSON); len(refs) > 0 {
 			return refs
@@ -235,18 +262,39 @@ func buildDetailReferenceFileRefsFromDetail(detail *domain.TaskDetail, flatRefs 
 			return refs
 		}
 	}
-	if len(flatRefs) == 0 {
-		return nil
-	}
+	return nil
+}
+
+func buildTaskLevelReferenceFileRefsFromFlat(flatRefs []*domain.ReferenceFileRefFlat) []domain.ReferenceFileRef {
 	refs := make([]domain.ReferenceFileRef, 0, len(flatRefs))
 	for _, flat := range flatRefs {
-		if flat == nil || flat.RefID == "" {
+		if flat == nil || flat.RefID == "" || flat.SKUItemID != nil || flat.RetouchRequirementID != nil {
 			continue
 		}
-		refs = append(refs, domain.ReferenceFileRef{
-			AssetID: flat.RefID,
-			RefID:   flat.RefID,
-		})
+		assetID := flat.RefID
+		if flat.DesignAssetID != nil && *flat.DesignAssetID > 0 {
+			assetID = strconv.FormatInt(*flat.DesignAssetID, 10)
+		}
+		ref := domain.ReferenceFileRef{
+			AssetID:    assetID,
+			RefID:      flat.RefID,
+			Filename:   strings.TrimSpace(flat.FileName),
+			MimeType:   strings.TrimSpace(flat.MimeType),
+			StorageKey: strings.TrimSpace(flat.StorageKey),
+		}
+		if flat.FileSize != nil {
+			ref.FileSize = domain.CloneInt64Ptr(flat.FileSize)
+		}
+		if domain.AssetStorageRefStatus(strings.TrimSpace(flat.StorageStatus)) == domain.AssetStorageRefStatusRecorded && ref.StorageKey != "" {
+			downloadURL := domain.BuildRelativeEscapedURLPath("/v1/assets/files", ref.StorageKey)
+			ref.DownloadURL = &downloadURL
+			ref.URL = &downloadURL
+			ref.Source = domain.ReferenceFileRefSourceTaskCreateAssetCenter
+			ref.Status = domain.ReferenceFileRefStatusUploaded
+		} else {
+			ref.StorageKey = ""
+		}
+		refs = append(refs, ref)
 	}
 	return domain.NormalizeReferenceFileRefs(refs)
 }

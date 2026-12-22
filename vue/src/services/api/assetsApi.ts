@@ -7,7 +7,8 @@
 
 import axios from 'axios'
 import http from '@/services/http'
-import type { AssetResourceSource, BackendAsset, BackendAssetVersion } from '@/services/apiTypes'
+import type { BackendAsset, BackendAssetVersion } from '@/services/apiTypes'
+import { isMockEnabled } from '@/mocks'
 
 export type AssetKind = 'reference' | 'source' | 'delivery' | 'preview' | 'design_thumb' | 'erp_product_image'
 
@@ -16,13 +17,14 @@ export interface CreateAssetUploadSessionPayload {
   task_id?: string | number
   /** Existing design asset id. When present, the upload replaces that asset's current version. */
   asset_id?: string | number
-  asset_kind: AssetKind
+  asset_kind: AssetKind | 'default_style'
   /** 规范字段名 */
   file_name: string
   expected_size?: number
   mime_type?: string
   file_hash?: string
   remark?: string
+  reason?: string
   source_asset_id?: string | number
   /** P 图需求明细 ID；非空表示资产绑定到该条 retouch requirement */
   retouch_requirement_id?: number
@@ -42,7 +44,7 @@ export interface AssetUploadSessionCreateResponse {
       upload_status?: string | null
     }
     oss_direct?: {
-      /** 与 `upload_strategy` 二选一常见；v0.9 运行时可能只返回 `mode` */
+      /** 与 `upload_strategy` 二选一；部分存量上传记录只保存 `mode`。 */
       mode?: 'single_part' | 'multipart' | string
       upload_strategy?: 'single_part' | 'multipart' | string
       upload_url?: string | null
@@ -129,6 +131,7 @@ export interface AssetUploadCompleteOssPart {
 export interface CompleteAssetUploadSessionPayload {
   file_hash?: string
   remark?: string
+  reason?: string
   /** OSS multipart finalize 字段 */
   oss_upload_id?: string
   oss_object_key?: string
@@ -162,6 +165,8 @@ export interface ReferenceFileRef {
   file_size?: number | null
   /** 规范业务文件访问入口；勿使用已废弃的 `url` */
   download_url?: string | null
+  /** Server-issued reduced preview; refresh task detail to renew its signature. */
+  thumbnail_url?: string | null
   source?: string
   status?: string
   /** 后端 v1.18+：OSS object key，用于 re-sign；不要拿来解析文件名 */
@@ -171,11 +176,7 @@ export interface ReferenceFileRef {
   [key: string]: unknown
 }
 
-function emitUploadProgress(
-  options: AssetUploadOptions | undefined,
-  loaded = 0,
-  total?: number,
-) {
+function emitUploadProgress(options: AssetUploadOptions | undefined, loaded = 0, total?: number) {
   if (!options?.onProgress) return
   const safeTotal = typeof total === 'number' && total > 0 ? total : loaded
   options.onProgress({
@@ -214,73 +215,16 @@ export function formatMultipartPartsLabel(progress: AssetUploadProgress): string
   return `分片 ${c}/${progress.partsTotal}`
 }
 
-export interface AssetListQuery {
-  task_id?: string | number
-  asset_kind?: string
-  source_asset_id?: string | number
-  scope_sku_code?: string
-  page?: number
-  page_size?: number
-  size?: number
-  [key: string]: unknown
-}
-
-export interface AssetSearchQuery {
-  keyword?: string
-  source?: AssetResourceSource
-  resource_source?: AssetResourceSource
-  page?: number
-  size?: number
-  module_key?: string
-  owner_team_code?: string
-  is_archived?: 'true' | 'false' | 'all'
-  task_status?: 'open' | 'closed' | 'archived' | 'all'
-  created_from?: string
-  created_to?: string
-  format_category?: 'all' | 'image' | 'design' | 'pdf' | 'video' | 'archive'
-  [key: string]: unknown
-}
-
-export interface AssetSearchResponse {
-  data: BackendAsset[]
-  total: number
-  page: number
-  size: number
-}
-
-export type AssetBatchSearchStatus = 'matched' | 'not_found' | 'error'
-
-export interface AssetBatchSearchPayload {
-  terms: string[]
-  format_filter?: 'jpg_png' | 'jpg' | 'png' | 'webp' | 'image' | 'design' | 'pdf' | 'archive' | 'all'
-  asset_kind?: 'auto' | 'all' | 'delivery' | 'reference' | 'source' | 'preview' | 'other'
-}
-
-export interface AssetBatchSearchResult {
-  term: string
-  status: AssetBatchSearchStatus
-  message: string
-  candidates: number
-  asset?: BackendAsset
-}
-
-export interface AssetBatchSearchManifest {
-  results: AssetBatchSearchResult[]
-  matched_count: number
-  failed_count: number
-}
-
-export interface AssetBatchSearchResponse {
-  data?: AssetBatchSearchManifest
-}
-
 export interface AssetBatchDownloadPayload {
-  asset_ids: number[]
+  asset_ids?: number[]
+  resource_ids?: string[]
   naming_mode?: 'original' | 'business'
 }
 
 export interface AssetBatchDownloadItem {
   asset_id: number
+  resource_id?: string
+  source_type?: 'system' | 'external' | string
   task_id: number
   filename: string
   file_size: number
@@ -291,6 +235,8 @@ export interface AssetBatchDownloadItem {
 
 export interface AssetBatchDownloadFailure {
   asset_id: number
+  resource_id?: string
+  source_type?: 'system' | 'external' | string
   task_id?: number
   filename?: string
   reason: string
@@ -309,12 +255,41 @@ export interface AssetBatchDownloadResponse {
   data?: AssetBatchDownloadManifest
 }
 
+export type AssetBatchSearchStatus = 'matched' | 'not_found' | 'error'
+
+export interface AssetBatchSearchPayload {
+  terms: string[]
+  format_filter?: 'jpg_png' | 'jpg' | 'png' | 'tif' | 'webp' | 'image' | 'design' | 'pdf' | 'archive' | 'all'
+  asset_kind?: 'auto' | 'all' | 'delivery' | 'reference' | 'source' | 'preview' | 'other'
+}
+
+export interface AssetBatchSearchResult {
+  term: string
+  status: AssetBatchSearchStatus
+  message: string
+  candidates: number
+  package_folder?: string
+  asset?: BackendAsset
+  assets?: BackendAsset[]
+}
+
+export interface AssetBatchSearchManifest {
+  results: AssetBatchSearchResult[]
+  matched_count: number
+  failed_count: number
+}
+
+export interface AssetBatchSearchResponse {
+  data?: AssetBatchSearchManifest
+}
+
 export interface AssetExcelPackageRow {
   row_number?: number
   order_no: string
   sku_code: string
   sku_name?: string
   quantity: number
+  address?: string
   keyword?: string
 }
 
@@ -325,12 +300,17 @@ export interface AssetExcelPackageItem {
   sku_name?: string
   quantity: number
   asset_id: number
+  resource_id?: string
+  source_type?: string
   task_id: number
   task_no?: string
   filename: string
   file_size: number
   mime_type?: string
   download_url: string
+  address?: string
+  origin_path?: string
+  package_folder?: string
   expires_at?: string | null
 }
 
@@ -340,6 +320,7 @@ export interface AssetExcelPackageFailure {
   sku_code?: string
   sku_name?: string
   quantity?: number
+  address?: string
   reason: string
   message: string
 }
@@ -358,13 +339,36 @@ export interface AssetExcelPackagePreviewResponse {
   data?: AssetExcelPackageManifest
 }
 
+export type AssetExcelPackageJobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'expired'
+
+export interface AssetExcelPackageJob {
+  job_id: string
+  status: AssetExcelPackageJobStatus
+  total_count: number
+  processed_count: number
+  failed_count: number
+  error_message?: string
+  download_url?: string
+  filename?: string
+  manifest?: AssetExcelPackageManifest
+  created_at: string
+  started_at?: string | null
+  finished_at?: string | null
+  expires_at?: string | null
+}
+
+export interface AssetExcelPackageJobResponse {
+  data?: AssetExcelPackageJob
+}
+
+export type AssetExcelPackageFormat = 'tif' | 'jpg' | 'png' | 'jpg_png' | 'image'
+
 export const assetsApi = {
   /**
    * 任务上下文资产列表
    * GET /v1/tasks/{id}/assets
    */
-  list: (taskId: string, signal?: AbortSignal) =>
-    http.get<BackendAsset[]>(`/v1/tasks/${taskId}/assets`, { signal }),
+  list: (taskId: string, signal?: AbortSignal) => http.get<BackendAsset[]>(`/v1/tasks/${taskId}/assets`, { signal }),
 
   /**
    * 创建资产上传会话（后端返回 upload_strategy 与远端计划）
@@ -382,39 +386,25 @@ export const assetsApi = {
   /**
    * POST /v1/assets/upload-sessions/{session_id}/complete
    */
-  completeAssetUploadSession: (
-    sessionId: string,
+  completeAssetUploadSession: (sessionId: string, payload?: CompleteAssetUploadSessionPayload, signal?: AbortSignal) =>
+    http.post<AssetCenterUploadCompleteResponse>(`/v1/assets/upload-sessions/${sessionId}/complete`, payload ?? {}, {
+      signal,
+    }),
+
+  completeAssetUploadSessionAtEndpoint: (
+    endpoint: string,
     payload?: CompleteAssetUploadSessionPayload,
     signal?: AbortSignal,
   ) =>
-    http.post<AssetCenterUploadCompleteResponse>(
-      `/v1/assets/upload-sessions/${sessionId}/complete`,
-      payload ?? {},
-      { signal },
-    ),
+    http.post<AssetCenterUploadCompleteResponse>(endpoint, payload ?? {}, {
+      signal,
+    }),
 
   /**
    * POST /v1/assets/upload-sessions/{session_id}/cancel
    */
-  cancelAssetUploadSession: (
-    sessionId: string,
-    payload?: Record<string, unknown>,
-    signal?: AbortSignal,
-  ) =>
-    http.post(`/v1/assets/upload-sessions/${sessionId}/cancel`, payload ?? {}, { signal }),
-
-  /**
-   * GET /v1/assets 资源检索
-   */
-  listAssets: (params?: AssetListQuery, signal?: AbortSignal) =>
-    http.get<BackendAsset[] | { data?: BackendAsset[]; items?: BackendAsset[] }>('/v1/assets', {
-      params,
-      signal,
-    }),
-
-  searchAssets: (params?: AssetSearchQuery, signal?: AbortSignal) =>
-    http.get<AssetSearchResponse>('/v1/assets/search', {
-      params,
+  cancelAssetUploadSession: (sessionId: string, payload?: Record<string, unknown>, signal?: AbortSignal) =>
+    http.post(`/v1/assets/upload-sessions/${sessionId}/cancel`, payload ?? {}, {
       signal,
     }),
 
@@ -424,25 +414,77 @@ export const assetsApi = {
     }),
 
   batchDownload: (
-    assetIds: number[],
+    assetRefs: Array<number | string>,
     options?: { namingMode?: 'original' | 'business'; signal?: AbortSignal },
-  ) =>
-    http.post<AssetBatchDownloadResponse>(
+  ) => {
+    const assetIds: number[] = []
+    const resourceIds: string[] = []
+    for (const ref of assetRefs) {
+      if (typeof ref === 'number' && Number.isInteger(ref) && ref > 0) {
+        assetIds.push(ref)
+        continue
+      }
+      const value = String(ref ?? '').trim()
+      if (value) resourceIds.push(value)
+    }
+    return http.post<AssetBatchDownloadResponse>(
       '/v1/assets/batch-download',
-      { asset_ids: assetIds, naming_mode: options?.namingMode } as AssetBatchDownloadPayload,
+      {
+        ...(assetIds.length ? { asset_ids: assetIds } : {}),
+        ...(resourceIds.length ? { resource_ids: resourceIds } : {}),
+        naming_mode: options?.namingMode,
+      } as AssetBatchDownloadPayload,
       { signal: options?.signal },
-    ),
+    )
+  },
 
-  excelPackagePreview: (rows: AssetExcelPackageRow[], signal?: AbortSignal) =>
+  excelPackagePreview: (
+    rows: AssetExcelPackageRow[],
+    formatFilter: AssetExcelPackageFormat = 'image',
+    signal?: AbortSignal,
+  ) =>
     http.post<AssetExcelPackagePreviewResponse>(
       '/v1/assets/excel-package/preview',
-      { rows },
+      { rows, format_filter: formatFilter },
       { signal },
     ),
 
+  excelPackagePreviewFile: (file: File, formatFilter: AssetExcelPackageFormat = 'image', signal?: AbortSignal) => {
+    const form = new FormData()
+    form.append('file', file)
+    form.append('format_filter', formatFilter)
+    return http.post<AssetExcelPackagePreviewResponse>('/v1/assets/excel-package/preview-file', form, {
+      signal,
+      headers: { 'Content-Type': 'multipart/form-data' },
+    })
+  },
+
+  createExcelPackageJob: (
+    rows: AssetExcelPackageRow[],
+    formatFilter: AssetExcelPackageFormat = 'image',
+    signal?: AbortSignal,
+  ) =>
+    http.post<AssetExcelPackageJobResponse>(
+      '/v1/assets/excel-package/jobs',
+      { rows, format_filter: formatFilter },
+      { signal },
+    ),
+
+  createExcelPackageFileJob: (file: File, formatFilter: AssetExcelPackageFormat = 'image', signal?: AbortSignal) => {
+    const form = new FormData()
+    form.append('file', file)
+    form.append('format_filter', formatFilter)
+    return http.post<AssetExcelPackageJobResponse>('/v1/assets/excel-package/jobs/file', form, {
+      signal,
+      headers: { 'Content-Type': 'multipart/form-data' },
+    })
+  },
+
+  getExcelPackageJob: (jobId: string, signal?: AbortSignal) =>
+    http.get<AssetExcelPackageJobResponse>(`/v1/assets/excel-package/jobs/${encodeURIComponent(jobId)}`, { signal }),
+
   /** GET /v1/assets/{id} */
-  getAsset: (assetId: string, signal?: AbortSignal) =>
-    http.get<BackendAsset>(`/v1/assets/${assetId}`, { signal }),
+  getAsset: (assetId: string, signal?: AbortSignal) => http.get<BackendAsset>(`/v1/assets/${assetId}`, { signal }),
 
   /**
    * GET /v1/assets/{id}/download
@@ -453,25 +495,14 @@ export const assetsApi = {
       signal,
     }),
 
-  getAssetVersionDownloadMeta: (assetId: string, versionId: string, signal?: AbortSignal) =>
-    http.get<{ data?: AssetDownloadMeta }>(
-      `/v1/assets/${assetId}/versions/${versionId}/download`,
-      { signal },
-    ),
-
   /** GET /v1/assets/{id}/preview */
-  getAssetPreviewMeta: (assetId: string, signal?: AbortSignal) =>
+  getAssetPreviewMeta: (assetId: string, signal?: AbortSignal, rendition: 'thumbnail' | 'preview' = 'preview') =>
     http.get<{ data?: AssetDownloadMeta }>(`/v1/assets/${assetId}/preview`, {
       signal,
+      params: rendition === 'thumbnail' ? { rendition } : undefined,
     }),
 
-  archiveAsset: (assetId: string, payload: { reason?: string }, signal?: AbortSignal) =>
-    http.post(`/v1/assets/${assetId}/archive`, payload, { signal }),
-
-  restoreAsset: (assetId: string, signal?: AbortSignal) =>
-    http.post(`/v1/assets/${assetId}/restore`, {}, { signal }),
-
-  deleteAsset: (assetId: string, payload: { reason?: string }, signal?: AbortSignal) =>
+  deleteAsset: (assetId: string, payload: { reason: string }, signal?: AbortSignal) =>
     http.delete(`/v1/assets/${assetId}`, { data: payload, signal }),
 
   /**
@@ -481,22 +512,18 @@ export const assetsApi = {
   uploadReferenceForNewTask: (file: File, signal?: AbortSignal) => {
     const form = new FormData()
     form.append('file', file)
-    return http.post<UploadReferenceForNewTaskResponse>(
-      '/v1/tasks/reference-upload',
-      form,
-      {
-        timeout: 90_000,
-        signal,
-        headers: { 'Content-Type': 'multipart/form-data' },
-      },
-    )
+    return http.post<UploadReferenceForNewTaskResponse>('/v1/tasks/reference-upload', form, {
+      timeout: 90_000,
+      signal,
+      headers: { 'Content-Type': 'multipart/form-data' },
+    })
   },
 
-  uploadToRemoteUrl: (
-    uploadUrl: string,
-    file: File,
-    options?: AssetUploadOptions,
-  ) => {
+  uploadToRemoteUrl: (uploadUrl: string, file: File, options?: AssetUploadOptions) => {
+    if (isMockEnabled() && /^https:\/\/mock-upload\.local\//.test(uploadUrl)) {
+      options?.onProgress?.({ loaded: file.size, total: file.size, percent: 100 })
+      return Promise.resolve({ status: 200, data: null, headers: {} })
+    }
     const method = (options?.method ?? 'PUT').toUpperCase()
     const headers: Record<string, string> = {
       'Content-Type': file.type || 'application/octet-stream',

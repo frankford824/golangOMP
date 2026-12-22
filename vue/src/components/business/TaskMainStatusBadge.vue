@@ -27,20 +27,27 @@ const label = computed(() => {
 type SemanticKind = 'success' | 'processing' | 'warning' | 'error' | 'neutral'
 
 function getSemanticKind(status: MainTaskStatus): SemanticKind {
-  if (status === 'CLOSED') return 'success'
-  if (status === 'BLOCKED') return 'error'
+  if (status === 'COMPLETED' || status === 'ARCHIVED') return 'success'
+  if (status === 'BLOCKED' || status === 'CANCELLED') return 'error'
   if (status === 'DRAFT') return 'neutral'
-  if (status === 'READY_TO_CLOSE') return 'warning'
-  if (status === 'WAREHOUSE_PENDING' || status === 'WAREHOUSE_PROCESSING') return 'processing'
+  if (status === 'PENDING_AUDIT') return 'warning'
   return 'processing'
 }
 
 function getStatusStyle(kind: SemanticKind): string {
-  if (kind === 'success') return 'bg-emerald-100 text-emerald-800 border-emerald-200'
-  if (kind === 'processing') return 'bg-blue-100 text-blue-800 border-blue-200'
-  if (kind === 'warning') return 'bg-amber-100 text-amber-800 border-amber-200'
-  if (kind === 'error') return 'bg-red-100 text-red-800 border-red-200'
-  return 'bg-slate-100 text-slate-600 border-slate-200'
+  if (kind === 'success') {
+    return 'bg-[rgb(var(--yb-success-soft))] text-[rgb(var(--yb-success-strong))] border-[rgb(var(--yb-success-border))]'
+  }
+  if (kind === 'processing') {
+    return 'bg-[rgb(var(--yb-brand-soft))] text-[rgb(var(--yb-brand-strong))] border-[rgb(var(--yb-brand-border))]'
+  }
+  if (kind === 'warning') {
+    return 'bg-[rgb(var(--yb-warning-soft))] text-[rgb(var(--yb-warning-text))] border-[rgb(var(--yb-warning-border-soft))]'
+  }
+  if (kind === 'error') {
+    return 'bg-[rgb(var(--yb-danger-soft))] text-[rgb(var(--yb-danger-text))] border-[rgb(var(--yb-danger-border))]'
+  }
+  return 'bg-[rgb(var(--yb-surface-muted))] text-[rgb(var(--yb-text-muted-strong))] border-[rgb(var(--yb-border))]'
 }
 
 const styleClass = computed(() => getStatusStyle(getSemanticKind(props.status)))

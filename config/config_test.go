@@ -19,6 +19,54 @@ func TestLoadAuthSettingsRejectsBootstrapCredentialsByDefault(t *testing.T) {
 	}
 }
 
+func TestLoadRejectsIncompleteAIChatAndVectorConfiguration(t *testing.T) {
+	setBase := func(t *testing.T) {
+		t.Helper()
+		t.Setenv("MYSQL_DSN", "root:password@tcp(127.0.0.1:3306)/workflow?charset=utf8mb4&parseTime=True&loc=Local")
+		t.Setenv("AUTH_ALLOW_EMBEDDED_SETTINGS", "true")
+		t.Setenv("AUTH_ALLOW_INSECURE_BOOTSTRAP_CREDENTIALS", "true")
+		t.Setenv("WEB_PUSH_ENABLED", "false")
+	}
+	t.Run("chat provider required", func(t *testing.T) {
+		setBase(t)
+		t.Setenv("AI_CHAT_ENABLED", "true")
+		t.Setenv("AI_AGENT_ENABLED", "false")
+		t.Setenv("AI_AGENT_BASE_URL", "")
+		t.Setenv("AI_AGENT_API_KEY", "")
+		t.Setenv("AI_AGENT_MODEL", "")
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "AI_CHAT_ENABLED=true requires") {
+			t.Fatalf("Load() error=%v", err)
+		}
+	})
+	t.Run("chat provider protocol must be supported", func(t *testing.T) {
+		setBase(t)
+		t.Setenv("AI_CHAT_ENABLED", "true")
+		t.Setenv("AI_AGENT_ENABLED", "true")
+		t.Setenv("AI_AGENT_PROVIDER", "unsupported")
+		t.Setenv("AI_AGENT_BASE_URL", "https://provider.test/v1")
+		t.Setenv("AI_AGENT_API_KEY", "secret")
+		t.Setenv("AI_AGENT_MODEL", "model")
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "AI_AGENT_PROVIDER must be") {
+			t.Fatalf("Load() error=%v", err)
+		}
+	})
+	t.Run("vector worker bounds required", func(t *testing.T) {
+		setBase(t)
+		t.Setenv("AI_CHAT_ENABLED", "false")
+		t.Setenv("VECTOR_SEARCH_ENABLED", "true")
+		t.Setenv("AI_EMBEDDING_ENABLED", "true")
+		t.Setenv("AI_EMBEDDING_BASE_URL", "http://embedding.test")
+		t.Setenv("AI_EMBEDDING_API_KEY", "secret")
+		t.Setenv("AI_EMBEDDING_MODEL", "embed")
+		t.Setenv("AI_EMBEDDING_VERSION", "embed:v1")
+		t.Setenv("QDRANT_API_KEY", "secret")
+		t.Setenv("AI_RETRIEVAL_WORKER_BATCH_SIZE", "0")
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "vector retrieval configuration is invalid") {
+			t.Fatalf("Load() error=%v", err)
+		}
+	})
+}
+
 func TestLoadDefaultsERPBridgeToLoopback(t *testing.T) {
 	t.Setenv("MYSQL_DSN", "root:password@tcp(127.0.0.1:3306)/workflow?charset=utf8mb4&parseTime=True&loc=Local")
 	t.Setenv("AUTH_ALLOW_EMBEDDED_SETTINGS", "true")
@@ -34,6 +82,29 @@ func TestLoadDefaultsERPBridgeToLoopback(t *testing.T) {
 	}
 }
 
+func TestLoadCostGovernanceLegacyAliasFallbackDefaultAndOverride(t *testing.T) {
+	t.Setenv("MYSQL_DSN", "root:password@tcp(127.0.0.1:3306)/workflow?charset=utf8mb4&parseTime=True&loc=Local")
+	t.Setenv("AUTH_ALLOW_EMBEDDED_SETTINGS", "true")
+	t.Setenv("AUTH_ALLOW_INSECURE_BOOTSTRAP_CREDENTIALS", "true")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if !cfg.CostGovernance.LegacyAliasFallbackEnabled {
+		t.Fatal("LegacyAliasFallbackEnabled = false, want default true")
+	}
+
+	t.Setenv("COST_RULE_LEGACY_ALIAS_FALLBACK_ENABLED", "false")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load() with override error = %v", err)
+	}
+	if cfg.CostGovernance.LegacyAliasFallbackEnabled {
+		t.Fatal("LegacyAliasFallbackEnabled = true, want false override")
+	}
+}
+
 func TestLoadUsesExplicitERPBridgeBaseURL(t *testing.T) {
 	t.Setenv("MYSQL_DSN", "root:password@tcp(127.0.0.1:3306)/workflow?charset=utf8mb4&parseTime=True&loc=Local")
 	t.Setenv("AUTH_ALLOW_EMBEDDED_SETTINGS", "true")
@@ -46,6 +117,53 @@ func TestLoadUsesExplicitERPBridgeBaseURL(t *testing.T) {
 	}
 	if cfg.ERPBridge.BaseURL != "http://223.4.249.11:8081" {
 		t.Fatalf("ERPBridge.BaseURL = %s, want explicit override", cfg.ERPBridge.BaseURL)
+	}
+}
+
+func TestLoadSeparatesOSSUploadAndDownloadPresignExpiry(t *testing.T) {
+	t.Setenv("MYSQL_DSN", "root:password@tcp(127.0.0.1:3306)/workflow?charset=utf8mb4&parseTime=True&loc=Local")
+	t.Setenv("AUTH_ALLOW_EMBEDDED_SETTINGS", "true")
+	t.Setenv("AUTH_ALLOW_INSECURE_BOOTSTRAP_CREDENTIALS", "true")
+	t.Setenv("OSS_PRESIGN_EXPIRY", "12m")
+	t.Setenv("OSS_UPLOAD_PRESIGN_EXPIRY", "90m")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.OSSDirect.PresignExpiry != 12*time.Minute {
+		t.Fatalf("download presign expiry = %s, want 12m", cfg.OSSDirect.PresignExpiry)
+	}
+	if cfg.OSSDirect.UploadPresignExpiry != 90*time.Minute {
+		t.Fatalf("upload presign expiry = %s, want 90m", cfg.OSSDirect.UploadPresignExpiry)
+	}
+}
+
+func TestLoadUsesERPBridgeInternalToken(t *testing.T) {
+	t.Setenv("MYSQL_DSN", "root:password@tcp(127.0.0.1:3306)/workflow?charset=utf8mb4&parseTime=True&loc=Local")
+	t.Setenv("AUTH_ALLOW_EMBEDDED_SETTINGS", "true")
+	t.Setenv("AUTH_ALLOW_INSECURE_BOOTSTRAP_CREDENTIALS", "true")
+	t.Setenv("ERP_BRIDGE_INTERNAL_TOKEN", "bridge-secret")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.ERPBridge.InternalToken != "bridge-secret" {
+		t.Fatalf("ERPBridge.InternalToken = %q, want configured value", cfg.ERPBridge.InternalToken)
+	}
+}
+
+func TestLoadUsesERPHistoryCostPath(t *testing.T) {
+	t.Setenv("MYSQL_DSN", "root:password@tcp(127.0.0.1:3306)/workflow?charset=utf8mb4&parseTime=True&loc=Local")
+	t.Setenv("AUTH_ALLOW_EMBEDDED_SETTINGS", "true")
+	t.Setenv("AUTH_ALLOW_INSECURE_BOOTSTRAP_CREDENTIALS", "true")
+	t.Setenv("ERP_REMOTE_HISTORY_COST_PATH", "/custom/history-cost")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.ERPRemote.HistoryCostPath != "/custom/history-cost" {
+		t.Fatalf("ERPRemote.HistoryCostPath = %q", cfg.ERPRemote.HistoryCostPath)
 	}
 }
 
@@ -85,6 +203,46 @@ func TestLoadIncludesUploadServiceDefaults(t *testing.T) {
 	}
 	if cfg.UploadService.StorageProvider != "oss" {
 		t.Fatalf("UploadService.StorageProvider = %s, want oss", cfg.UploadService.StorageProvider)
+	}
+}
+
+func TestLoadExternalAssetsAListTimeoutOverride(t *testing.T) {
+	t.Setenv("MYSQL_DSN", "root:password@tcp(127.0.0.1:3306)/workflow?charset=utf8mb4&parseTime=True&loc=Local")
+	t.Setenv("AUTH_ALLOW_EMBEDDED_SETTINGS", "true")
+	t.Setenv("AUTH_ALLOW_INSECURE_BOOTSTRAP_CREDENTIALS", "true")
+	t.Setenv("EXTERNAL_ASSETS_ALIST_TIMEOUT", "90s")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.ExternalAssets.AListTimeout != 90*time.Second {
+		t.Fatalf("ExternalAssets.AListTimeout = %s, want 90s", cfg.ExternalAssets.AListTimeout)
+	}
+}
+
+func TestLoadRejectsEnabledWebPushWithoutVAPIDConfig(t *testing.T) {
+	t.Setenv("MYSQL_DSN", "root:password@tcp(127.0.0.1:3306)/workflow?charset=utf8mb4&parseTime=True&loc=Local")
+	t.Setenv("AUTH_ALLOW_EMBEDDED_SETTINGS", "true")
+	t.Setenv("AUTH_ALLOW_INSECURE_BOOTSTRAP_CREDENTIALS", "true")
+	t.Setenv("WEB_PUSH_ENABLED", "true")
+	t.Setenv("WEB_PUSH_VAPID_PUBLIC_KEY", "")
+	t.Setenv("WEB_PUSH_VAPID_PRIVATE_KEY", "")
+	t.Setenv("WEB_PUSH_SUBJECT", "   ")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() error = nil, want missing VAPID config rejection")
+	}
+	for _, want := range []string{
+		"WEB_PUSH_ENABLED=true requires",
+		"WEB_PUSH_VAPID_PUBLIC_KEY",
+		"WEB_PUSH_VAPID_PRIVATE_KEY",
+		"WEB_PUSH_SUBJECT",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("Load() error = %v, want substring %q", err, want)
+		}
 	}
 }
 
@@ -179,18 +337,11 @@ func TestLoadIncludesAuthAndFrontendAccessSettings(t *testing.T) {
 	if cfg.FrontendAccess.Version == "" {
 		t.Fatal("FrontendAccess.Version is empty")
 	}
-	if len(cfg.FrontendAccess.Roles) == 0 {
-		t.Fatal("FrontendAccess.Roles is empty")
+	if len(cfg.FrontendAccess.Roles) != 0 {
+		t.Fatalf("FrontendAccess.Roles = %+v, legacy role grants must be empty", cfg.FrontendAccess.Roles)
 	}
-	hasDesignDepartment := false
-	for _, entry := range cfg.FrontendAccess.Departments {
-		if entry.Code == "design" {
-			hasDesignDepartment = true
-			break
-		}
-	}
-	if !hasDesignDepartment {
-		t.Fatalf("FrontendAccess.Departments = %+v, want one entry with code=design", cfg.FrontendAccess.Departments)
+	if _, ok := cfg.FrontendAccess.MenuCatalog["cost_rules"]; !ok {
+		t.Fatal("FrontendAccess.MenuCatalog.cost_rules is missing")
 	}
 	if len(cfg.FrontendAccess.Defaults.AllAuthenticated.Pages) == 0 {
 		t.Fatalf("FrontendAccess.Defaults.AllAuthenticated = %+v", cfg.FrontendAccess.Defaults.AllAuthenticated)

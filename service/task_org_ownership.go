@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"strings"
 
 	"workflow/domain"
@@ -13,6 +14,42 @@ type taskCanonicalOrgOwnership struct {
 	LegacyOwnerTeam string
 }
 
+func applyActorOrgOwnershipFallbackForTaskCreate(ctx context.Context, p *CreateTaskParams) {
+	if p == nil ||
+		strings.TrimSpace(p.rawOwnerTeam) != "" ||
+		strings.TrimSpace(p.rawOwnerDepartment) != "" ||
+		strings.TrimSpace(p.rawOwnerOrgTeam) != "" {
+		return
+	}
+	actor, ok := domain.RequestActorFromContext(ctx)
+	if !ok || !domain.IsSessionBackedRequestActor(actor) {
+		return
+	}
+
+	department := normalizeTaskDepartmentCode(firstNonEmptyString(actor.Department, actor.FrontendAccess.Department))
+	team := strings.TrimSpace(firstNonEmptyString(actor.Team, actor.FrontendAccess.Team))
+	if department == "" && team == "" {
+		return
+	}
+
+	if department != "" {
+		p.OwnerDepartment = department
+		p.rawOwnerDepartment = department
+	}
+	if p.OwnerDepartmentID == nil {
+		p.OwnerDepartmentID = cloneInt64Ptr(actor.DepartmentID)
+	}
+	if team != "" {
+		p.OwnerOrgTeam = team
+		p.rawOwnerOrgTeam = team
+		p.OwnerTeam = team
+		p.rawOwnerTeam = team
+	}
+	if p.OwnerTeamID == nil {
+		p.OwnerTeamID = cloneInt64Ptr(actor.TeamID)
+	}
+}
+
 func resolveTaskCanonicalOrgOwnership(p CreateTaskParams) (taskCanonicalOrgOwnership, *domain.AppError) {
 	rawOwnerDepartment := normalizeTaskDepartmentCode(p.rawOwnerDepartment)
 	rawOwnerOrgTeam := strings.TrimSpace(p.rawOwnerOrgTeam)
@@ -23,12 +60,16 @@ func resolveTaskCanonicalOrgOwnership(p CreateTaskParams) (taskCanonicalOrgOwner
 		LegacyOwnerTeam: legacyOwnerTeam,
 	}
 
-	if rawOwnerDepartment != "" && !validConfiguredTaskDepartment(rawOwnerDepartment) {
-		return taskCanonicalOrgOwnership{}, taskCreateValidationError(
-			"owner_department must be a valid configured department",
-			p,
-			taskCreateViolation("owner_department", "invalid_owner_department", "owner_department must be one of the configured departments"),
-		)
+	if rawOwnerDepartment != "" {
+		configuredDepartment, ok := configuredTaskDepartmentName(rawOwnerDepartment)
+		if !ok {
+			return taskCanonicalOrgOwnership{}, taskCreateValidationError(
+				"owner_department must be a valid configured department",
+				p,
+				taskCreateViolation("owner_department", "invalid_owner_department", "owner_department must be one of the configured departments"),
+			)
+		}
+		rawOwnerDepartment = configuredDepartment
 	}
 
 	if rawOwnerOrgTeam != "" {
@@ -162,18 +203,9 @@ func applyTaskOrgVisibilityScope(filter repo.TaskListFilter, scope *DataScope) r
 		return filter
 	}
 	filter.ScopeViewAll = scope.ViewAll
-	filter.ScopeDepartmentCodes = append([]string(nil), scope.DepartmentCodes...)
-	filter.ScopeTeamCodes = append([]string(nil), scope.TeamCodes...)
-	filter.ScopeManagedDepartmentCodes = append([]string(nil), scope.ManagedDepartmentCodes...)
-	filter.ScopeManagedTeamCodes = append([]string(nil), scope.ManagedTeamCodes...)
+	filter.ScopeDepartmentIDs = append([]int64(nil), scope.DepartmentIDs...)
+	filter.ScopeTeamIDs = append([]int64(nil), scope.TeamIDs...)
 	filter.ScopeUserIDs = append([]int64(nil), scope.UserIDs...)
-	filter.ScopeStageVisibilities = make([]repo.ScopeStageVisibility, 0, len(scope.StageVisibilities))
-	for _, visibility := range scope.StageVisibilities {
-		filter.ScopeStageVisibilities = append(filter.ScopeStageVisibilities, repo.ScopeStageVisibility{
-			Statuses: append([]domain.TaskStatus(nil), visibility.Statuses...),
-			Lane:     cloneWorkflowLane(visibility.Lane),
-		})
-	}
 	return filter
 }
 
@@ -187,9 +219,30 @@ func canonicalDepartmentForTaskOrgTeam(team string) (string, bool) {
 }
 
 func validConfiguredTaskDepartment(department string) bool {
-	catalog := getTaskOrgCatalog()
-	_, ok := catalog.configuredDepartments[normalizeTaskDepartmentCode(department)]
+	_, ok := configuredTaskDepartmentName(department)
 	return ok
+}
+
+func configuredTaskDepartmentName(department string) (string, bool) {
+	catalog := getTaskOrgCatalog()
+	normalized := normalizeTaskDepartmentCode(department)
+	if normalized == "" {
+		return "", false
+	}
+	if _, ok := catalog.configuredDepartments[normalized]; ok {
+		return normalized, true
+	}
+	matched := ""
+	for configured := range catalog.configuredDepartments {
+		if !domain.OrgDepartmentsEquivalent(configured, normalized) {
+			continue
+		}
+		if matched != "" && matched != configured {
+			return "", false
+		}
+		matched = configured
+	}
+	return matched, matched != ""
 }
 
 func inferCanonicalDepartmentFromLegacyOwnerTeam(legacyOwnerTeam string) (string, bool) {

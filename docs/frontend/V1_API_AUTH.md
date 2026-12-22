@@ -1,7 +1,7 @@
 # 认证与登录
 
-> Revision: V1.3-A2 i_id-first task/ERP/search integration (2026-04-27)
-> Source: docs/api/openapi.yaml (post V1.3-A2)
+> Revision: V8 current contract (2026-07-20)
+> Source: docs/api/openapi.yaml
 
 > 来源: `docs/api/openapi.yaml`；业务口径参考 V1 四份权威文档。本文不覆盖 OpenAPI 契约。
 
@@ -18,7 +18,7 @@
 ### 简介
 支持方法: POST。
 
-- `POST`: Frontend-ready registration endpoint for the current minimal auth mainline. Registration now accepts explicit profile fields (`name`, `department`, optional `team`, `mobile`, optional `email`, `account`, `password`, optional admin key). Department must match the backend org master exposed by `/v1/org/options`. If `team` is provided it must belong to the selected department. `mobile` is validated and kept unique. If the provided admin key matches the configured department rule, the new user is granted `DepartmentAdmin`. The response includes `user.frontend_access`.
+- `POST`: Frontend-ready registration endpoint for the current minimal auth mainline. Registration now accepts explicit profile fields (`name`, `department`, optional `team`, `mobile`, optional `email`, `account`, `password`). Department must match the backend org master exposed by `/v1/org/options`. If `team` is provided it must belong to the selected department. `mobile` is validated and kept unique. Every new user receives only the protected explicit `member/self` assignment. Administrators grant all additional roles and stable-ID scopes through `/v1/access`. Organization display names and registration payloads never infer authorization. The response includes `user.frontend_access`.
 
 ### 鉴权与 RBAC
 - 需要 Bearer token(`Authorization: Bearer <token>`)，除非本节标为公开。
@@ -38,15 +38,13 @@ Content-Type: `application/json`
 | `account` | string | 是 | - |
 | `display_name` | string | 否 | - |
 | `name` | string | 是 | - |
-| `department` | Department | 是 | Dynamic backend org-master department name. Values come from enabled `org_departments` rows exposed by `/v1/org/options`; this is no longer a fixed frontend enum. v1.0 business baseline is exactly `人事部`, `运营部`, `设计研发部`, `定制美工部`, `审核部`, `云仓部` (plus the system bucket `未分配`). Legacy names (`设计部`, `采购部`, `仓储部`, `烘焙仓储部`) remain only as disabled compatibility rows for historical integrity and are not returned by `/v1/org/options` nor accepted by registration / user admin / task create inputs. |
+| `department` | Department | 是 | Display name from the organization master. Authorization and data scope use stable department/team IDs only; names are never permission conditions. |
 | `team` | string | 否 | - |
 | `group` | string | 否 | Compatibility alias of team |
 | `mobile` | string | 是 | - |
 | `phone` | string | 否 | Compatibility alias of mobile |
 | `email` | string | 否 | - |
 | `password` | string | 是 | - |
-| `admin_key` | string | 否 | Department admin registration key. If a valid department admin key is provided, the user is registered as a department admin (role: dept_admin) for the specified department. If omitted or invalid, the user is registered as a regular member. Super admin accounts are NOT created through self-registration; they are managed via auth_identity.json configuration (super_admins section). |
-| `secret_key` | string | 否 | Compatibility alias of admin_key |
 
 ### 响应体 schema
 成功响应: `201 application/json`
@@ -55,10 +53,10 @@ Content-Type: `application/json`
 {
   "data": {
     "user": {
+      "must_change_password": "...",
       "id": "...",
       "username": "...",
-      "account": "...",
-      "display_name": "..."
+      "account": "..."
     },
     "session": {
       "session_id": "...",
@@ -90,7 +88,7 @@ curl -X POST https://api.example.com/v1/auth/register \
 ### 前端最佳实践
 - 公开端点仅限注册、登录、注册选项；其余端点需要 Bearer token。
 - 登录成功后，前端统一使用 `Authorization: Bearer <token>`。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
 - 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
 
 ## GET /v1/auth/register-options
@@ -147,7 +145,7 @@ curl -X GET https://api.example.com/v1/auth/register-options \
 ### 前端最佳实践
 - 公开端点仅限注册、登录、注册选项；其余端点需要 Bearer token。
 - 登录成功后，前端统一使用 `Authorization: Bearer <token>`。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
 - 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
 
 ## POST /v1/auth/login
@@ -155,7 +153,7 @@ curl -X GET https://api.example.com/v1/auth/register-options \
 ### 简介
 支持方法: POST。
 
-- `POST`: Login endpoint for local session-token auth. Returns a bearer token backed by persisted `user_sessions` rows. This contract does not introduce SSO, org sync, or external identity providers. The response includes `session_id` plus the current frontend permission contract under `user.frontend_access`.
+- `POST`: Login endpoint for local session-token auth. Returns a bearer token backed by persisted `user_sessions` rows. This contract does not introduce SSO, org sync, or external identity providers. The response includes `session_id` plus the current frontend permission contract under `user.frontend_access`. Session expiry is an idle timeout renewed after each successfully authenticated request, so active operators are not interrupted mid-task.
 
 ### 鉴权与 RBAC
 - 需要 Bearer token(`Authorization: Bearer <token>`)，除非本节标为公开。
@@ -182,10 +180,10 @@ Content-Type: `application/json`
 {
   "data": {
     "user": {
+      "must_change_password": "...",
       "id": "...",
       "username": "...",
-      "account": "...",
-      "display_name": "..."
+      "account": "..."
     },
     "session": {
       "session_id": "...",
@@ -217,7 +215,7 @@ curl -X POST https://api.example.com/v1/auth/login \
 ### 前端最佳实践
 - 公开端点仅限注册、登录、注册选项；其余端点需要 Bearer token。
 - 登录成功后，前端统一使用 `Authorization: Bearer <token>`。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
 - 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
 
 ## GET /v1/auth/me
@@ -245,10 +243,10 @@ curl -X POST https://api.example.com/v1/auth/login \
 ```json
 {
   "data": {
+    "must_change_password": true,
     "id": 123,
     "username": "string",
-    "account": "string",
-    "display_name": "string"
+    "account": "string"
   }
 }
 ```
@@ -271,7 +269,7 @@ curl -X GET https://api.example.com/v1/auth/me \
 ### 前端最佳实践
 - 公开端点仅限注册、登录、注册选项；其余端点需要 Bearer token。
 - 登录成功后，前端统一使用 `Authorization: Bearer <token>`。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
 - 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
 
 ## PUT /v1/auth/password
@@ -297,6 +295,8 @@ Content-Type: `application/json`
 |---|---|---|---|
 | `old_password` | string | 是 | - |
 | `new_password` | string | 是 | - |
+| `confirm` | string | 否 | Optional confirmation; when supplied must equal new_password. |
+| `password_confirmation` | string | 否 | Legacy confirmation alias. |
 
 ### 响应体 schema
 成功响应: `200 application/json`
@@ -330,6 +330,6 @@ curl -X PUT https://api.example.com/v1/auth/password \
 ### 前端最佳实践
 - 公开端点仅限注册、登录、注册选项；其余端点需要 Bearer token。
 - 登录成功后，前端统一使用 `Authorization: Bearer <token>`。
-- 优先用 canonical 路径；兼容或 deprecated 路径仅用于迁移兜底。
+- 只使用本文列出的当前 V8 路径；已退役路径不再提供兼容入口。
 - 失败时必须展示 `error.code` 或 `deny_code`，不要只显示 HTTP 状态码。
 

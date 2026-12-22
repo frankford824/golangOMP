@@ -2,6 +2,10 @@ import { describe, expect, it } from 'vitest'
 import { mapTaskEventRowToRecentEvent } from '@/domain/mappers/task-events-from-api'
 
 describe('mapTaskEventRowToRecentEvent', () => {
+  it('shows specification correction as audited geometry without claiming a price write',()=>{
+    const event=mapTaskEventRowToRecentEvent({id:1,event_type:'task.cost_specification_updated',created_at:'2026-11-01T10:00:00Z',actor_username:'运营',payload:{sku_code:'QA-SPEC-1',reason:'补录面积'}},'71')
+    expect(event.summary).toContain('补录了计价资料');expect(event.summary).toContain('原价格保留，成本待核对');expect(event.summary).not.toContain('已请求同步 ERP')
+  })
   it('hides upload session ids in task detail activity summaries', () => {
     const event = mapTaskEventRowToRecentEvent(
       {
@@ -109,7 +113,7 @@ describe('mapTaskEventRowToRecentEvent', () => {
     expect(event.summary).not.toContain('remote_upload_id')
   })
 
-  it('uses business copy for warehouse and close events without handler ids', () => {
+  it('neutralizes retired workflow history without leaking technical fields', () => {
     const closeEvent = mapTaskEventRowToRecentEvent(
       {
         id: 6,
@@ -128,7 +132,9 @@ describe('mapTaskEventRowToRecentEvent', () => {
       '1001',
     )
 
-    expect(closeEvent.summary).toBe('系统 已结单，SKU CGK000128，系统自动结单：仓库 30 分钟未处理。')
+    expect(closeEvent.summary).toBe('系统 记录了其他事件。')
+    expect(closeEvent.summary).not.toContain('自动结单')
+    expect(closeEvent.summary).not.toContain('仓库')
     expect(closeEvent.summary).not.toContain('handler')
     expect(closeEvent.summary).not.toContain('PendingClose')
     expect(closeEvent.summary).not.toContain('Completed')

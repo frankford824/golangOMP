@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"sync"
@@ -24,16 +26,28 @@ var (
 	managedAvatarURLPattern = regexp.MustCompile(`^/v1/me/avatar-files/avatar-[0-9a-f]{32}\.(jpg|jpeg|png|webp)$`)
 )
 
+const maxEmployeeNo = 9999
+
 type RegisterUserParams struct {
-	Username           string
-	DisplayName        string
-	Department         domain.Department
-	Team               string
-	Mobile             string
-	Email              string
-	Password           string
-	AdminKey           string
-	ManagedDepartments *[]string
+	Username    string
+	DisplayName string
+	Department  domain.Department
+	Team        string
+	Mobile      string
+	Email       string
+	Password    string
+}
+
+type RegisterAssetWorkbenchUserParams struct {
+	Username       string
+	DisplayName    string
+	Mobile         string
+	Email          string
+	Password       string
+	EmploymentType domain.EmploymentType
+	// Provision participates in the identity transaction; any error rolls back
+	// the user, roles, workbench profile, membership and session together.
+	Provision func(context.Context, repo.Tx, *domain.User) error
 }
 
 type LoginParams struct {
@@ -49,13 +63,15 @@ type ChangePasswordParams struct {
 
 type CreateManagedUserParams struct {
 	Username           string
+	EmployeeNo         *int
 	DisplayName        string
 	Department         domain.Department
+	DepartmentID       *int64
 	Team               string
+	TeamID             *int64
 	Mobile             string
 	Email              string
 	Password           string
-	Roles              []domain.Role
 	Status             *domain.UserStatus
 	EmploymentType     *domain.EmploymentType
 	ManagedDepartments *[]string
@@ -85,17 +101,20 @@ type AssignableLane string
 const (
 	AssignableLaneNormal        AssignableLane = "normal"
 	AssignableLaneCustomization AssignableLane = "customization"
+	AssignableLaneAudit         AssignableLane = "audit"
 	AssignableLaneAll           AssignableLane = "all"
 )
 
 type UpdateUserParams struct {
 	UserID             int64
+	EmployeeNo         *int
 	DisplayName        *string
 	Status             *domain.UserStatus
 	EmploymentType     *domain.EmploymentType
 	Department         *domain.Department
+	DepartmentID       *int64
 	Team               *string
-	Group              *string
+	TeamID             *int64
 	Mobile             *string
 	Email              *string
 	ManagedDepartments *[]string
@@ -111,26 +130,6 @@ type UpdateMeParams struct {
 type UpdateMyAvatarParams struct {
 	AvatarURL string
 	Method    string
-}
-
-type DeleteUserParams struct {
-	UserID int64
-	Reason string
-}
-
-type SetUserRolesParams struct {
-	UserID int64
-	Roles  []domain.Role
-}
-
-type AddUserRolesParams struct {
-	UserID int64
-	Roles  []domain.Role
-}
-
-type RemoveUserRoleParams struct {
-	UserID int64
-	Role   domain.Role
 }
 
 type PermissionLogFilter struct {
@@ -150,11 +149,17 @@ type IdentityService interface {
 	SyncConfiguredAuth(ctx context.Context) *domain.AppError
 	GetRegistrationOptions(ctx context.Context) (*domain.RegistrationOptions, *domain.AppError)
 	GetOrgOptions(ctx context.Context) (*domain.OrgOptions, *domain.AppError)
+	GetOrgOptionsIncludingDisabled(ctx context.Context) (*domain.OrgOptions, *domain.AppError)
 	CreateDepartment(ctx context.Context, p CreateOrgDepartmentParams) (*domain.OrgDepartment, *domain.AppError)
 	UpdateDepartment(ctx context.Context, p UpdateOrgDepartmentParams) (*domain.OrgDepartment, *domain.AppError)
 	CreateTeam(ctx context.Context, p CreateOrgTeamParams) (*domain.OrgTeam, *domain.AppError)
 	UpdateTeam(ctx context.Context, p UpdateOrgTeamParams) (*domain.OrgTeam, *domain.AppError)
+	MergeDepartment(ctx context.Context, p MergeOrgDepartmentParams) (*domain.OrgDepartment, *domain.AppError)
+	MergeTeam(ctx context.Context, p MergeOrgTeamParams) (*domain.OrgTeam, *domain.AppError)
+	DeleteDepartment(ctx context.Context, id int64) *domain.AppError
+	DeleteTeam(ctx context.Context, id int64) *domain.AppError
 	Register(ctx context.Context, p RegisterUserParams) (*domain.AuthResult, *domain.AppError)
+	RegisterAssetWorkbenchUser(ctx context.Context, p RegisterAssetWorkbenchUserParams) (*domain.AuthResult, *domain.AppError)
 	Login(ctx context.Context, p LoginParams) (*domain.AuthResult, *domain.AppError)
 	ChangePassword(ctx context.Context, p ChangePasswordParams) *domain.AppError
 	CreateManagedUser(ctx context.Context, p CreateManagedUserParams) (*domain.User, *domain.AppError)
@@ -165,30 +170,54 @@ type IdentityService interface {
 	UpdateMyAvatar(ctx context.Context, p UpdateMyAvatarParams) (*domain.User, *domain.AppError)
 	GetMyOrg(ctx context.Context) (*domain.MyOrgProfile, *domain.AppError)
 	ListUsers(ctx context.Context, filter UserFilter) ([]*domain.User, domain.PaginationMeta, *domain.AppError)
-	// ListAssignableDesigners returns the full set of assignable users for the
-	// requested candidate-pool lane. It is the Round D dedicated "assignment
-	// candidate pool" service path, extended in Round N with lane-aware role
-	// filtering. It intentionally bypasses authorizeUserListFilter so that Ops
-	// (the canonical task-creator role) can look up candidates cross-department
-	// without widening management access on ListUsers. Access control for this
-	// method is enforced exclusively by the route guard mounted on
-	// `/v1/users/designers` (see transport/http.go).
+	// ListAccessPolicyUsers is a capability-guarded selector for the explicit
+	// access-policy UI. It intentionally does not infer authorization from
+	// legacy roles; the /v1/access/users route guard is the sole authorization
+	// boundary and the handler returns only minimal identity fields.
+	ListAccessPolicyUsers(ctx context.Context, filter UserFilter) ([]*domain.User, domain.PaginationMeta, *domain.AppError)
+	// ListAssignableDesigners returns active task candidates projected from the
+	// explicit auth_* policy model. Legacy user_roles never select candidates.
 	ListAssignableDesigners(ctx context.Context, actor *domain.RequestActor, lane AssignableLane) ([]*domain.User, *domain.AppError)
 	GetUser(ctx context.Context, userID int64) (*domain.User, *domain.AppError)
 	UpdateUser(ctx context.Context, p UpdateUserParams) (*domain.User, *domain.AppError)
 	ActivateUser(ctx context.Context, userID int64) *domain.AppError
 	DeactivateUser(ctx context.Context, userID int64) *domain.AppError
-	DeleteUser(ctx context.Context, p DeleteUserParams) *domain.AppError
-	SetUserRoles(ctx context.Context, p SetUserRolesParams) (*domain.User, *domain.AppError)
-	AddUserRoles(ctx context.Context, p AddUserRolesParams) (*domain.User, *domain.AppError)
-	RemoveUserRole(ctx context.Context, p RemoveUserRoleParams) (*domain.User, *domain.AppError)
+	DeleteUser(ctx context.Context, userID int64) *domain.AppError
 	ListPermissionLogs(ctx context.Context, filter PermissionLogFilter) ([]*domain.PermissionLog, domain.PaginationMeta, *domain.AppError)
-	ListRoles(ctx context.Context) []domain.RoleCatalogEntry
 	ResolveRequestActor(ctx context.Context, bearerToken string) (*domain.RequestActor, *domain.AppError)
 	RecordRouteAccess(ctx context.Context, entry domain.PermissionLog)
 }
 
 type IdentityServiceOption func(*identityService)
+
+// IdentityAccessAssignmentWriter persists the explicit v8 role assignments
+// that must be created atomically with a user. Legacy user_roles are retained
+// only as identity/display compatibility and are not an authorization source.
+type IdentityAccessAssignmentWriter interface {
+	EnsureExplicitRoleAssignment(ctx context.Context, tx repo.Tx, userID int64, roleCode string, scopeMode domain.AccessScopeMode) error
+}
+
+// IdentityEffectiveAccessReader projects the explicit v8 capability model into
+// frontend_access so business pages no longer need a parallel authorization track.
+type IdentityEffectiveAccessReader interface {
+	EffectiveAccess(ctx context.Context, userID int64) (*domain.EffectiveAccess, error)
+}
+
+type IdentityEffectiveAccessBatchReader interface {
+	EffectiveAccessMany(ctx context.Context, userIDs []int64) (map[int64]*domain.EffectiveAccess, error)
+}
+
+func WithIdentityAccessAssignmentWriter(writer IdentityAccessAssignmentWriter) IdentityServiceOption {
+	return func(s *identityService) {
+		s.accessAssignmentWriter = writer
+	}
+}
+
+func WithIdentityEffectiveAccessReader(reader IdentityEffectiveAccessReader) IdentityServiceOption {
+	return func(s *identityService) {
+		s.effectiveAccessReader = reader
+	}
+}
 
 func WithIdentitySettings(authSettings domain.AuthSettings, frontendAccessSettings domain.FrontendAccessSettings) IdentityServiceOption {
 	return func(s *identityService) {
@@ -216,6 +245,8 @@ type identityService struct {
 	orgRepo                repo.OrgRepo
 	sessionRepo            repo.UserSessionRepo
 	permissionLogRepo      repo.PermissionLogRepo
+	accessAssignmentWriter IdentityAccessAssignmentWriter
+	effectiveAccessReader  IdentityEffectiveAccessReader
 	txRunner               repo.TxRunner
 	sessionTTL             time.Duration
 	authSettings           domain.AuthSettings
@@ -223,6 +254,68 @@ type identityService struct {
 	logger                 *zap.Logger
 	orgOptionsOnce         sync.Once
 	orgOptionsCache        *domain.OrgOptions
+}
+
+type explicitIdentityRole struct {
+	Code  string
+	Scope domain.AccessScopeMode
+}
+
+func (s *identityService) ensureExplicitRoleAssignments(ctx context.Context, tx repo.Tx, userID int64, roles ...explicitIdentityRole) error {
+	if s.accessAssignmentWriter == nil {
+		// Tests and non-production embedders created before the v8 access cutover
+		// may omit the optional writer. cmd/server always wires the concrete
+		// access-policy repository and has a regression test for that contract.
+		return nil
+	}
+	for _, role := range roles {
+		if err := s.accessAssignmentWriter.EnsureExplicitRoleAssignment(ctx, tx, userID, role.Code, role.Scope); err != nil {
+			return fmt.Errorf("ensure explicit identity role %s: %w", role.Code, err)
+		}
+	}
+	return nil
+}
+
+func (s *identityService) resolveStableUserOrgIDs(ctx context.Context, departmentID, teamID *int64, department domain.Department, team string) (*int64, *int64, *domain.AppError) {
+	if departmentID == nil && teamID == nil {
+		return nil, nil, nil
+	}
+	if s.orgRepo == nil {
+		return nil, nil, domain.NewAppError(domain.ErrCodeInternalError, "organization repository is unavailable", nil)
+	}
+	if departmentID == nil || *departmentID <= 0 {
+		return nil, nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "department_id is required when stable organization ids are supplied", nil)
+	}
+	departmentRow, err := s.orgRepo.GetDepartmentByID(ctx, *departmentID)
+	if err != nil {
+		return nil, nil, infraError("load user department by id", err)
+	}
+	if departmentRow == nil || !departmentRow.Enabled || (strings.TrimSpace(string(department)) != "" && departmentRow.Name != strings.TrimSpace(string(department))) {
+		return nil, nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "department_id does not match an enabled department", nil)
+	}
+	departmentValue := departmentRow.ID
+	if strings.TrimSpace(team) == "" && teamID == nil {
+		return &departmentValue, nil, nil
+	}
+	if teamID == nil || *teamID <= 0 {
+		return nil, nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "team_id is required when a team is supplied", nil)
+	}
+	teamRow, err := s.orgRepo.GetTeamByID(ctx, *teamID)
+	if err != nil {
+		return nil, nil, infraError("load user team by id", err)
+	}
+	if teamRow == nil || !teamRow.Enabled || teamRow.DepartmentID != departmentRow.ID || (strings.TrimSpace(team) != "" && teamRow.Name != strings.TrimSpace(team)) {
+		return nil, nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "team_id does not match the selected department and team", nil)
+	}
+	teamValue := teamRow.ID
+	return &departmentValue, &teamValue, nil
+}
+
+func equalOptionalInt64(left, right *int64) bool {
+	if left == nil || right == nil {
+		return left == nil && right == nil
+	}
+	return *left == *right
 }
 
 // userRoleRawReader is an optional repo extension used by ResolveRequestActor
@@ -235,7 +328,7 @@ type userRoleRawReader interface {
 }
 
 type sessionActorBundleReader interface {
-	ResolveActorBundle(ctx context.Context, tokenHash string, at time.Time) (*domain.UserSession, *domain.User, []string, error)
+	ResolveActorBundle(ctx context.Context, tokenHash string) (*domain.UserSession, *domain.User, []string, error)
 }
 
 const defaultSessionTTL = 24 * time.Hour
@@ -273,6 +366,7 @@ func (s *identityService) SyncConfiguredAuth(ctx context.Context) *domain.AppErr
 	}
 	configured := make(map[string]domain.ConfiguredSuperAdmin, len(s.authSettings.SuperAdmins))
 	for _, entry := range s.authSettings.SuperAdmins {
+		entry = s.normalizeConfiguredSuperAdminOrg(entry)
 		username := normalizeUsername(entry.Username)
 		if username == "" {
 			return domain.NewAppError(domain.ErrCodeInvalidRequest, "configured super admin username is required", nil)
@@ -391,13 +485,20 @@ func (s *identityService) GetOrgOptions(ctx context.Context) (*domain.OrgOptions
 	return cloneOrgOptions(options), nil
 }
 
+func (s *identityService) GetOrgOptionsIncludingDisabled(ctx context.Context) (*domain.OrgOptions, *domain.AppError) {
+	options, appErr := s.buildOrgOptions(ctx, true)
+	if appErr != nil {
+		return nil, appErr
+	}
+	return cloneOrgOptions(options), nil
+}
+
 func (s *identityService) Register(ctx context.Context, p RegisterUserParams) (*domain.AuthResult, *domain.AppError) {
 	username := normalizeUsername(p.Username)
 	displayName := strings.TrimSpace(p.DisplayName)
 	team := strings.TrimSpace(p.Team)
 	mobile := strings.TrimSpace(p.Mobile)
 	email := strings.TrimSpace(p.Email)
-	adminKey := strings.TrimSpace(p.AdminKey)
 
 	if username == "" {
 		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "account is required", nil)
@@ -430,31 +531,20 @@ func (s *identityService) Register(ctx context.Context, p RegisterUserParams) (*
 	}
 
 	roles := []domain.Role{domain.RoleMember}
-	if s.matchesDepartmentAdminKey(p.Department, adminKey) {
-		roles = append(roles, domain.RoleDeptAdmin)
-		for _, businessRole := range domain.DepartmentDefaultBusinessRoles(p.Department) {
-			if !containsRole(roles, businessRole) {
-				roles = append(roles, businessRole)
-			}
-		}
-	}
-	managedDepartments, appErr := s.resolveCreateManagedDepartments(p.Department, roles, p.ManagedDepartments)
-	if appErr != nil {
-		return nil, appErr
-	}
-
 	now := time.Now().UTC()
 	user := &domain.User{
-		Username:           username,
-		DisplayName:        displayName,
-		Department:         p.Department,
-		Team:               team,
-		Mobile:             mobile,
-		Email:              email,
-		PasswordHash:       string(hash),
-		Status:             domain.UserStatusActive,
-		EmploymentType:     domain.EmploymentTypeFullTime,
-		ManagedDepartments: managedDepartments,
+		Username:       username,
+		DisplayName:    displayName,
+		Department:     p.Department,
+		Team:           team,
+		Mobile:         mobile,
+		Email:          email,
+		PasswordHash:   string(hash),
+		Status:         domain.UserStatusActive,
+		EmploymentType: domain.EmploymentTypeFullTime,
+		// Self-registration never establishes management scope. Administrators
+		// must grant stable-ID scopes through the explicit access-policy API.
+		ManagedDepartments: nil,
 		LastLoginAt:        &now,
 		CreatedAt:          now,
 		UpdatedAt:          now,
@@ -482,6 +572,9 @@ func (s *identityService) Register(ctx context.Context, p RegisterUserParams) (*
 		if err := s.userRepo.ReplaceRoles(ctx, tx, userID, roles); err != nil {
 			return err
 		}
+		if err := s.ensureExplicitRoleAssignments(ctx, tx, userID, explicitIdentityRole{Code: "member", Scope: domain.AccessScopeSelf}); err != nil {
+			return err
+		}
 		session.UserID = userID
 		if _, err := s.sessionRepo.Create(ctx, tx, session); err != nil {
 			return err
@@ -493,17 +586,13 @@ func (s *identityService) Register(ctx context.Context, p RegisterUserParams) (*
 
 	user.Roles = domain.NormalizeRoleValues(roles)
 	s.prepareUserForResponse(user)
-	reason := "user registered"
-	if containsRole(user.Roles, domain.RoleDeptAdmin) {
-		reason = "user registered as department admin"
-	}
 	s.recordPermissionAction(ctx, domain.PermissionLog{
 		ActionType:     domain.PermissionActionRegister,
 		TargetUserID:   actorIDPtr(user.ID),
 		TargetUsername: user.Username,
 		TargetRoles:    user.Roles,
 		Granted:        true,
-		Reason:         reason,
+		Reason:         "user registered with explicit member access",
 		Method:         "POST",
 		RoutePath:      "/v1/auth/register",
 	})
@@ -516,6 +605,152 @@ func (s *identityService) Register(ctx context.Context, p RegisterUserParams) (*
 			ExpiresAt: session.ExpiresAt,
 		},
 	}, nil
+}
+
+func (s *identityService) RegisterAssetWorkbenchUser(ctx context.Context, p RegisterAssetWorkbenchUserParams) (*domain.AuthResult, *domain.AppError) {
+	employmentType := p.EmploymentType
+	if employmentType == "" {
+		employmentType = domain.EmploymentTypePartTime
+	}
+	if employmentType != domain.EmploymentTypePartTime && employmentType != domain.EmploymentTypeFullTime {
+		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "invalid employment_type", nil)
+	}
+	username := normalizeUsername(p.Username)
+	displayName := strings.TrimSpace(p.DisplayName)
+	mobile := strings.TrimSpace(p.Mobile)
+	email := strings.TrimSpace(p.Email)
+
+	if username == "" {
+		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "account is required", nil)
+	}
+	if displayName == "" {
+		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "name is required", nil)
+	}
+	if appErr := validateMobile(mobile); appErr != nil {
+		return nil, appErr
+	}
+	if appErr := validateOptionalEmail(email); appErr != nil {
+		return nil, appErr
+	}
+	if appErr := s.validatePassword(p.Password, "password"); appErr != nil {
+		return nil, appErr
+	}
+	if appErr := s.ensureUniqueIdentity(ctx, username, mobile, 0); appErr != nil {
+		return nil, appErr
+	}
+
+	team, appErr := s.defaultUnassignedPoolTeam()
+	if appErr != nil {
+		return nil, appErr
+	}
+	if appErr := s.validateDepartment(domain.DepartmentUnassigned); appErr != nil {
+		return nil, appErr
+	}
+	if appErr := s.validateTeam(domain.DepartmentUnassigned, team); appErr != nil {
+		return nil, appErr
+	}
+
+	hash, err := bcrypt.GenerateFromPassword([]byte(p.Password), bcrypt.DefaultCost)
+	if err != nil {
+		return nil, infraError("hash asset workbench password", err)
+	}
+
+	now := time.Now().UTC()
+	user := &domain.User{
+		Username:       username,
+		DisplayName:    displayName,
+		Department:     domain.DepartmentUnassigned,
+		Team:           team,
+		Mobile:         mobile,
+		Email:          email,
+		PasswordHash:   string(hash),
+		Status:         domain.UserStatusActive,
+		EmploymentType: employmentType,
+		LastLoginAt:    &now,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+	roles := []domain.Role{domain.RoleAssetSubmitter}
+
+	rawToken, tokenHash, err := generateSessionToken()
+	if err != nil {
+		return nil, infraError("generate session token during asset workbench register", err)
+	}
+	session := &domain.UserSession{
+		SessionID:  uuid.NewString(),
+		TokenHash:  tokenHash,
+		ExpiresAt:  now.Add(s.sessionTTL),
+		LastSeenAt: &now,
+		CreatedAt:  now,
+	}
+
+	if err := s.txRunner.RunInTx(ctx, func(tx repo.Tx) error {
+		userID, err := s.userRepo.Create(ctx, tx, user)
+		if err != nil {
+			return err
+		}
+		user.ID = userID
+		if err := s.userRepo.ReplaceRoles(ctx, tx, userID, roles); err != nil {
+			return err
+		}
+		if err := s.ensureExplicitRoleAssignments(ctx, tx, userID,
+			explicitIdentityRole{Code: "member", Scope: domain.AccessScopeSelf},
+			explicitIdentityRole{Code: "asset_submitter", Scope: domain.AccessScopeSelf},
+		); err != nil {
+			return err
+		}
+		if p.Provision != nil {
+			if err := p.Provision(ctx, tx, user); err != nil {
+				return err
+			}
+		}
+		session.UserID = userID
+		if _, err := s.sessionRepo.Create(ctx, tx, session); err != nil {
+			return err
+		}
+		return nil
+	}); err != nil {
+		var appErr *domain.AppError
+		if errors.As(err, &appErr) {
+			return nil, appErr
+		}
+		return nil, infraError("register asset workbench user tx", err)
+	}
+
+	user.Roles = domain.NormalizeRoleValues(roles)
+	s.prepareUserForResponse(user)
+	s.recordPermissionAction(ctx, domain.PermissionLog{
+		ActionType:     domain.PermissionActionRegister,
+		TargetUserID:   actorIDPtr(user.ID),
+		TargetUsername: user.Username,
+		TargetRoles:    user.Roles,
+		Granted:        true,
+		Reason:         "asset workbench user self-registered",
+		Method:         "POST",
+		RoutePath:      "/v1/asset-workbench/register",
+	})
+	return &domain.AuthResult{
+		User: user,
+		Session: &domain.AuthSession{
+			SessionID: session.SessionID,
+			Token:     rawToken,
+			TokenType: "Bearer",
+			ExpiresAt: session.ExpiresAt,
+		},
+	}, nil
+}
+
+type initialCredentialStore interface {
+	LockInitialCredential(context.Context, repo.Tx, int64, string) error
+	ClearInitialPasswordFlag(context.Context, repo.Tx, int64) error
+}
+
+func (s *identityService) lockInitialCredential(ctx context.Context, tx repo.Tx, user *domain.User) (initialCredentialStore, error) {
+	store, ok := s.userRepo.(initialCredentialStore)
+	if !ok {
+		return nil, errors.New("temporary credential store unavailable")
+	}
+	return store, store.LockInitialCredential(ctx, tx, user.ID, user.PasswordHash)
 }
 
 func (s *identityService) Login(ctx context.Context, p LoginParams) (*domain.AuthResult, *domain.AppError) {
@@ -577,11 +812,19 @@ func (s *identityService) Login(ctx context.Context, p LoginParams) (*domain.Aut
 	}
 
 	if err := s.txRunner.RunInTx(ctx, func(tx repo.Tx) error {
+		if user.MustChangePassword {
+			if _, err := s.lockInitialCredential(ctx, tx, user); err != nil {
+				return err
+			}
+		}
 		if _, err := s.sessionRepo.Create(ctx, tx, session); err != nil {
 			return err
 		}
 		return s.userRepo.UpdateLastLogin(ctx, tx, user.ID, now)
 	}); err != nil {
+		if errors.Is(err, repo.ErrConflict) {
+			return nil, domain.ErrUnauthorized
+		}
 		return nil, infraError("login tx", err)
 	}
 
@@ -648,8 +891,27 @@ func (s *identityService) ChangePassword(ctx context.Context, p ChangePasswordPa
 	}
 	now := time.Now().UTC()
 	if err := s.txRunner.RunInTx(ctx, func(tx repo.Tx) error {
+		if user.MustChangePassword {
+			store, err := s.lockInitialCredential(ctx, tx, user)
+			if err != nil {
+				return err
+			}
+			if err = store.ClearInitialPasswordFlag(ctx, tx, user.ID); err != nil {
+				return err
+			}
+			revoker, ok := s.sessionRepo.(identitySessionRevoker)
+			if !ok {
+				return errors.New("session revocation unavailable")
+			}
+			if _, err := revoker.RevokeActiveByUserID(ctx, tx, user.ID, now); err != nil {
+				return err
+			}
+		}
 		return s.userRepo.UpdatePassword(ctx, tx, user.ID, string(hash), now)
 	}); err != nil {
+		if errors.Is(err, repo.ErrConflict) {
+			return domain.ErrUnauthorized
+		}
 		return infraError("change password tx", err)
 	}
 	s.recordPermissionAction(ctx, domain.PermissionLog{
@@ -765,6 +1027,10 @@ func (s *identityService) CreateManagedUser(ctx context.Context, p CreateManaged
 	team := strings.TrimSpace(p.Team)
 	mobile := strings.TrimSpace(p.Mobile)
 	email := strings.TrimSpace(p.Email)
+	employeeNo, appErr := requiredEmployeeNo(p.EmployeeNo)
+	if appErr != nil {
+		return nil, appErr
+	}
 
 	if username == "" {
 		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "username is required", nil)
@@ -778,6 +1044,10 @@ func (s *identityService) CreateManagedUser(ctx context.Context, p CreateManaged
 	if appErr := s.validateTeam(p.Department, team); appErr != nil {
 		return nil, appErr
 	}
+	departmentID, teamID, orgErr := s.resolveStableUserOrgIDs(ctx, p.DepartmentID, p.TeamID, p.Department, team)
+	if orgErr != nil {
+		return nil, orgErr
+	}
 	if appErr := validateMobile(mobile); appErr != nil {
 		return nil, appErr
 	}
@@ -790,15 +1060,17 @@ func (s *identityService) CreateManagedUser(ctx context.Context, p CreateManaged
 	if appErr := s.ensureUniqueIdentity(ctx, username, mobile, 0); appErr != nil {
 		return nil, appErr
 	}
-
-	roles, appErr := validateRoleInputs(p.Roles)
-	if appErr != nil {
+	if appErr := s.ensureUniqueEmployeeNo(ctx, employeeNo, 0); appErr != nil {
 		return nil, appErr
 	}
-	if len(roles) == 0 {
-		roles = []domain.Role{domain.RoleMember}
-	}
-	if appErr := s.authorizeCreateManagedUser(ctx, p.Department, roles); appErr != nil {
+
+	roles := []domain.Role{domain.RoleMember}
+	if appErr := s.authorizeCreateManagedUser(ctx, &domain.User{
+		Department:   p.Department,
+		DepartmentID: departmentID,
+		Team:         team,
+		TeamID:       teamID,
+	}); appErr != nil {
 		return nil, appErr
 	}
 	managedDepartments, appErr := s.resolveCreateManagedDepartments(p.Department, roles, p.ManagedDepartments)
@@ -829,9 +1101,12 @@ func (s *identityService) CreateManagedUser(ctx context.Context, p CreateManaged
 	now := time.Now().UTC()
 	user := &domain.User{
 		Username:           username,
+		EmployeeNo:         &employeeNo,
 		DisplayName:        displayName,
 		Department:         p.Department,
+		DepartmentID:       departmentID,
 		Team:               team,
+		TeamID:             teamID,
 		Mobile:             mobile,
 		Email:              email,
 		PasswordHash:       string(hash),
@@ -847,8 +1122,14 @@ func (s *identityService) CreateManagedUser(ctx context.Context, p CreateManaged
 			return err
 		}
 		user.ID = userID
-		return s.userRepo.ReplaceRoles(ctx, tx, userID, roles)
+		if err := s.userRepo.ReplaceRoles(ctx, tx, userID, roles); err != nil {
+			return err
+		}
+		return s.ensureExplicitRoleAssignments(ctx, tx, userID, explicitIdentityRole{Code: "member", Scope: domain.AccessScopeSelf})
 	}); err != nil {
+		if appErr := s.employeeNoWriteConflict(ctx, err, employeeNo, 0); appErr != nil {
+			return nil, appErr
+		}
 		return nil, infraError("create managed user tx", err)
 	}
 
@@ -933,22 +1214,40 @@ func (s *identityService) ListUsers(ctx context.Context, filter UserFilter) ([]*
 	if filter.Role != nil && *filter.Role != "" && !domain.IsKnownRole(*filter.Role) {
 		return nil, domain.PaginationMeta{}, domain.NewAppError(domain.ErrCodeInvalidRequest, "role is invalid", nil)
 	}
-	if filter.Department != nil {
+	if filter.Department != nil && strings.TrimSpace(string(*filter.Department)) != "" {
 		if appErr := s.validateDepartment(*filter.Department); appErr != nil {
-			return nil, domain.PaginationMeta{}, appErr
+			if appErr.Code == domain.ErrCodeInvalidRequest {
+				if len(domain.OrgDepartmentAliases(string(*filter.Department))) <= 1 {
+					return []*domain.User{}, buildPaginationMeta(filter.Page, filter.PageSize, 0), nil
+				}
+			} else {
+				return nil, domain.PaginationMeta{}, appErr
+			}
 		}
 	}
 	if appErr := s.authorizeUserListFilter(ctx, &filter); appErr != nil {
 		return nil, domain.PaginationMeta{}, appErr
 	}
+	actor, hasActor := domain.RequestActorFromContext(ctx)
+	permission := identityReadPermission(actor)
+	access := domain.ResourceGroupAccessFilterForActor(actor, permission)
+	scopeUserIDs := make([]int64, 0, 1)
+	if access.Self && actor.ID > 0 {
+		scopeUserIDs = append(scopeUserIDs, actor.ID)
+	}
 	users, total, err := s.userRepo.List(ctx, repo.UserListFilter{
-		Keyword:    filter.Keyword,
-		Status:     filter.Status,
-		Role:       filter.Role,
-		Department: filter.Department,
-		Team:       strings.TrimSpace(filter.Team),
-		Page:       filter.Page,
-		PageSize:   filter.PageSize,
+		Keyword:            filter.Keyword,
+		Status:             filter.Status,
+		Role:               filter.Role,
+		Department:         filter.Department,
+		Team:               strings.TrimSpace(filter.Team),
+		ScopeRestricted:    hasActor && actor.ID > 0,
+		ScopeGlobal:        access.Global,
+		ScopeUserIDs:       scopeUserIDs,
+		ScopeDepartmentIDs: access.DepartmentIDs,
+		ScopeTeamIDs:       access.TeamIDs,
+		Page:               filter.Page,
+		PageSize:           filter.PageSize,
 	})
 	if err != nil {
 		return nil, domain.PaginationMeta{}, infraError("list users", err)
@@ -956,47 +1255,48 @@ func (s *identityService) ListUsers(ctx context.Context, filter UserFilter) ([]*
 	if err := s.attachRolesForUsers(ctx, users); err != nil {
 		return nil, domain.PaginationMeta{}, infraError("attach user roles", err)
 	}
-	for _, user := range users {
-		s.prepareUserForResponse(user)
+	if err := s.prepareUsersForResponse(ctx, users); err != nil {
+		return nil, domain.PaginationMeta{}, infraError("prepare user access", err)
 	}
 	return users, buildPaginationMeta(filter.Page, filter.PageSize, total), nil
 }
 
-// ListAssignableDesigners implements the dedicated assignment candidate-pool
-// service path for `/v1/users/designers`. It returns every active user for the
-// requested lane regardless of the actor's department/team scope and is
-// intentionally NOT routed through authorizeUserListFilter — the route guard
-// mounted on `/v1/users/designers` is the sole access control for this method.
-// The method accepts no keyword/department/team/pagination filter; its only
-// implicit filter is the lane-selected role plus status=active.
+func (s *identityService) ListAccessPolicyUsers(ctx context.Context, filter UserFilter) ([]*domain.User, domain.PaginationMeta, *domain.AppError) {
+	filter.Keyword = strings.TrimSpace(filter.Keyword)
+	if filter.Page <= 0 {
+		filter.Page = 1
+	}
+	if filter.PageSize <= 0 || filter.PageSize > 100 {
+		filter.PageSize = 30
+	}
+	users, total, err := s.userRepo.List(ctx, repo.UserListFilter{
+		Keyword:  filter.Keyword,
+		Status:   filter.Status,
+		Page:     filter.Page,
+		PageSize: filter.PageSize,
+	})
+	if err != nil {
+		return nil, domain.PaginationMeta{}, infraError("list access policy users", err)
+	}
+	if err := s.prepareUsersForResponse(ctx, users); err != nil {
+		return nil, domain.PaginationMeta{}, infraError("prepare access policy users", err)
+	}
+	return users, buildPaginationMeta(filter.Page, filter.PageSize, total), nil
+}
+
+// ListAssignableDesigners implements the task candidate selector. The route
+// checks that the caller may assign, reassign, create, or hand over a task; this
+// service independently derives candidates from effective auth_* assignments.
+// Display organization names and legacy user_roles are deliberately ignored.
 func (s *identityService) ListAssignableDesigners(ctx context.Context, actor *domain.RequestActor, lane AssignableLane) ([]*domain.User, *domain.AppError) {
 	if actor == nil || actor.ID <= 0 {
 		return nil, domain.ErrUnauthorized
 	}
-	var users []*domain.User
+	if lane == "" {
+		lane = AssignableLaneNormal
+	}
 	switch lane {
-	case "", AssignableLaneNormal:
-		normalUsers, err := s.userRepo.ListActiveByRole(ctx, domain.RoleDesigner)
-		if err != nil {
-			return nil, infraError("list assignable designers", err)
-		}
-		users = normalUsers
-	case AssignableLaneCustomization:
-		customizationUsers, err := s.userRepo.ListActiveByRole(ctx, domain.RoleCustomizationOperator)
-		if err != nil {
-			return nil, infraError("list assignable customization operators", err)
-		}
-		users = customizationUsers
-	case AssignableLaneAll:
-		normalUsers, err := s.userRepo.ListActiveByRole(ctx, domain.RoleDesigner)
-		if err != nil {
-			return nil, infraError("list assignable designers", err)
-		}
-		customizationUsers, err := s.userRepo.ListActiveByRole(ctx, domain.RoleCustomizationOperator)
-		if err != nil {
-			return nil, infraError("list assignable customization operators", err)
-		}
-		users = dedupeAssignableUsersByID(normalUsers, customizationUsers)
+	case AssignableLaneNormal, AssignableLaneCustomization, AssignableLaneAudit, AssignableLaneAll:
 	default:
 		return nil, domain.NewAppError(
 			domain.ErrCodeInvalidRequest,
@@ -1007,31 +1307,93 @@ func (s *identityService) ListAssignableDesigners(ctx context.Context, actor *do
 			},
 		)
 	}
-	if err := s.attachRolesForUsers(ctx, users); err != nil {
-		return nil, infraError("attach assignable designer roles", err)
+	if s.effectiveAccessReader == nil {
+		return nil, infraError("list assignable candidates", fmt.Errorf("effective access reader is not configured"))
 	}
-	for _, user := range users {
-		s.prepareUserForResponse(user)
-	}
-	return users, nil
-}
-
-func dedupeAssignableUsersByID(groups ...[]*domain.User) []*domain.User {
-	seen := make(map[int64]struct{})
-	out := make([]*domain.User, 0)
-	for _, group := range groups {
-		for _, user := range group {
-			if user == nil {
-				continue
-			}
-			if _, ok := seen[user.ID]; ok {
-				continue
-			}
-			seen[user.ID] = struct{}{}
-			out = append(out, user)
+	status := domain.UserStatusActive
+	const pageSize = 100
+	users := make([]*domain.User, 0, pageSize)
+	for page := 1; ; page++ {
+		pageUsers, total, err := s.userRepo.List(ctx, repo.UserListFilter{Status: &status, Page: page, PageSize: pageSize})
+		if err != nil {
+			return nil, infraError("list assignable candidates", err)
+		}
+		users = append(users, pageUsers...)
+		if len(users) >= int(total) || len(pageUsers) == 0 {
+			break
 		}
 	}
-	return out
+	userIDs := make([]int64, 0, len(users))
+	for _, user := range users {
+		if user != nil && user.ID > 0 {
+			userIDs = append(userIDs, user.ID)
+		}
+	}
+	effectiveByUser := make(map[int64]*domain.EffectiveAccess, len(userIDs))
+	var err error
+	if batchReader, ok := s.effectiveAccessReader.(IdentityEffectiveAccessBatchReader); ok {
+		effectiveByUser, err = batchReader.EffectiveAccessMany(ctx, userIDs)
+		if err != nil {
+			return nil, infraError("load assignable candidate access", err)
+		}
+	} else {
+		for _, userID := range userIDs {
+			effective, readErr := s.effectiveAccessReader.EffectiveAccess(ctx, userID)
+			if readErr != nil {
+				return nil, infraError("load assignable candidate access", readErr)
+			}
+			effectiveByUser[userID] = effective
+		}
+	}
+	filtered := make([]*domain.User, 0, len(users))
+	for _, user := range users {
+		if user == nil || !effectiveAccessMatchesAssignableLane(effectiveByUser[user.ID], lane) {
+			continue
+		}
+		filtered = append(filtered, user)
+	}
+	if err := s.prepareUsersForResponse(ctx, filtered); err != nil {
+		return nil, infraError("prepare assignable candidate access", err)
+	}
+	return filtered, nil
+}
+
+// assignableCustomizationRoleCode scopes a source-file uploader to the
+// customization lane. Super-admin permission projection alone is not evidence
+// that a user performs design work; a super-admin who also holds an actual
+// design role is still included through that role's source entry.
+const (
+	assignableCustomizationRoleCode = "customization_operator"
+	assignableSuperAdminRoleCode    = "super_admin"
+)
+
+func effectiveAccessMatchesAssignableLane(access *domain.EffectiveAccess, lane AssignableLane) bool {
+	if access == nil {
+		return false
+	}
+	for _, source := range access.Sources {
+		switch lane {
+		case AssignableLaneAudit:
+			if source.Permission == domain.PermissionTaskAudit {
+				return true
+			}
+		case AssignableLaneNormal:
+			if source.Permission == domain.PermissionTaskUploadSource &&
+				source.RoleCode != assignableCustomizationRoleCode &&
+				source.RoleCode != assignableSuperAdminRoleCode {
+				return true
+			}
+		case AssignableLaneCustomization:
+			if source.Permission == domain.PermissionTaskUploadSource && source.RoleCode == assignableCustomizationRoleCode {
+				return true
+			}
+		case AssignableLaneAll:
+			if source.Permission == domain.PermissionTaskUploadSource && source.RoleCode != assignableSuperAdminRoleCode {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *identityService) GetUser(ctx context.Context, userID int64) (*domain.User, *domain.AppError) {
@@ -1039,7 +1401,7 @@ func (s *identityService) GetUser(ctx context.Context, userID int64) (*domain.Us
 	if err != nil {
 		return nil, infraError("get user", err)
 	}
-	if user == nil {
+	if user == nil || user.Status == domain.UserStatusDeleted {
 		return nil, domain.ErrNotFound
 	}
 	if err := s.attachRoles(ctx, user); err != nil {
@@ -1058,6 +1420,19 @@ func (s *identityService) UpdateUser(ctx context.Context, p UpdateUserParams) (*
 	}
 
 	changes := make([]string, 0, 6)
+	if p.EmployeeNo != nil {
+		employeeNo, appErr := optionalEmployeeNo(p.EmployeeNo)
+		if appErr != nil {
+			return nil, appErr
+		}
+		if appErr := s.ensureUniqueEmployeeNo(ctx, employeeNo, user.ID); appErr != nil {
+			return nil, appErr
+		}
+		if user.EmployeeNo == nil || *user.EmployeeNo != employeeNo {
+			user.EmployeeNo = &employeeNo
+			changes = append(changes, "employee_no")
+		}
+	}
 	if p.DisplayName != nil {
 		displayName := strings.TrimSpace(*p.DisplayName)
 		if displayName == "" {
@@ -1101,9 +1476,9 @@ func (s *identityService) UpdateUser(ctx context.Context, p UpdateUserParams) (*
 		nextDepartment = *p.Department
 	}
 
-	teamInput, teamProvided, appErr := resolveTeamPatchInput(p.Team, p.Group)
-	if appErr != nil {
-		return nil, appErr
+	teamInput, teamProvided := "", p.Team != nil
+	if teamProvided {
+		teamInput = strings.TrimSpace(*p.Team)
 	}
 	if teamProvided {
 		if strings.EqualFold(teamInput, userTeamUngroupedAlias) {
@@ -1130,7 +1505,17 @@ func (s *identityService) UpdateUser(ctx context.Context, p UpdateUserParams) (*
 	if appErr := s.validateTeam(nextDepartment, nextTeam); appErr != nil {
 		return nil, appErr
 	}
-	if appErr := s.authorizeUserUpdate(ctx, user, p, nextDepartment, nextTeam); appErr != nil {
+	nextDepartmentID := user.DepartmentID
+	nextTeamID := user.TeamID
+	if p.Department != nil || p.Team != nil || p.DepartmentID != nil || p.TeamID != nil {
+		departmentID, teamID, orgErr := s.resolveStableUserOrgIDs(ctx, p.DepartmentID, p.TeamID, nextDepartment, nextTeam)
+		if orgErr != nil {
+			return nil, orgErr
+		}
+		nextDepartmentID = departmentID
+		nextTeamID = teamID
+	}
+	if appErr := s.authorizeUserUpdate(ctx, user, nextDepartmentID, nextTeamID); appErr != nil {
 		return nil, appErr
 	}
 	if nextDepartment != user.Department {
@@ -1140,6 +1525,16 @@ func (s *identityService) UpdateUser(ctx context.Context, p UpdateUserParams) (*
 	if nextTeam != user.Team {
 		user.Team = nextTeam
 		changes = append(changes, "team")
+	}
+	if p.Department != nil || p.Team != nil || p.DepartmentID != nil || p.TeamID != nil {
+		if !equalOptionalInt64(user.DepartmentID, nextDepartmentID) {
+			user.DepartmentID = nextDepartmentID
+			changes = append(changes, "department_id")
+		}
+		if !equalOptionalInt64(user.TeamID, nextTeamID) {
+			user.TeamID = nextTeamID
+			changes = append(changes, "team_id")
+		}
 	}
 	if p.Mobile != nil {
 		mobile := strings.TrimSpace(*p.Mobile)
@@ -1192,6 +1587,11 @@ func (s *identityService) UpdateUser(ctx context.Context, p UpdateUserParams) (*
 	if err := s.txRunner.RunInTx(ctx, func(tx repo.Tx) error {
 		return s.userRepo.Update(ctx, tx, user)
 	}); err != nil {
+		if p.EmployeeNo != nil {
+			if appErr := s.employeeNoWriteConflict(ctx, err, *p.EmployeeNo, user.ID); appErr != nil {
+				return nil, appErr
+			}
+		}
 		return nil, infraError("update user tx", err)
 	}
 	updated, appErr := s.GetUser(ctx, p.UserID)
@@ -1270,50 +1670,6 @@ func (s *identityService) DeactivateUser(ctx context.Context, userID int64) *dom
 	return s.setUserStatusFromEndpoint(ctx, userID, domain.UserStatusDisabled, domain.PermissionActionUserDeactivated, "/v1/users/:id/deactivate")
 }
 
-func (s *identityService) DeleteUser(ctx context.Context, p DeleteUserParams) *domain.AppError {
-	if p.UserID <= 0 {
-		return domain.NewAppError(domain.ErrCodeInvalidRequest, "user_id is required", nil)
-	}
-	reason := strings.TrimSpace(p.Reason)
-	if reason == "" {
-		return domain.NewAppError(domain.ErrCodeReasonRequired, "reason is required", map[string]string{"deny_code": "reason_required"})
-	}
-	actor, ok := domain.RequestActorFromContext(ctx)
-	if !ok || !identityActorHasAnyRole(actor, domain.RoleSuperAdmin, domain.RoleAdmin) {
-		return identityPermissionDenied("module_action_role_denied", "only SuperAdmin can delete users")
-	}
-	user, err := s.userRepo.GetByID(ctx, p.UserID)
-	if err != nil {
-		return infraError("get user for delete", err)
-	}
-	if user == nil {
-		return domain.ErrNotFound
-	}
-	if err := s.attachRoles(ctx, user); err != nil {
-		return infraError("attach delete user roles", err)
-	}
-	user.Status = domain.UserStatusDeleted
-	user.UpdatedAt = time.Now().UTC()
-	if err := s.txRunner.RunInTx(ctx, func(tx repo.Tx) error {
-		if err := s.userRepo.Update(ctx, tx, user); err != nil {
-			return err
-		}
-		return s.recordPermissionActionTx(ctx, tx, domain.PermissionLog{
-			ActionType:     domain.PermissionActionUserDeleted,
-			TargetUserID:   actorIDPtr(user.ID),
-			TargetUsername: user.Username,
-			TargetRoles:    user.Roles,
-			Granted:        true,
-			Reason:         reason,
-			Method:         "DELETE",
-			RoutePath:      "/v1/users/:id",
-		})
-	}); err != nil {
-		return infraError("delete user tx", err)
-	}
-	return nil
-}
-
 func (s *identityService) setUserStatusFromEndpoint(ctx context.Context, userID int64, status domain.UserStatus, action, routePath string) *domain.AppError {
 	if userID <= 0 {
 		return domain.NewAppError(domain.ErrCodeInvalidRequest, "user_id is required", nil)
@@ -1322,7 +1678,7 @@ func (s *identityService) setUserStatusFromEndpoint(ctx context.Context, userID 
 	if err != nil {
 		return infraError("get user for status update", err)
 	}
-	if user == nil {
+	if user == nil || user.Status == domain.UserStatusDeleted {
 		return domain.ErrNotFound
 	}
 	if err := s.attachRoles(ctx, user); err != nil {
@@ -1330,6 +1686,9 @@ func (s *identityService) setUserStatusFromEndpoint(ctx context.Context, userID 
 	}
 	if appErr := s.authorizeUserStatusEndpoint(ctx, user); appErr != nil {
 		return appErr
+	}
+	if actor, ok := domain.RequestActorFromContext(ctx); ok && actor.ID == user.ID && status != domain.UserStatusActive {
+		return domain.NewAppError(domain.ErrCodePermissionDenied, "不能停用当前登录账号。", map[string]interface{}{"deny_code": "self_deactivate_denied"})
 	}
 	if appErr := s.ensurePrivilegedUserStatusSafety(ctx, user, status); appErr != nil {
 		return appErr
@@ -1359,41 +1718,6 @@ func (s *identityService) setUserStatusFromEndpoint(ctx context.Context, userID 
 	return nil
 }
 
-func (s *identityService) SetUserRoles(ctx context.Context, p SetUserRolesParams) (*domain.User, *domain.AppError) {
-	roles, appErr := validateRoleInputs(p.Roles)
-	if appErr != nil {
-		return nil, appErr
-	}
-	return s.applyUserRoleChange(ctx, p.UserID, roles, "PUT", "/v1/users/:id/roles")
-}
-
-func (s *identityService) AddUserRoles(ctx context.Context, p AddUserRolesParams) (*domain.User, *domain.AppError) {
-	roles, appErr := validateRoleInputs(p.Roles)
-	if appErr != nil {
-		return nil, appErr
-	}
-	user, appErr := s.GetUser(ctx, p.UserID)
-	if appErr != nil {
-		return nil, appErr
-	}
-	return s.applyUserRoleChange(ctx, p.UserID, mergeRoles(user.Roles, roles), "POST", "/v1/users/:id/roles")
-}
-
-func (s *identityService) RemoveUserRole(ctx context.Context, p RemoveUserRoleParams) (*domain.User, *domain.AppError) {
-	if p.UserID <= 0 {
-		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "user_id is required", nil)
-	}
-	role, appErr := validateSingleRole(p.Role)
-	if appErr != nil {
-		return nil, appErr
-	}
-	user, appErr := s.GetUser(ctx, p.UserID)
-	if appErr != nil {
-		return nil, appErr
-	}
-	return s.applyUserRoleChange(ctx, p.UserID, removeRole(user.Roles, role), "DELETE", "/v1/users/:id/roles/:role")
-}
-
 func (s *identityService) ListPermissionLogs(ctx context.Context, filter PermissionLogFilter) ([]*domain.PermissionLog, domain.PaginationMeta, *domain.AppError) {
 	logs, total, err := s.permissionLogRepo.List(ctx, repo.PermissionLogListFilter{
 		ActorID:        filter.ActorID,
@@ -1411,10 +1735,6 @@ func (s *identityService) ListPermissionLogs(ctx context.Context, filter Permiss
 		return nil, domain.PaginationMeta{}, infraError("list permission logs", err)
 	}
 	return logs, buildPaginationMeta(filter.Page, filter.PageSize, total), nil
-}
-
-func (s *identityService) ListRoles(_ context.Context) []domain.RoleCatalogEntry {
-	return domain.DefaultRoleCatalog()
 }
 
 func (s *identityService) ResolveRequestActor(ctx context.Context, bearerToken string) (*domain.RequestActor, *domain.AppError) {
@@ -1444,6 +1764,9 @@ func (s *identityService) ResolveRequestActor(ctx context.Context, bearerToken s
 	}
 	if user == nil {
 		return nil, domain.ErrUnauthorized
+	}
+	if user.MustChangePassword && !domain.IsPasswordChangeRequest(ctx) {
+		return nil, domain.NewAppError(domain.ErrCodePermissionDenied, "必须先修改初始密码", map[string]string{"deny_code": "must_change_password"})
 	}
 	if user.Status != domain.UserStatusActive {
 		return nil, domain.NewAppError(domain.ErrCodePermissionDenied, "user is disabled", nil)
@@ -1487,13 +1810,15 @@ func (s *identityService) ResolveRequestActor(ctx context.Context, bearerToken s
 	s.emitActorRoleHydrationTelemetry(ctx, user, rawRolesKnown, rawRoles, rawRolesCount, normalizedRoles, canonicalRoles)
 
 	now := time.Now().UTC()
-	_ = s.sessionRepo.Touch(ctx, session.SessionID, now)
+	_ = s.sessionRepo.Touch(ctx, session.SessionID, now, now.Add(s.sessionTTL))
 	actor := &domain.RequestActor{
 		ID:                 user.ID,
 		Username:           user.Username,
 		Roles:              canonicalRoles,
 		Department:         string(user.Department),
+		DepartmentID:       user.DepartmentID,
 		Team:               user.Team,
+		TeamID:             user.TeamID,
 		ManagedDepartments: append([]string(nil), user.ManagedDepartments...),
 		ManagedTeams:       append([]string(nil), user.ManagedTeams...),
 		FrontendAccess:     user.FrontendAccess,
@@ -1505,7 +1830,7 @@ func (s *identityService) ResolveRequestActor(ctx context.Context, bearerToken s
 
 func (s *identityService) resolveRequestActorBundle(ctx context.Context, bearerToken string, reader sessionActorBundleReader) (*domain.RequestActor, *domain.AppError) {
 	now := time.Now().UTC()
-	session, user, rawRoles, err := reader.ResolveActorBundle(ctx, hashToken(bearerToken), now)
+	session, user, rawRoles, err := reader.ResolveActorBundle(ctx, hashToken(bearerToken))
 	if err != nil {
 		return nil, infraError("get session actor bundle", err)
 	}
@@ -1514,6 +1839,9 @@ func (s *identityService) resolveRequestActorBundle(ctx context.Context, bearerT
 	}
 	if user == nil {
 		return nil, domain.ErrUnauthorized
+	}
+	if user.MustChangePassword && !domain.IsPasswordChangeRequest(ctx) {
+		return nil, domain.NewAppError(domain.ErrCodePermissionDenied, "必须先修改初始密码", map[string]string{"deny_code": "must_change_password"})
 	}
 	if user.Status != domain.UserStatusActive {
 		return nil, domain.NewAppError(domain.ErrCodePermissionDenied, "user is disabled", nil)
@@ -1525,13 +1853,18 @@ func (s *identityService) resolveRequestActorBundle(ctx context.Context, bearerT
 	canonicalRoles := append([]domain.Role(nil), user.Roles...)
 
 	s.emitActorRoleHydrationTelemetry(ctx, user, true, rawRoles, len(rawRoles), normalizedRoles, canonicalRoles)
+	// Session expiry is an idle timeout: every successfully authenticated
+	// request renews it so an active operator is never logged out mid-task.
+	_ = s.sessionRepo.Touch(ctx, session.SessionID, now, now.Add(s.sessionTTL))
 
 	return &domain.RequestActor{
 		ID:                 user.ID,
 		Username:           user.Username,
 		Roles:              canonicalRoles,
 		Department:         string(user.Department),
+		DepartmentID:       user.DepartmentID,
 		Team:               user.Team,
+		TeamID:             user.TeamID,
 		ManagedDepartments: append([]string(nil), user.ManagedDepartments...),
 		ManagedTeams:       append([]string(nil), user.ManagedTeams...),
 		FrontendAccess:     user.FrontendAccess,
@@ -1663,7 +1996,6 @@ func (s *identityService) attachRolesForUsers(ctx context.Context, users []*doma
 				continue
 			}
 			user.Roles = append([]domain.Role(nil), rolesByUser[user.ID]...)
-			s.prepareUserForResponse(user)
 		}
 		return nil
 	}
@@ -1685,7 +2017,6 @@ func cloneOrgOptions(options *domain.OrgOptions) *domain.OrgOptions {
 	cloned := &domain.OrgOptions{
 		Departments:           make([]domain.DepartmentOption, 0, len(options.Departments)),
 		TeamsByDepartment:     make(map[string][]string, len(options.TeamsByDepartment)),
-		RoleCatalogSummary:    append([]domain.RoleCatalogEntry{}, options.RoleCatalogSummary...),
 		UnassignedPoolEnabled: options.UnassignedPoolEnabled,
 		ConfiguredAssignments: append([]domain.ConfiguredUserAssignment{}, options.ConfiguredAssignments...),
 	}
@@ -1693,17 +2024,19 @@ func cloneOrgOptions(options *domain.OrgOptions) *domain.OrgOptions {
 		teamItems := make([]domain.OrgTeamOption, 0, len(department.TeamItems))
 		for _, item := range department.TeamItems {
 			teamItems = append(teamItems, domain.OrgTeamOption{
-				ID:      item.ID,
-				Name:    item.Name,
-				Enabled: item.Enabled,
+				ID:          item.ID,
+				Name:        item.Name,
+				Enabled:     item.Enabled,
+				MemberCount: item.MemberCount,
 			})
 		}
 		cloned.Departments = append(cloned.Departments, domain.DepartmentOption{
-			ID:        department.ID,
-			Name:      department.Name,
-			Teams:     append([]string{}, department.Teams...),
-			TeamItems: teamItems,
-			Enabled:   department.Enabled,
+			ID:          department.ID,
+			Name:        department.Name,
+			Teams:       append([]string{}, department.Teams...),
+			TeamItems:   teamItems,
+			Enabled:     department.Enabled,
+			MemberCount: department.MemberCount,
 		})
 	}
 	for department, teams := range options.TeamsByDepartment {
@@ -1712,80 +2045,22 @@ func cloneOrgOptions(options *domain.OrgOptions) *domain.OrgOptions {
 	return cloned
 }
 
-func (s *identityService) applyUserRoleChange(ctx context.Context, userID int64, roles []domain.Role, method, routePath string) (*domain.User, *domain.AppError) {
-	if userID <= 0 {
-		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "user_id is required", nil)
-	}
-	user, appErr := s.GetUser(ctx, userID)
-	if appErr != nil {
-		return nil, appErr
-	}
-	currentRoles := domain.NormalizeRoleValues(user.Roles)
-	nextRoles := domain.NormalizeRoleValues(roles)
-	if appErr := s.authorizeUserRoleChange(ctx, user, nextRoles); appErr != nil {
-		return nil, appErr
-	}
-	if appErr := s.ensureAdminRoleSafety(ctx, currentRoles, nextRoles); appErr != nil {
-		return nil, appErr
-	}
-	if err := s.txRunner.RunInTx(ctx, func(tx repo.Tx) error {
-		return s.userRepo.ReplaceRoles(ctx, tx, userID, nextRoles)
-	}); err != nil {
-		return nil, infraError("replace user roles tx", err)
-	}
-	updated, appErr := s.GetUser(ctx, userID)
-	if appErr != nil {
-		return nil, appErr
-	}
-	addedRoles, removedRoles := diffRoles(currentRoles, nextRoles)
-	s.recordRoleChangeLogs(ctx, updated, addedRoles, removedRoles, method, routePath)
-	return updated, nil
-}
-
 func (s *identityService) ensureAdminRoleSafety(ctx context.Context, currentRoles, nextRoles []domain.Role) *domain.AppError {
-	currentAdminClass := containsAnyRole(currentRoles, domain.RoleAdmin, domain.RoleSuperAdmin)
-	nextAdminClass := containsAnyRole(nextRoles, domain.RoleAdmin, domain.RoleSuperAdmin)
-	if !currentAdminClass || nextAdminClass {
+	currentSuperAdmin := containsRole(currentRoles, domain.RoleSuperAdmin)
+	nextSuperAdmin := containsRole(nextRoles, domain.RoleSuperAdmin)
+	if !currentSuperAdmin || nextSuperAdmin {
 		return nil
 	}
-	activeAdminUsers, err := s.activeUsersWithRoles(ctx, domain.RoleAdmin, domain.RoleSuperAdmin)
+	activeAdminUsers, err := s.activeUsersWithRoles(ctx, domain.RoleSuperAdmin)
 	if err != nil {
-		return infraError("list admin users", err)
+		return infraError("list super admin users", err)
 	}
 	if len(activeAdminUsers) <= 1 {
-		return domain.NewAppError(domain.ErrCodeInvalidRequest, "at least one admin user must remain", nil)
+		return domain.NewAppError(domain.ErrCodeInvalidRequest, "at least one SuperAdmin user must remain", map[string]interface{}{
+			"deny_code": "last_super_admin_removal_denied",
+		})
 	}
 	return nil
-}
-
-func (s *identityService) recordRoleChangeLogs(ctx context.Context, user *domain.User, addedRoles, removedRoles []domain.Role, method, routePath string) {
-	if user == nil {
-		return
-	}
-	if len(addedRoles) > 0 {
-		s.recordPermissionAction(ctx, domain.PermissionLog{
-			ActionType:     domain.PermissionActionRoleAssigned,
-			TargetUserID:   actorIDPtr(user.ID),
-			TargetUsername: user.Username,
-			TargetRoles:    addedRoles,
-			Granted:        true,
-			Reason:         "roles assigned",
-			Method:         method,
-			RoutePath:      routePath,
-		})
-	}
-	if len(removedRoles) > 0 {
-		s.recordPermissionAction(ctx, domain.PermissionLog{
-			ActionType:     domain.PermissionActionRoleRemoved,
-			TargetUserID:   actorIDPtr(user.ID),
-			TargetUsername: user.Username,
-			TargetRoles:    removedRoles,
-			Granted:        true,
-			Reason:         "roles removed",
-			Method:         method,
-			RoutePath:      routePath,
-		})
-	}
 }
 
 func (s *identityService) recordUserUpdateLogs(ctx context.Context, user *domain.User, changes []string) {
@@ -1965,6 +2240,55 @@ func (s *identityService) prepareUserForResponse(user *domain.User) {
 	if user == nil {
 		return
 	}
+	s.prepareUserBaseResponse(user)
+	if s.effectiveAccessReader != nil && user.ID > 0 {
+		if effective, err := s.effectiveAccessReader.EffectiveAccess(context.Background(), user.ID); err == nil && effective != nil {
+			user.FrontendAccess = domain.MergeEffectiveAccessIntoFrontendAccess(user.FrontendAccess, effective)
+		}
+	}
+}
+
+func (s *identityService) prepareUsersForResponse(ctx context.Context, users []*domain.User) error {
+	userIDs := make([]int64, 0, len(users))
+	for _, user := range users {
+		if user == nil {
+			continue
+		}
+		s.prepareUserBaseResponse(user)
+		if user.ID > 0 {
+			userIDs = append(userIDs, user.ID)
+		}
+	}
+	if s.effectiveAccessReader == nil || len(userIDs) == 0 {
+		return nil
+	}
+	if batchReader, ok := s.effectiveAccessReader.(IdentityEffectiveAccessBatchReader); ok {
+		effectiveByUser, err := batchReader.EffectiveAccessMany(ctx, userIDs)
+		if err != nil {
+			return err
+		}
+		for _, user := range users {
+			if user == nil {
+				continue
+			}
+			user.FrontendAccess = domain.MergeEffectiveAccessIntoFrontendAccess(user.FrontendAccess, effectiveByUser[user.ID])
+		}
+		return nil
+	}
+	for _, user := range users {
+		if user == nil || user.ID <= 0 {
+			continue
+		}
+		effective, err := s.effectiveAccessReader.EffectiveAccess(ctx, user.ID)
+		if err != nil {
+			return err
+		}
+		user.FrontendAccess = domain.MergeEffectiveAccessIntoFrontendAccess(user.FrontendAccess, effective)
+	}
+	return nil
+}
+
+func (s *identityService) prepareUserBaseResponse(user *domain.User) {
 	if len(user.Roles) == 0 {
 		user.Roles = []domain.Role{domain.RoleMember}
 	}
@@ -2072,45 +2396,13 @@ func (s *identityService) validateTeam(department domain.Department, team string
 	})
 }
 
-func resolveTeamPatchInput(team, group *string) (string, bool, *domain.AppError) {
-	trimmedTeam := ""
-	trimmedGroup := ""
-	if team != nil {
-		trimmedTeam = strings.TrimSpace(*team)
-	}
-	if group != nil {
-		trimmedGroup = strings.TrimSpace(*group)
-	}
-	if team != nil && group != nil && trimmedTeam != trimmedGroup {
-		return "", false, domain.NewAppError(domain.ErrCodeInvalidRequest, "team and group must be the same when both are provided", map[string]interface{}{
-			"team":  trimmedTeam,
-			"group": trimmedGroup,
-		})
-	}
-	if team != nil {
-		return trimmedTeam, true, nil
-	}
-	if group != nil {
-		return trimmedGroup, true, nil
-	}
-	return "", false, nil
-}
-
 func (s *identityService) defaultUnassignedPoolTeam() (string, *domain.AppError) {
-	if s.orgRepo != nil {
-		teams, err := s.orgRepo.ListTeams(context.Background(), false)
-		if err != nil {
-			return "", infraError("list org teams for unassigned pool", err)
-		}
-		for _, team := range teams {
-			if team == nil || team.Department != string(domain.DepartmentUnassigned) || !team.Enabled {
-				continue
-			}
-			trimmed := strings.TrimSpace(team.Name)
-			if trimmed != "" {
-				return trimmed, nil
-			}
-		}
+	pool, appErr := s.findUnassignedPoolTeam(context.Background())
+	if appErr != nil {
+		return "", appErr
+	}
+	if pool != nil {
+		return strings.TrimSpace(pool.Name), nil
 	}
 	teams := s.authSettings.DepartmentTeams[string(domain.DepartmentUnassigned)]
 	for _, team := range teams {
@@ -2119,7 +2411,27 @@ func (s *identityService) defaultUnassignedPoolTeam() (string, *domain.AppError)
 			return trimmed, nil
 		}
 	}
-	return "", domain.NewAppError(domain.ErrCodeInvalidRequest, "unassigned pool team is not configured", map[string]interface{}{
+	return "", unassignedPoolMissing()
+}
+
+func (s *identityService) findUnassignedPoolTeam(ctx context.Context) (*domain.OrgTeam, *domain.AppError) {
+	if s.orgRepo == nil {
+		return nil, nil
+	}
+	teams, err := s.orgRepo.ListTeams(ctx, false)
+	if err != nil {
+		return nil, infraError("list org teams for unassigned pool", err)
+	}
+	for _, team := range teams {
+		if team != nil && team.Department == string(domain.DepartmentUnassigned) && team.Enabled && strings.TrimSpace(team.Name) != "" {
+			return team, nil
+		}
+	}
+	return nil, nil
+}
+
+func unassignedPoolMissing() *domain.AppError {
+	return domain.NewAppError(domain.ErrCodeInvalidRequest, "unassigned pool team is not configured", map[string]interface{}{
 		"department": domain.DepartmentUnassigned,
 	})
 }
@@ -2183,45 +2495,12 @@ func (s *identityService) authorizeUserListFilter(ctx context.Context, filter *U
 	if !ok || actor.ID <= 0 {
 		return nil
 	}
-	switch {
-	case identityActorCanManageAllUsers(actor), identityActorHasAnyRole(actor, domain.RoleOrgAdmin, domain.RoleRoleAdmin):
-		return nil
-	case identityActorHasAnyRole(actor, domain.RoleDeptAdmin):
-		department := identityActorDepartment(actor)
-		if department == "" {
-			return identityPermissionDenied("department_admin_scope_missing", "department admin scope is not configured")
-		}
-		if filter.Department != nil &&
-			*filter.Department != domain.Department(department) &&
-			*filter.Department != domain.DepartmentUnassigned {
-			return identityPermissionDenied("department_scope_only", "department admin can only view users in own department")
-		}
-		if filter.Department == nil {
-			dept := domain.Department(department)
-			filter.Department = &dept
-		}
-		filter.Team = strings.TrimSpace(filter.Team)
-		return nil
-	case identityActorHasAnyRole(actor, domain.RoleTeamLead):
-		department := identityActorDepartment(actor)
-		team := identityActorTeam(actor)
-		if department == "" || team == "" {
-			return identityPermissionDenied("team_scope_missing", "team lead scope is not configured")
-		}
-		if filter.Department != nil && *filter.Department != domain.Department(department) {
-			return identityPermissionDenied("team_scope_only", "team lead can only view users in own team")
-		}
-		if trimmedTeam := strings.TrimSpace(filter.Team); trimmedTeam != "" && !strings.EqualFold(trimmedTeam, team) {
-			return identityPermissionDenied("team_scope_only", "team lead can only view users in own team")
-		}
-		dept := domain.Department(department)
-		filter.Department = &dept
-		filter.Team = team
-		return nil
-	default:
-		s.emitAuthorizeDefaultDenyTelemetry(ctx, "authorize_user_list_filter_denied", actor, nil)
-		return identityPermissionDenied("management_access_required", "management access is required")
+	_ = filter
+	if permission := identityReadPermission(actor); !domain.ActorHasPermission(actor, permission) {
+		s.emitAuthorizeDefaultDenyTelemetry(ctx, "authorize_user_list_filter_denied", "access_view_required", actor, nil)
+		return identityPermissionDenied("access_view_required", "access.view or access.manage is required")
 	}
+	return nil
 }
 
 func (s *identityService) authorizeUserRead(ctx context.Context, user *domain.User) *domain.AppError {
@@ -2229,25 +2508,12 @@ func (s *identityService) authorizeUserRead(ctx context.Context, user *domain.Us
 	if !ok || actor.ID <= 0 || user == nil {
 		return nil
 	}
-	switch {
-	case identityActorCanManageAllUsers(actor), identityActorHasAnyRole(actor, domain.RoleOrgAdmin, domain.RoleRoleAdmin):
-		return nil
-	case identityActorHasAnyRole(actor, domain.RoleDeptAdmin):
-		if strings.EqualFold(identityActorDepartment(actor), string(user.Department)) ||
-			user.Department == domain.DepartmentUnassigned {
-			return nil
-		}
-		return identityPermissionDenied("department_scope_only", "department admin can only access users in own department")
-	case identityActorHasAnyRole(actor, domain.RoleTeamLead):
-		if strings.EqualFold(identityActorDepartment(actor), string(user.Department)) &&
-			strings.EqualFold(identityActorTeam(actor), user.Team) {
-			return nil
-		}
-		return identityPermissionDenied("team_scope_only", "team lead can only access users in own team")
-	default:
-		s.emitAuthorizeDefaultDenyTelemetry(ctx, "authorize_user_read_denied", actor, user)
-		return identityPermissionDenied("management_access_required", "management access is required")
+	permission := identityReadPermission(actor)
+	if !identityAccessAllowsUser(actor, permission, user) {
+		s.emitAuthorizeDefaultDenyTelemetry(ctx, "authorize_user_read_denied", "access_scope_denied", actor, user)
+		return identityPermissionDenied("access_scope_denied", "the user is outside the granted access scope")
 	}
+	return nil
 }
 
 // emitAuthorizeDefaultDenyTelemetry emits a warn-level structured log entry
@@ -2257,6 +2523,7 @@ func (s *identityService) authorizeUserRead(ctx context.Context, user *domain.Us
 func (s *identityService) emitAuthorizeDefaultDenyTelemetry(
 	ctx context.Context,
 	event string,
+	denyCode string,
 	actor domain.RequestActor,
 	targetUser *domain.User,
 ) {
@@ -2277,7 +2544,7 @@ func (s *identityService) emitAuthorizeDefaultDenyTelemetry(
 		zap.String("auth_mode", string(actor.AuthMode)),
 		zap.String("actor_department", actor.Department),
 		zap.String("actor_team", actor.Team),
-		zap.String("deny_code", "management_access_required"),
+		zap.String("deny_code", denyCode),
 	}
 	if targetUser != nil {
 		fields = append(fields,
@@ -2289,64 +2556,15 @@ func (s *identityService) emitAuthorizeDefaultDenyTelemetry(
 	s.logger.Warn(event, fields...)
 }
 
-func (s *identityService) emitAuthorizeRoleChangeDeniedTelemetry(
-	ctx context.Context,
-	actor domain.RequestActor,
-	targetUser *domain.User,
-) {
-	if s.logger == nil {
-		return
-	}
-	actorRoleStrings := make([]string, 0, len(actor.Roles))
-	for _, role := range actor.Roles {
-		actorRoleStrings = append(actorRoleStrings, string(role))
-	}
-	requiredRoles := []string{string(domain.RoleHRAdmin), string(domain.RoleSuperAdmin)}
-	fields := []zap.Field{
-		zap.String("event", "authorize_user_role_change_denied"),
-		zap.String("trace_id", domain.TraceIDFromContext(ctx)),
-		zap.Int64("actor_id", actor.ID),
-		zap.String("actor_username", actor.Username),
-		zap.Strings("actor_roles", actorRoleStrings),
-		zap.String("actor_source", actor.Source),
-		zap.String("auth_mode", string(actor.AuthMode)),
-		zap.String("actor_department", actor.Department),
-		zap.String("actor_team", actor.Team),
-		zap.String("deny_code", "role_change_not_allowed"),
-		zap.Strings("required_roles", requiredRoles),
-	}
-	if targetUser != nil {
-		fields = append(fields,
-			zap.Int64("target_user_id", targetUser.ID),
-			zap.String("target_department", string(targetUser.Department)),
-			zap.String("target_team", targetUser.Team),
-		)
-	}
-	s.logger.Warn("authorize_user_role_change_denied", fields...)
-}
-
-func (s *identityService) authorizeCreateManagedUser(ctx context.Context, department domain.Department, roles []domain.Role) *domain.AppError {
+func (s *identityService) authorizeCreateManagedUser(ctx context.Context, user *domain.User) *domain.AppError {
 	actor, ok := domain.RequestActorFromContext(ctx)
 	if !ok || actor.ID <= 0 {
 		return nil
 	}
-	switch {
-	case identityActorCanManageAllUsers(actor):
-		return nil
-	case identityActorHasAnyRole(actor, domain.RoleDeptAdmin):
-		actorDepartment := identityActorDepartment(actor)
-		if actorDepartment == "" || !strings.EqualFold(actorDepartment, string(department)) {
-			return identityPermissionDenied("department_scope_only", "department admin can only create users in own department")
-		}
-		for _, role := range roles {
-			if !departmentAdminCanAssignRole(domain.Department(actorDepartment), role) {
-				return identityPermissionDenied("role_assignment_not_allowed", "department admin can only assign department business roles")
-			}
-		}
-		return nil
-	default:
-		return identityPermissionDenied("account_create_not_allowed", "only HRAdmin, SuperAdmin, legacy admin compatibility, or DepartmentAdmin can create users")
+	if !identityAccessAllowsUser(actor, domain.PermissionAccessManage, user) {
+		return identityPermissionDenied("access_scope_denied", "access.manage does not cover the new user's organization")
 	}
+	return nil
 }
 
 func (s *identityService) authorizeResetUserPassword(ctx context.Context, user *domain.User) *domain.AppError {
@@ -2354,87 +2572,27 @@ func (s *identityService) authorizeResetUserPassword(ctx context.Context, user *
 	if !ok || actor.ID <= 0 || user == nil {
 		return nil
 	}
-	switch {
-	case identityActorCanManageAllUsers(actor):
-		return nil
-	case identityActorHasAnyRole(actor, domain.RoleDeptAdmin):
-		if strings.EqualFold(identityActorDepartment(actor), string(user.Department)) {
-			return nil
-		}
-		return identityPermissionDenied("department_scope_only", "department admin can only reset passwords in own department")
-	default:
-		return identityPermissionDenied("password_reset_not_allowed", "only HRAdmin, SuperAdmin, legacy admin compatibility, or DepartmentAdmin can reset passwords")
+	if !identityAccessAllowsUser(actor, domain.PermissionAccessManage, user) {
+		return identityPermissionDenied("access_scope_denied", "access.manage does not cover this user")
 	}
+	return nil
 }
 
-func (s *identityService) authorizeUserUpdate(ctx context.Context, current *domain.User, p UpdateUserParams, nextDepartment domain.Department, nextTeam string) *domain.AppError {
+func (s *identityService) authorizeUserUpdate(ctx context.Context, current *domain.User, nextDepartmentID, nextTeamID *int64) *domain.AppError {
 	actor, ok := domain.RequestActorFromContext(ctx)
 	if !ok || actor.ID <= 0 || current == nil {
 		return nil
 	}
-	switch {
-	case identityActorCanManageAllUsers(actor):
-		if identityActorHasAnyRole(actor, domain.RoleHRAdmin) && p.Department != nil && *p.Department != current.Department {
-			return nil
-		}
-		return nil
-	case identityActorHasAnyRole(actor, domain.RoleOrgAdmin):
-		if p.Status != nil || p.DisplayName != nil || p.Email != nil || p.Mobile != nil || p.EmploymentType != nil {
-			return identityPermissionDenied("org_admin_scope_only", "legacy OrgAdmin compatibility is limited to organization scope updates")
-		}
-		return nil
-	case identityActorHasAnyRole(actor, domain.RoleDeptAdmin):
-		if p.ManagedDepartments != nil || p.ManagedTeams != nil {
-			return fieldDenied("user_update_field_denied_by_scope", "department admin cannot change managed scope settings")
-		}
-		actorDepartment := identityActorDepartment(actor)
-		if actorDepartment == "" {
-			return identityPermissionDenied("department_admin_scope_missing", "department admin scope is not configured")
-		}
-		targetDepartment := string(current.Department)
-		if strings.EqualFold(targetDepartment, string(domain.DepartmentUnassigned)) {
-			if !strings.EqualFold(string(nextDepartment), actorDepartment) {
-				return fieldDenied("user_update_field_denied_by_scope", "department admin can only assign unassigned users into own department")
-			}
-			return nil
-		}
-		if !strings.EqualFold(targetDepartment, actorDepartment) || !strings.EqualFold(string(nextDepartment), actorDepartment) {
-			return fieldDenied("user_update_field_denied_by_scope", "department admin can only manage users within own department")
-		}
-		return nil
-	case identityActorHasAnyRole(actor, domain.RoleTeamLead):
-		return fieldDenied("user_update_field_denied_by_scope", "team lead cannot update user fields from organization management APIs")
-	default:
-		return fieldDenied("user_update_field_denied_by_scope", "management access is required")
+	if !identityAccessAllowsUser(actor, domain.PermissionAccessManage, current) {
+		return identityPermissionDenied("access_scope_denied", "access.manage does not cover this user")
 	}
-}
-
-func (s *identityService) authorizeUserRoleChange(ctx context.Context, user *domain.User, nextRoles []domain.Role) *domain.AppError {
-	actor, ok := domain.RequestActorFromContext(ctx)
-	if !ok || actor.ID <= 0 || user == nil {
-		return nil
+	next := *current
+	next.DepartmentID = nextDepartmentID
+	next.TeamID = nextTeamID
+	if !identityAccessAllowsUser(actor, domain.PermissionAccessManage, &next) {
+		return identityPermissionDenied("access_scope_denied", "access.manage does not cover the user's new organization")
 	}
-	switch {
-	case identityActorHasAnyRole(actor, domain.RoleSuperAdmin):
-		return nil
-	case identityActorHasAnyRole(actor, domain.RoleHRAdmin):
-		if containsRole(nextRoles, domain.RoleSuperAdmin) || containsRole(nextRoles, domain.RoleAdmin) {
-			return roleDenied("role_assignment_denied_by_scope", "HRAdmin cannot assign SuperAdmin")
-		}
-		return nil
-	case identityActorHasAnyRole(actor, domain.RoleDeptAdmin):
-		if !strings.EqualFold(identityActorDepartment(actor), string(user.Department)) {
-			return roleDenied("role_assignment_denied_by_scope", "DepartmentAdmin can only assign roles in own department")
-		}
-		for _, role := range nextRoles {
-			if containsRole([]domain.Role{domain.RoleDeptAdmin, domain.RoleSuperAdmin, domain.RoleHRAdmin, domain.RoleAdmin}, role) {
-				return roleDenied("role_assignment_denied_by_scope", "DepartmentAdmin cannot assign admin roles")
-			}
-		}
-		return nil
-	}
-	s.emitAuthorizeRoleChangeDeniedTelemetry(ctx, actor, user)
-	return roleDenied("role_assignment_denied_by_scope", "actor cannot change user roles")
+	return nil
 }
 
 func (s *identityService) authorizeUserStatusEndpoint(ctx context.Context, user *domain.User) *domain.AppError {
@@ -2442,80 +2600,58 @@ func (s *identityService) authorizeUserStatusEndpoint(ctx context.Context, user 
 	if !ok || actor.ID <= 0 || user == nil {
 		return nil
 	}
-	switch {
-	case identityActorHasAnyRole(actor, domain.RoleSuperAdmin, domain.RoleHRAdmin, domain.RoleAdmin):
-		return nil
-	case identityActorHasAnyRole(actor, domain.RoleDeptAdmin):
-		if strings.EqualFold(identityActorDepartment(actor), string(user.Department)) {
-			return nil
-		}
-		return fieldDenied("user_update_field_denied_by_scope", "DepartmentAdmin can only change status in own department")
-	case identityActorHasAnyRole(actor, domain.RoleTeamLead):
-		if strings.EqualFold(identityActorDepartment(actor), string(user.Department)) && strings.EqualFold(identityActorTeam(actor), user.Team) {
-			return nil
-		}
-		return fieldDenied("user_update_field_denied_by_scope", "TeamLead can only change status in own team")
-	default:
-		return fieldDenied("user_update_field_denied_by_scope", "management access is required")
+	if !identityAccessAllowsUser(actor, domain.PermissionAccessManage, user) {
+		return identityPermissionDenied("access_scope_denied", "access.manage does not cover this user")
 	}
+	return nil
 }
 
 func fieldDenied(code, message string) *domain.AppError {
 	return domain.NewAppError(domain.ErrCodePermissionDenied, message, map[string]interface{}{"deny_code": code})
 }
 
-func roleDenied(code, message string) *domain.AppError {
-	return domain.NewAppError(domain.ErrCodePermissionDenied, message, map[string]interface{}{"deny_code": code})
+func identityReadPermission(actor domain.RequestActor) domain.PermissionCode {
+	if domain.ActorHasPermission(actor, domain.PermissionAccessManage) {
+		return domain.PermissionAccessManage
+	}
+	return domain.PermissionAccessView
 }
 
-func identityActorCanManageAllUsers(actor domain.RequestActor) bool {
-	return identityActorHasAnyRole(actor, domain.RoleAdmin, domain.RoleSuperAdmin, domain.RoleHRAdmin)
-}
-
-func identityActorHasAnyRole(actor domain.RequestActor, roles ...domain.Role) bool {
-	for _, role := range actor.Roles {
-		for _, candidate := range roles {
-			if role == candidate {
-				return true
-			}
-		}
+func identityAccessAllowsUser(actor domain.RequestActor, permission domain.PermissionCode, user *domain.User) bool {
+	if user == nil || !domain.ActorHasPermission(actor, permission) {
+		return false
 	}
-	return false
-}
-
-func identityActorDepartment(actor domain.RequestActor) string {
-	department := strings.TrimSpace(actor.Department)
-	if department == "" {
-		department = strings.TrimSpace(actor.FrontendAccess.Department)
-	}
-	return department
-}
-
-func identityActorTeam(actor domain.RequestActor) string {
-	team := strings.TrimSpace(actor.Team)
-	if team == "" {
-		team = strings.TrimSpace(actor.FrontendAccess.Team)
-	}
-	if team == "" && len(actor.ManagedTeams) > 0 {
-		team = strings.TrimSpace(actor.ManagedTeams[0])
-	}
-	if team == "" && len(actor.FrontendAccess.ManagedTeams) > 0 {
-		team = strings.TrimSpace(actor.FrontendAccess.ManagedTeams[0])
-	}
-	return team
-}
-
-func departmentAdminCanAssignRole(department domain.Department, role domain.Role) bool {
-	switch role {
-	case domain.RoleMember, domain.RoleTeamLead:
+	access := domain.ResourceGroupAccessFilterForActor(actor, permission)
+	if access.Global || (access.Self && user.ID > 0 && user.ID == actor.ID) {
 		return true
 	}
-	for _, candidate := range domain.DepartmentDefaultBusinessRoles(department) {
-		if candidate == role {
+	if user.DepartmentID != nil && containsInt64(access.DepartmentIDs, *user.DepartmentID) {
+		return true
+	}
+	return user.TeamID != nil && containsInt64(access.TeamIDs, *user.TeamID)
+}
+
+func containsInt64(values []int64, target int64) bool {
+	for _, value := range values {
+		if value == target {
 			return true
 		}
 	}
 	return false
+}
+
+func authorizeGlobalAccessManage(ctx context.Context) *domain.AppError {
+	actor, ok := domain.RequestActorFromContext(ctx)
+	if !ok || actor.ID <= 0 {
+		return nil
+	}
+	if !domain.ActorHasPermission(actor, domain.PermissionAccessManage) {
+		return identityPermissionDenied("access_manage_required", "access.manage is required")
+	}
+	if !domain.ResourceGroupAccessFilterForActor(actor, domain.PermissionAccessManage).Global {
+		return identityPermissionDenied("global_access_manage_required", "global access.manage is required")
+	}
+	return nil
 }
 
 func identityPermissionDenied(code, message string) *domain.AppError {
@@ -2565,6 +2701,74 @@ func validateOptionalEmail(email string) *domain.AppError {
 	return nil
 }
 
+func requiredEmployeeNo(employeeNo *int) (int, *domain.AppError) {
+	if employeeNo == nil {
+		return 0, domain.NewAppError(domain.ErrCodeInvalidRequest, "工号必填。", map[string]interface{}{"deny_code": "employee_no_required"})
+	}
+	return optionalEmployeeNo(employeeNo)
+}
+
+func optionalEmployeeNo(employeeNo *int) (int, *domain.AppError) {
+	if employeeNo == nil {
+		return 0, domain.NewAppError(domain.ErrCodeInvalidRequest, "工号不能为空。", map[string]interface{}{"deny_code": "employee_no_required"})
+	}
+	if *employeeNo < 0 || *employeeNo > maxEmployeeNo {
+		return 0, domain.NewAppError(domain.ErrCodeInvalidRequest, "工号必须是 0 到 9999 之间的纯数字。", map[string]interface{}{"deny_code": "employee_no_invalid"})
+	}
+	return *employeeNo, nil
+}
+
+func (s *identityService) ensureUniqueEmployeeNo(ctx context.Context, employeeNo int, excludeUserID int64) *domain.AppError {
+	existing, err := s.userRepo.GetByEmployeeNo(ctx, employeeNo)
+	if err != nil {
+		return infraError("get user by employee_no", err)
+	}
+	if existing == nil || existing.ID == excludeUserID {
+		return nil
+	}
+	return employeeNoConflictError(employeeNo, existing)
+}
+
+func (s *identityService) employeeNoWriteConflict(ctx context.Context, err error, employeeNo int, excludeUserID int64) *domain.AppError {
+	if err == nil {
+		return nil
+	}
+	message := err.Error()
+	if !strings.Contains(message, "uq_users_employee_no") && !strings.Contains(message, "employee_no") {
+		return nil
+	}
+	if appErr := s.ensureUniqueEmployeeNo(ctx, employeeNo, excludeUserID); appErr != nil {
+		return appErr
+	}
+	return domain.NewAppError(domain.ErrCodeInvalidRequest, fmt.Sprintf("工号 %d 已被其他账号使用，请核对后再保存。", employeeNo), map[string]interface{}{
+		"deny_code":   "employee_no_conflict",
+		"employee_no": employeeNo,
+	})
+}
+
+func employeeNoConflictError(employeeNo int, existing *domain.User) *domain.AppError {
+	name := strings.TrimSpace(existing.DisplayName)
+	if name == "" {
+		name = existing.Username
+	}
+	return domain.NewAppError(
+		domain.ErrCodeInvalidRequest,
+		fmt.Sprintf("工号 %d 已被 %s（登录账号 %s）使用，请核对后再保存。", employeeNo, name, existing.Username),
+		map[string]interface{}{
+			"deny_code":        "employee_no_conflict",
+			"employee_no":      employeeNo,
+			"existing_user_id": existing.ID,
+		},
+	)
+}
+
+func ensureMemberRole(roles []domain.Role) []domain.Role {
+	if containsRole(roles, domain.RoleMember) {
+		return domain.NormalizeRoleValues(roles)
+	}
+	return mergeRoles(roles, []domain.Role{domain.RoleMember})
+}
+
 func normalizeManagedAvatarURLForService(raw string) (string, *domain.AppError) {
 	value := strings.TrimSpace(raw)
 	if value == "" {
@@ -2596,15 +2800,17 @@ func (s *identityService) ensurePrivilegedUserStatusSafety(ctx context.Context, 
 	if user == nil || nextStatus == domain.UserStatusActive || user.Status == nextStatus {
 		return nil
 	}
-	if !containsAnyRole(user.Roles, domain.RoleAdmin, domain.RoleSuperAdmin) {
+	if !containsRole(user.Roles, domain.RoleSuperAdmin) {
 		return nil
 	}
-	activeAdminUsers, err := s.activeUsersWithRoles(ctx, domain.RoleAdmin, domain.RoleSuperAdmin)
+	activeAdminUsers, err := s.activeUsersWithRoles(ctx, domain.RoleSuperAdmin)
 	if err != nil {
-		return infraError("list active admin users", err)
+		return infraError("list active super admin users", err)
 	}
 	if len(activeAdminUsers) <= 1 {
-		return domain.NewAppError(domain.ErrCodeInvalidRequest, "at least one active admin user must remain", nil)
+		return domain.NewAppError(domain.ErrCodeInvalidRequest, "at least one active SuperAdmin user must remain", map[string]interface{}{
+			"deny_code": "last_super_admin_deactivate_denied",
+		})
 	}
 	return nil
 }
@@ -2632,12 +2838,79 @@ func (s *identityService) activeUsersWithRoles(ctx context.Context, roles ...dom
 	return userIDs, nil
 }
 
-func (s *identityService) matchesDepartmentAdminKey(department domain.Department, providedKey string) bool {
-	if providedKey == "" {
+func (s *identityService) normalizeConfiguredSuperAdminOrg(entry domain.ConfiguredSuperAdmin) domain.ConfiguredSuperAdmin {
+	if s.orgRepo == nil {
+		return entry
+	}
+	entry.Department = domain.Department(s.normalizeConfiguredDepartment(string(entry.Department)))
+	entry.Team = s.normalizeConfiguredTeam(entry.Department, entry.Team)
+	entry.ManagedDepartments = s.normalizeConfiguredDepartments(entry.ManagedDepartments)
+	entry.ManagedTeams = s.normalizeConfiguredTeams(entry.Department, entry.ManagedTeams)
+	return entry
+}
+
+func (s *identityService) normalizeConfiguredDepartments(values []string) []string {
+	if len(values) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		normalized := s.normalizeConfiguredDepartment(value)
+		if normalized != "" {
+			out = append(out, normalized)
+		}
+	}
+	return out
+}
+
+func (s *identityService) normalizeConfiguredTeams(department domain.Department, values []string) []string {
+	if len(values) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		normalized := s.normalizeConfiguredTeam(department, value)
+		if normalized != "" {
+			out = append(out, normalized)
+		}
+	}
+	return out
+}
+
+func (s *identityService) normalizeConfiguredDepartment(value string) string {
+	raw := strings.TrimSpace(value)
+	normalized := domain.NormalizeOrgDepartmentAlias(raw)
+	if normalized != "" && s.orgDepartmentExists(normalized) {
+		return normalized
+	}
+	return raw
+}
+
+func (s *identityService) normalizeConfiguredTeam(department domain.Department, value string) string {
+	raw := strings.TrimSpace(value)
+	normalized := domain.NormalizeOrgTeamAlias(raw)
+	if normalized != "" && s.orgTeamExists(department, normalized) {
+		return normalized
+	}
+	return raw
+}
+
+func (s *identityService) orgDepartmentExists(department string) bool {
+	item, err := s.orgRepo.GetDepartmentByName(context.Background(), strings.TrimSpace(department))
+	return err == nil && item != nil && item.Enabled
+}
+
+func (s *identityService) orgTeamExists(department domain.Department, team string) bool {
+	departmentItem, err := s.orgRepo.GetDepartmentByName(context.Background(), strings.TrimSpace(string(department)))
+	if err != nil || departmentItem == nil || !departmentItem.Enabled {
 		return false
 	}
-	for _, candidate := range s.authSettings.DepartmentAdminKeys[string(department)] {
-		if strings.TrimSpace(candidate) != "" && providedKey == strings.TrimSpace(candidate) {
+	teams, err := s.orgRepo.ListTeams(context.Background(), false)
+	if err != nil {
+		return false
+	}
+	for _, candidate := range teams {
+		if candidate != nil && candidate.DepartmentID == departmentItem.ID && candidate.Enabled && candidate.Name == strings.TrimSpace(team) {
 			return true
 		}
 	}
@@ -2703,7 +2976,13 @@ func (s *identityService) upsertConfiguredSuperAdmin(ctx context.Context, entry 
 				return err
 			}
 			user.ID = userID
-			return s.userRepo.ReplaceRoles(ctx, tx, userID, roles)
+			if err := s.userRepo.ReplaceRoles(ctx, tx, userID, roles); err != nil {
+				return err
+			}
+			return s.ensureExplicitRoleAssignments(ctx, tx, userID,
+				explicitIdentityRole{Code: "member", Scope: domain.AccessScopeSelf},
+				explicitIdentityRole{Code: "super_admin", Scope: domain.AccessScopeGlobal},
+			)
 		}); err != nil {
 			return infraError("create configured super admin", err)
 		}
@@ -2755,7 +3034,13 @@ func (s *identityService) upsertConfiguredSuperAdmin(ctx context.Context, entry 
 				return err
 			}
 		}
-		return s.userRepo.ReplaceRoles(ctx, tx, existing.ID, roles)
+		if err := s.userRepo.ReplaceRoles(ctx, tx, existing.ID, roles); err != nil {
+			return err
+		}
+		return s.ensureExplicitRoleAssignments(ctx, tx, existing.ID,
+			explicitIdentityRole{Code: "member", Scope: domain.AccessScopeSelf},
+			explicitIdentityRole{Code: "super_admin", Scope: domain.AccessScopeGlobal},
+		)
 	}); err != nil {
 		return infraError("update configured super admin", err)
 	}
@@ -2764,7 +3049,7 @@ func (s *identityService) upsertConfiguredSuperAdmin(ctx context.Context, entry 
 
 func (s *identityService) resolveConfiguredSuperAdminRoles(entry domain.ConfiguredSuperAdmin) ([]domain.Role, *domain.AppError) {
 	if len(entry.Roles) == 0 {
-		return []domain.Role{domain.RoleMember, domain.RoleAdmin, domain.RoleSuperAdmin}, nil
+		return []domain.Role{domain.RoleMember, domain.RoleSuperAdmin}, nil
 	}
 	return validateRoleInputs(entry.Roles)
 }
@@ -2877,30 +3162,6 @@ func sameStringSlice(left, right []string) bool {
 	return true
 }
 
-func diffRoles(before, after []domain.Role) ([]domain.Role, []domain.Role) {
-	beforeSet := map[domain.Role]struct{}{}
-	afterSet := map[domain.Role]struct{}{}
-	for _, role := range domain.NormalizeRoleValues(before) {
-		beforeSet[role] = struct{}{}
-	}
-	for _, role := range domain.NormalizeRoleValues(after) {
-		afterSet[role] = struct{}{}
-	}
-	added := make([]domain.Role, 0)
-	removed := make([]domain.Role, 0)
-	for role := range afterSet {
-		if _, ok := beforeSet[role]; !ok {
-			added = append(added, role)
-		}
-	}
-	for role := range beforeSet {
-		if _, ok := afterSet[role]; !ok {
-			removed = append(removed, role)
-		}
-	}
-	return domain.NormalizeRoleValues(added), domain.NormalizeRoleValues(removed)
-}
-
 func actorIDPtr(actorID int64) *int64 {
 	if actorID <= 0 {
 		return nil
@@ -2942,8 +3203,11 @@ func normalizeUsername(raw string) string {
 // baseline; this Go fallback is not served as production data.
 func defaultAuthSettings() domain.AuthSettings {
 	return domain.AuthSettings{
-		Departments:     domain.DefaultDepartments(),
-		DepartmentTeams: domain.DefaultOrgDepartmentTeams(),
+		// The in-code fallback must keep recognizing retired departments and
+		// teams because persisted users/tasks may still reference them; the
+		// org-master seeding path filters compatibility entries separately.
+		Departments:     append(domain.DefaultDepartments(), domain.CompatibilityDepartments()...),
+		DepartmentTeams: domain.MergedOrgDepartmentTeamsWithCompatibility(),
 		PhoneUnique:     true,
 		DepartmentAdminKeys: map[string][]string{
 			string(domain.DepartmentHR):               {"superAdmin"},
@@ -3029,80 +3293,19 @@ func defaultAuthSettings() domain.AuthSettings {
 
 func defaultFrontendAccessSettings() domain.FrontendAccessSettings {
 	return domain.FrontendAccessSettings{
-		Version: "1.1.0",
+		Version: "v8-explicit-access",
 		Defaults: domain.FrontendAccessDefaults{
 			AllAuthenticated: domain.FrontendAccessSpec{
 				Roles:   []string{"member"},
-				Scopes:  []string{"frontend_ready", "self_only"},
+				Scopes:  []string{"authenticated"},
 				Menus:   []string{"dashboard"},
-				Pages:   []string{"dashboard_home", "profile_me"},
-				Actions: []string{"auth.me.read", "profile.view"},
+				Pages:   []string{"dashboard", "profile_me"},
+				Actions: []string{string(domain.PermissionAccountUse)},
 			},
 		},
-		Identities: map[string]domain.FrontendAccessSpec{
-			"super_admin": {
-				Roles:   []string{"super_admin"},
-				Scopes:  []string{"view_all", "identity_admin", "organization_admin", "all_departments"},
-				Menus:   []string{"user_admin", "org_admin", "role_admin", "logs_center", "product_management"},
-				Pages:   []string{"admin_users", "admin_roles", "admin_permission_logs", "admin_operation_logs", "org_options", "product_management"},
-				Actions: []string{"user.manage", "role.assign", "role.remove", "permission_logs.read", "operation_logs.read", "organization.manage"},
-			},
-			"department_admin": {
-				Roles:   []string{"department_admin"},
-				Scopes:  []string{"department_scope"},
-				Menus:   []string{"org_admin", "user_admin"},
-				Pages:   []string{"department_users", "org_options"},
-				Actions: []string{"department.manage", "department.users.read"},
-			},
-			"member": {
-				Scopes: []string{"authenticated"},
-			},
-		},
-		Roles: map[string]domain.FrontendAccessSpec{
-			string(domain.RoleSuperAdmin):     {Roles: []string{"super_admin"}, Scopes: []string{"view_all", "identity_admin", "organization_admin"}, Menus: []string{"user_admin", "org_admin", "role_admin", "logs_center", "product_management"}, Pages: []string{"admin_users", "admin_roles", "admin_permission_logs", "admin_operation_logs", "org_options", "product_management"}, Actions: []string{"user.manage", "role.assign", "role.remove", "permission_logs.read", "operation_logs.read", "organization.manage"}},
-			string(domain.RoleHRAdmin):        {Roles: []string{"hr_admin"}, Scopes: []string{"view_all", "hr_admin"}, Menus: []string{"user_admin", "org_admin", "logs_center"}, Pages: []string{"admin_users", "admin_permission_logs", "admin_operation_logs", "org_options"}, Actions: []string{"user.manage", "org.assign", "permission_logs.read", "operation_logs.read"}},
-			string(domain.RoleOrgAdmin):       {Roles: []string{"org_admin"}, Scopes: []string{"org_admin"}, Menus: []string{"org_admin", "user_admin"}, Pages: []string{"admin_users", "org_options"}, Actions: []string{"org.manage", "user.org.assign"}},
-			string(domain.RoleRoleAdmin):      {Roles: []string{"role_admin"}, Scopes: []string{"role_admin"}, Menus: []string{"role_admin", "user_admin"}, Pages: []string{"admin_users", "admin_roles"}, Actions: []string{"role.assign", "role.remove", "role.read"}},
-			string(domain.RoleAdmin):          {Roles: []string{"admin"}, Scopes: []string{"workflow_admin", "identity_admin"}, Menus: []string{"user_admin", "org_admin", "role_admin", "logs_center", "product_management"}, Pages: []string{"admin_users", "admin_roles", "admin_permission_logs", "admin_operation_logs", "org_options", "product_management"}, Actions: []string{"user.manage", "role.assign", "role.remove", "permission_logs.read", "operation_logs.read", "task.full_access", "organization.manage"}},
-			string(domain.RoleDeptAdmin):      {Roles: []string{"department_admin"}, Scopes: []string{"department_scope"}, Menus: []string{"org_admin", "user_admin"}, Pages: []string{"department_users", "org_options"}, Actions: []string{"department.manage", "department.users.read"}},
-			string(domain.RoleTeamLead):       {Roles: []string{"team_lead"}, Scopes: []string{"team_scope"}, Pages: []string{"team_users"}, Actions: []string{"team.users.read"}},
-			string(domain.RoleDesignDirector): {Roles: []string{"design_director"}, Scopes: []string{"design_department_scope"}, Menus: []string{"design_workspace", "resource_management", "product_management", "user_admin"}, Pages: []string{"design_workspace", "department_users", "assets_index", "task_assets", "asset_detail", "product_management"}, Actions: []string{"design.review.read", "department.users.read"}},
-			string(domain.RoleDesignReviewer): {Roles: []string{"design_reviewer"}, Scopes: []string{"design_review_scope"}, Menus: []string{"design_workspace"}, Pages: []string{"design_workspace", "audit_workspace"}, Actions: []string{"design.review", "task.audit.review"}},
-			string(domain.RoleMember):         {Roles: []string{"member"}, Scopes: []string{"self_only"}, Actions: []string{"profile.view"}},
-			string(domain.RoleOps):            {Roles: []string{"ops"}, Scopes: []string{"workflow_ops"}, Menus: []string{"task_create", "business_info", "task_board", "task_list", "warehouse_receive", "warehouse_processing", "export_center", "resource_management", "product_management", "customization_management"}, Pages: []string{"task_board", "task_list", "task_create", "products", "categories", "cost_rules", "warehouse_receive", "warehouse_processing", "outsource_orders", "workbench", "export_jobs", "code_rules", "assets_index", "task_assets", "asset_detail", "product_management", "customization_jobs", "customization_job_detail"}, Actions: []string{"task.create", "task.business_info", "task.list", "warehouse.prepare", "task.close"}},
-			string(domain.RoleDesigner):       {Roles: []string{"designer"}, Scopes: []string{"design_workspace"}, Menus: []string{"design_workspace", "task_list", "export_center", "resource_management", "product_management"}, Pages: []string{"design_workspace", "my_tasks", "design_submit", "design_rework", "export_jobs", "assets_index", "task_assets", "asset_detail", "product_management"}, Actions: []string{"task.design_submit", "task.asset_upload", "task.list"}},
-			string(domain.RoleCustomizationOperator): {
-				Roles:   []string{"customization_operator"},
-				Scopes:  []string{"customization_workspace"},
-				Menus:   []string{"customization_management", "resource_management", "product_management", "task_list"},
-				Pages:   []string{"customization_jobs", "customization_job_detail", "task_assets", "asset_detail", "assets_index", "product_management", "task_list"},
-				Actions: []string{"task.customization.submit", "task.customization.transfer", "task.asset_upload", "task.list"},
-			},
-			string(domain.RoleAuditA):    {Roles: []string{"audit_a"}, Scopes: []string{"audit_workspace"}, Menus: []string{"audit_queue", "task_board", "task_list", "export_center", "resource_management", "product_management"}, Pages: []string{"task_board", "task_list", "audit_workspace", "export_jobs", "assets_index", "task_assets", "asset_detail", "product_management"}, Actions: []string{"task.audit.claim", "task.audit.review", "task.list"}},
-			string(domain.RoleAuditB):    {Roles: []string{"audit_b"}, Scopes: []string{"audit_workspace"}, Menus: []string{"audit_queue", "task_board", "task_list", "export_center", "resource_management", "product_management"}, Pages: []string{"task_board", "task_list", "audit_workspace", "export_jobs", "assets_index", "task_assets", "asset_detail", "product_management"}, Actions: []string{"task.audit.claim", "task.audit.review", "task.audit.takeover", "task.list"}},
-			string(domain.RoleWarehouse): {Roles: []string{"warehouse"}, Scopes: []string{"warehouse_workspace"}, Menus: []string{"warehouse_receive", "warehouse_processing", "task_board", "task_list", "export_center", "resource_management", "product_management"}, Pages: []string{"warehouse_receive", "warehouse_processing", "task_list", "task_board", "export_jobs", "assets_index", "task_assets", "asset_detail", "product_management"}, Actions: []string{"warehouse.receive", "warehouse.reject", "warehouse.complete", "task.list"}},
-			string(domain.RoleOutsource): {Roles: []string{"outsource"}, Scopes: []string{"outsource_workspace"}, Menus: []string{"task_list"}, Pages: []string{"outsource_orders", "task_list"}, Actions: []string{"outsource.manage", "task.list"}},
-			string(domain.RoleCustomizationReviewer): {
-				Roles:   []string{"customization_reviewer"},
-				Scopes:  []string{"customization_review_scope"},
-				Menus:   []string{"customization_management", "resource_management", "product_management", "task_list"},
-				Pages:   []string{"customization_jobs", "customization_job_detail", "task_assets", "asset_detail", "assets_index", "product_management", "task_list"},
-				Actions: []string{"task.customization.review", "task.customization.effect_review", "task.list"},
-			},
-			string(domain.RoleERP): {Roles: []string{"erp"}, Scopes: []string{"erp_internal"}, Menus: []string{"integration_center", "product_management"}, Pages: []string{"erp_sync_console", "product_management"}, Actions: []string{"erp.sync"}},
-		},
-		Departments: map[string]domain.DepartmentAccessEntry{
-			string(domain.DepartmentHR):               {Code: "hr", FrontendAccessSpec: domain.FrontendAccessSpec{Scopes: []string{"department_hr"}}},
-			string(domain.DepartmentDesignRD):         {Code: "design_rd", FrontendAccessSpec: domain.FrontendAccessSpec{Scopes: []string{"department_design_rd"}}},
-			string(domain.DepartmentCustomizationArt): {Code: "customization_art", FrontendAccessSpec: domain.FrontendAccessSpec{Scopes: []string{"department_customization_art"}}},
-			string(domain.DepartmentAudit):            {Code: "audit", FrontendAccessSpec: domain.FrontendAccessSpec{Scopes: []string{"department_audit"}}},
-			string(domain.DepartmentOperations):       {Code: "operations", FrontendAccessSpec: domain.FrontendAccessSpec{Scopes: []string{"department_operations"}}},
-			string(domain.DepartmentCloudWarehouse):   {Code: "cloud_warehouse", FrontendAccessSpec: domain.FrontendAccessSpec{Scopes: []string{"department_cloud_warehouse"}}},
-			string(domain.DepartmentUnassigned):       {Code: "unassigned", FrontendAccessSpec: domain.FrontendAccessSpec{Scopes: []string{"department_unassigned"}}},
-			string(domain.DepartmentDesign):           {Code: "design", FrontendAccessSpec: domain.FrontendAccessSpec{Scopes: []string{"department_design"}}},
-			string(domain.DepartmentProcurement):      {Code: "procurement", FrontendAccessSpec: domain.FrontendAccessSpec{Scopes: []string{"department_procurement"}}},
-			string(domain.DepartmentWarehouse):        {Code: "warehouse", FrontendAccessSpec: domain.FrontendAccessSpec{Scopes: []string{"department_warehouse"}}},
-			string(domain.DepartmentBakeryWH):         {Code: "bakery_warehouse", FrontendAccessSpec: domain.FrontendAccessSpec{Scopes: []string{"department_bakery_warehouse"}}},
-		},
+		Departments: map[string]domain.DepartmentAccessEntry{},
+		Teams:       map[string]domain.TeamEntry{},
+		Roles:       map[string]domain.FrontendAccessSpec{},
+		Identities:  map[string]domain.FrontendAccessSpec{},
 	}
 }

@@ -73,6 +73,17 @@ require_cmd() {
 }
 
 go_cmd() {
+  if [ -n "${GO_BIN:-}" ]; then
+    command -v "$GO_BIN" >/dev/null 2>&1 || fail "GO_BIN points to a missing go tool: $GO_BIN"
+    printf '%s\n' "$GO_BIN"
+    return
+  fi
+  if command -v go >/dev/null 2>&1; then
+    if ! go_tool_is_windows_exe go; then
+      printf '%s\n' go
+      return
+    fi
+  fi
   if command -v go.exe >/dev/null 2>&1; then
     printf '%s\n' go.exe
     return
@@ -464,6 +475,9 @@ package_release() {
   local bridge_output
   local asset_preview_output
   local external_asset_worker_output
+  local external_asset_nas_watcher_output
+  local search_reindex_output
+  local purge_superseded_resource_objects_output
 
   dist_root="$(resolve_path "$root" "$output_root")"
   artifact_dir_name="${artifact_prefix}-${version}-linux-amd64"
@@ -476,6 +490,9 @@ package_release() {
   bridge_output="$stage_root/erp_bridge"
   asset_preview_output="$stage_root/generate_asset_previews"
   external_asset_worker_output="$stage_root/external_asset_worker"
+  external_asset_nas_watcher_output="$stage_root/external_asset_nas_watcher"
+  search_reindex_output="$stage_root/search_reindex"
+  purge_superseded_resource_objects_output="$stage_root/purge_superseded_resource_objects"
 
   rm -rf "$stage_root" "$artifact_path"
   mkdir -p "$stage_root" "$stage_root/config" "$stage_root/db" "$stage_root/docs" "$deploy_root"
@@ -487,11 +504,24 @@ package_release() {
     fi
     go_build_linux_amd64 "$root" "$go_tool" "$main_output" "$entrypoint"
     go_build_linux_amd64 "$root" "$go_tool" "$bridge_output" "$entrypoint"
+    local media_tool
+    for media_tool in asset-media-worker asset-media-nas-worker asset-media-gateway asset-media-keygen; do
+      go_build_linux_amd64 "$root" "$go_tool" "$stage_root/${media_tool//-/_}" "./cmd/tools/$media_tool"
+    done
     if [ -f "$root/cmd/tools/generate-asset-previews/main.go" ]; then
       go_build_linux_amd64 "$root" "$go_tool" "$asset_preview_output" "./cmd/tools/generate-asset-previews"
     fi
     if [ -f "$root/cmd/tools/external-asset-worker/main.go" ]; then
       go_build_linux_amd64 "$root" "$go_tool" "$external_asset_worker_output" "./cmd/tools/external-asset-worker"
+    fi
+    if [ -f "$root/cmd/tools/external-asset-nas-watcher/main_linux.go" ]; then
+      go_build_linux_amd64 "$root" "$go_tool" "$external_asset_nas_watcher_output" "./cmd/tools/external-asset-nas-watcher"
+    fi
+    if [ -f "$root/cmd/tools/search-reindex/main.go" ]; then
+      go_build_linux_amd64 "$root" "$go_tool" "$search_reindex_output" "./cmd/tools/search-reindex"
+    fi
+    if [ -f "$root/cmd/tools/purge-superseded-resource-objects/main.go" ]; then
+      go_build_linux_amd64 "$root" "$go_tool" "$purge_superseded_resource_objects_output" "./cmd/tools/purge-superseded-resource-objects"
     fi
   )
 
@@ -502,6 +532,15 @@ package_release() {
   fi
   if [ -f "$root/cmd/tools/external-asset-worker/main.go" ]; then
     wait_for_file "$stage_root/external_asset_worker" "external asset worker"
+  fi
+  if [ -f "$root/cmd/tools/external-asset-nas-watcher/main_linux.go" ]; then
+    wait_for_file "$stage_root/external_asset_nas_watcher" "external asset NAS watcher"
+  fi
+  if [ -f "$root/cmd/tools/search-reindex/main.go" ]; then
+    wait_for_file "$stage_root/search_reindex" "search reindex tool"
+  fi
+  if [ -f "$root/cmd/tools/purge-superseded-resource-objects/main.go" ]; then
+    wait_for_file "$stage_root/purge_superseded_resource_objects" "superseded resource cleanup tool"
   fi
 
   cp "$root"/config/*.json "$stage_root/config/"
@@ -514,26 +553,38 @@ package_release() {
   cp "$root/deploy/main.env.example" "$stage_root/.env.example"
   cp "$root/deploy/bridge.env.example" "$stage_root/bridge.env.example"
   cp "$root/deploy/DEPLOYMENT_WORKFLOW.md" "$stage_root/README_DEPLOY.md"
+  cp "$root/deploy/docker-compose.external-asset-watcher.yml" "$deploy_root/docker-compose.external-asset-watcher.yml"
+  cp -R "$root/deploy/asset-media" "$deploy_root/asset-media"
 
   local helpe
-  for helper in lib.sh remote-deploy.sh run-with-env.sh run-pending-migrations.sh run-migrations-v05.sh run-org-master-convergence.sh verify-v05-acceptance.sh start-main.sh stop-main.sh start-bridge.sh stop-bridge.sh start-sync.sh stop-sync.sh verify-runtime.sh check-three-services.sh check-remote-db.sh; do
+  for helper in lib.sh remote-deploy.sh deploy-on-host.sh backup-production-db.sh publish-front-on-host.sh verify-static-artifact.mjs run-with-env.sh run-pending-migrations.sh start-main.sh stop-main.sh start-bridge.sh stop-bridge.sh start-sync.sh stop-sync.sh verify-runtime.sh check-three-services.sh check-remote-db.sh check-v8-cutover-readiness.sh; do
     cp "$root/deploy/$helper" "$deploy_root/$helper"
   done
   # Normalize packaged shell helpers to LF to avoid CRLF parse failures on Linux.
   local deploy_script
   local normalized_script
-  for deploy_script in "$deploy_root/"*.sh; do
+  for deploy_script in "$deploy_root/"*.sh "$deploy_root/asset-media/"*.sh; do
     [ -f "$deploy_script" ] || continue
     normalized_script="${deploy_script}.normalized"
     tr -d '\r' <"$deploy_script" >"$normalized_script"
     mv "$normalized_script" "$deploy_script"
   done
   chmod +x "$stage_root/ecommerce-api" "$stage_root/erp_bridge" "$deploy_root/"*.sh
+  chmod +x "$stage_root/asset_media_worker" "$stage_root/asset_media_nas_worker" "$stage_root/asset_media_gateway" "$stage_root/asset_media_keygen"
   if [ -f "$stage_root/generate_asset_previews" ]; then
     chmod +x "$stage_root/generate_asset_previews"
   fi
   if [ -f "$stage_root/external_asset_worker" ]; then
     chmod +x "$stage_root/external_asset_worker"
+  fi
+  if [ -f "$stage_root/external_asset_nas_watcher" ]; then
+    chmod +x "$stage_root/external_asset_nas_watcher"
+  fi
+  if [ -f "$stage_root/search_reindex" ]; then
+    chmod +x "$stage_root/search_reindex"
+  fi
+  if [ -f "$stage_root/purge_superseded_resource_objects" ]; then
+    chmod +x "$stage_root/purge_superseded_resource_objects"
   fi
 
   cat >"$stage_root/PACKAGE_INFO.json" <<EOF
@@ -541,15 +592,26 @@ package_release() {
   "version": "$(json_escape "$version")",
   "artifact_directory": "$(json_escape "$artifact_dir_name")",
   "artifact_archive": "$(json_escape "$(basename "$artifact_path")")",
+  "git_commit": "$(json_escape "$(git -C "$root" rev-parse HEAD)")",
   "main_binary": "ecommerce-api",
   "bridge_binary": "erp_bridge",
   "asset_preview_generator_binary": "generate_asset_previews",
   "external_asset_worker_binary": "external_asset_worker",
+  "external_asset_nas_watcher_binary": "external_asset_nas_watcher",
+  "asset_media_worker_binary": "asset_media_worker",
+  "asset_media_nas_worker_binary": "asset_media_nas_worker",
+  "asset_media_gateway_binary": "asset_media_gateway",
+  "asset_media_keygen_binary": "asset_media_keygen",
+  "search_reindex_binary": "search_reindex",
+  "purge_superseded_resource_objects_binary": "purge_superseded_resource_objects",
   "resolved_entrypoint": "$(json_escape "$entrypoint")",
   "main_build_command": "CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o ecommerce-api $(json_escape "$entrypoint")",
   "bridge_build_command": "CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o erp_bridge $(json_escape "$entrypoint")",
   "asset_preview_generator_build_command": "CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o generate_asset_previews ./cmd/tools/generate-asset-previews",
   "external_asset_worker_build_command": "CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o external_asset_worker ./cmd/tools/external-asset-worker",
+  "external_asset_nas_watcher_build_command": "CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o external_asset_nas_watcher ./cmd/tools/external-asset-nas-watcher",
+  "search_reindex_build_command": "CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o search_reindex ./cmd/tools/search-reindex",
+  "purge_superseded_resource_objects_build_command": "CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o purge_superseded_resource_objects ./cmd/tools/purge-superseded-resource-objects",
   "runtime_bridge_base_url": "$(json_escape "$bridge_base_url")",
   "suggested_remote_base_dir": "/root/ecommerce_ai",
   "runtime_env_example": ".env.example",

@@ -63,7 +63,7 @@ func TestWeComNotifierSuppressesDuplicatePendingAuditMessages(t *testing.T) {
 	if len(sender.messages) != 1 {
 		t.Fatalf("messages = %d, want 1", len(sender.messages))
 	}
-	want := "待审核 | RW-002\n设计师: 李四  下一步: 常规审核组审核"
+	want := "待审核 | RW-002\n设计师: 李四  下一步: 审核组审核"
 	if sender.messages[0] != want {
 		t.Fatalf("message = %q, want %q", sender.messages[0], want)
 	}
@@ -90,7 +90,7 @@ func TestWeComNotifierDoesNotExposeTechnicalTeamCode(t *testing.T) {
 	if strings.Contains(sender.messages[0], "audit_standard") {
 		t.Fatalf("message exposes technical code: %q", sender.messages[0])
 	}
-	want := "待审核 | RW-003\n设计师: 张玉明  下一步: 常规审核组审核"
+	want := "待审核 | RW-003\n设计师: 张玉明  下一步: 审核组审核"
 	if sender.messages[0] != want {
 		t.Fatalf("message = %q, want %q", sender.messages[0], want)
 	}
@@ -123,5 +123,32 @@ func TestWeComNotifierFormatsSystemBroadcastOnce(t *testing.T) {
 	want := "系统广播 | 临时排班调整\n今天 18:00 前完成待处理任务。\n发送人: 运营主管  接收: 全员 42人"
 	if sender.messages[0] != want {
 		t.Fatalf("message = %q, want %q", sender.messages[0], want)
+	}
+}
+
+func TestWeComNotifierDoesNotSuppressChangedSKUSyncFailureFingerprint(t *testing.T) {
+	sender := &captureWeComSender{}
+	notifier := NewWeComNotifier(sender, nil, nil, nil)
+
+	for _, failure := range []string{"ERP频控", "ERP成本不一致"} {
+		notifier.Notify(context.Background(), domain.Notification{
+			ID:               10,
+			UserID:           100,
+			NotificationType: domain.NotificationTypeTaskSKUSyncFailed,
+			Payload: mustRaw(map[string]interface{}{
+				"task_id":          9901,
+				"task_no":          "RW-9901",
+				"source":           string(domain.SKUSyncFailureSourceTaskFiling),
+				"erp_sync_version": 3,
+				"failed_count":     1,
+				"failed_items": []map[string]interface{}{
+					{"sku_code": "SKU-A", "error": failure},
+				},
+			}),
+		})
+	}
+
+	if len(sender.messages) != 2 {
+		t.Fatalf("messages = %d, want 2 for changed SKU failure payloads", len(sender.messages))
 	}
 }

@@ -21,7 +21,7 @@ func NormalizeAssetResourceSource(value string) AssetResourceSource {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case string(AssetResourceSourceSystem):
 		return AssetResourceSourceSystem
-	case string(AssetResourceSourceExternal):
+	case string(AssetResourceSourceExternal), "external_asset":
 		return AssetResourceSourceExternal
 	default:
 		return AssetResourceSourceAll
@@ -75,6 +75,7 @@ type ExternalAssetRecord struct {
 	FileExt           string                     `json:"file_ext,omitempty"`
 	MimeType          string                     `json:"mime_type,omitempty"`
 	FileSize          int64                      `json:"file_size"`
+	SourceModifiedAt  *time.Time                 `json:"source_modified_at,omitempty"`
 	IsDir             bool                       `json:"is_dir"`
 	Status            ExternalAssetStatus        `json:"status"`
 	RawURL            string                     `json:"-"`
@@ -92,22 +93,51 @@ type ExternalAssetRecord struct {
 	SearchableText    string                     `json:"-"`
 	CreatedAt         time.Time                  `json:"created_at"`
 	UpdatedAt         time.Time                  `json:"updated_at"`
+	Media             *ExternalMediaFingerprint  `json:"-"`
+}
+
+type ExternalAssetDirectoryEntry struct {
+	Path            string `json:"path"`
+	Name            string `json:"name"`
+	FileCount       int64  `json:"file_count"`
+	DirectFileCount int64  `json:"direct_file_count"`
 }
 
 type ExternalAssetSearchQuery struct {
-	Keyword        string
-	Kind           ExternalAssetKind
-	MountPath      string
-	CreatedFrom    *time.Time
-	CreatedTo      *time.Time
-	FormatCategory AssetFormatCategoryFilter
-	Page           int
-	Size           int
+	Keyword                string
+	Kind                   ExternalAssetKind
+	MountPath              string
+	OriginPrefixes         []string
+	CreatedFrom            *time.Time
+	CreatedTo              *time.Time
+	FormatCategory         AssetFormatCategoryFilter
+	OperationalVisibleOnly bool
+	// IncludeOSSArchive allows packaging-only recovery of records whose source
+	// path is missing but whose original object is already durable in OSS.
+	IncludeOSSArchive bool
+	Page              int
+	Size              int
 }
 
 func (q ExternalAssetSearchQuery) Normalized() ExternalAssetSearchQuery {
 	q.Keyword = strings.TrimSpace(q.Keyword)
 	q.MountPath = strings.TrimSpace(q.MountPath)
+	if len(q.OriginPrefixes) > 0 {
+		prefixes := make([]string, 0, len(q.OriginPrefixes))
+		seen := map[string]struct{}{}
+		for _, raw := range q.OriginPrefixes {
+			prefix := path.Clean("/" + strings.TrimLeft(strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/")), "/"))
+			if prefix == "/" {
+				continue
+			}
+			if _, ok := seen[prefix]; ok {
+				continue
+			}
+			seen[prefix] = struct{}{}
+			prefixes = append(prefixes, prefix)
+		}
+		q.OriginPrefixes = prefixes
+	}
 	if q.Page <= 0 {
 		q.Page = 1
 	}
@@ -135,20 +165,22 @@ func (q ExternalAssetSearchQuery) Normalized() ExternalAssetSearchQuery {
 }
 
 type ExternalAssetUpsert struct {
-	Provider       string
-	Kind           ExternalAssetKind
-	Driver         string
-	MountPath      string
-	OriginPath     string
-	ParentPath     string
-	FileName       string
-	FileExt        string
-	MimeType       string
-	FileSize       int64
-	IsDir          bool
-	RawURL         string
-	SearchableText string
-	ScannedAt      time.Time
+	Provider         string
+	Kind             ExternalAssetKind
+	Driver           string
+	MountPath        string
+	OriginPath       string
+	ParentPath       string
+	FileName         string
+	FileExt          string
+	MimeType         string
+	FileSize         int64
+	SourceModifiedAt *time.Time
+	IsDir            bool
+	RawURL           string
+	SearchableText   string
+	ScannedAt        time.Time
+	MediaFingerprint *ExternalMediaFingerprint
 }
 
 func (u ExternalAssetUpsert) Normalized() ExternalAssetUpsert {
@@ -164,6 +196,10 @@ func (u ExternalAssetUpsert) Normalized() ExternalAssetUpsert {
 	u.FileExt = strings.ToLower(strings.TrimSpace(u.FileExt))
 	u.MimeType = strings.TrimSpace(u.MimeType)
 	u.RawURL = strings.TrimSpace(u.RawURL)
+	if u.SourceModifiedAt != nil {
+		normalized := u.SourceModifiedAt.UTC().Truncate(time.Second)
+		u.SourceModifiedAt = &normalized
+	}
 	if u.SearchableText == "" {
 		u.SearchableText = strings.Join([]string{u.OriginPath, u.ParentPath, u.FileName, u.Driver, string(u.Kind)}, " ")
 	}

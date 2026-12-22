@@ -20,21 +20,24 @@ import (
 )
 
 type TaskHandler struct {
-	svc          service.TaskService
-	costRuleSvc  service.CostRuleService
-	detailSvc    service.TaskDetailAggregateService
-	poolQuerySvc *task_pool.PoolQueryService
-	claimSvc     *task_pool.ClaimService
-	moduleSvc    *r3module.ActionService
-	cancelSvc    *task_cancel.Service
+	svc         service.TaskService
+	costRuleSvc service.CostRuleService
+	detailSvc   service.TaskDetailAggregateService
+	claimSvc    *task_pool.ClaimService
+	moduleSvc   *r3module.ActionService
+	cancelSvc   *task_cancel.Service
+	planningSvc service.PlanningSKUService
+}
+
+func (h *TaskHandler) SetPlanningSKUService(planningSvc service.PlanningSKUService) {
+	h.planningSvc = planningSvc
 }
 
 func NewTaskHandler(svc service.TaskService, costRuleSvc service.CostRuleService, detailSvc service.TaskDetailAggregateService) *TaskHandler {
 	return &TaskHandler{svc: svc, costRuleSvc: costRuleSvc, detailSvc: detailSvc}
 }
 
-func (h *TaskHandler) SetR3Services(poolQuery *task_pool.PoolQueryService, claim *task_pool.ClaimService, moduleSvc *r3module.ActionService, cancelSvc *task_cancel.Service) {
-	h.poolQuerySvc = poolQuery
+func (h *TaskHandler) SetR3Services(claim *task_pool.ClaimService, moduleSvc *r3module.ActionService, cancelSvc *task_cancel.Service) {
 	h.claimSvc = claim
 	h.moduleSvc = moduleSvc
 	h.cancelSvc = cancelSvc
@@ -46,7 +49,9 @@ type createTaskReq struct {
 	SourceMode              string                            `json:"source_mode"`
 	OwnerTeam               string                            `json:"owner_team"`
 	OwnerDepartment         string                            `json:"owner_department"`
+	OwnerDepartmentID       *int64                            `json:"owner_department_id"`
 	OwnerOrgTeam            string                            `json:"owner_org_team"`
+	OwnerTeamID             *int64                            `json:"owner_team_id"`
 	CreatorID               *int64                            `json:"creator_id"`
 	OperatorGroupID         *int64                            `json:"operator_group_id"`
 	DesignerID              *int64                            `json:"designer_id"`
@@ -55,10 +60,7 @@ type createTaskReq struct {
 	Priority                string                            `json:"priority"`
 	DeadlineAt              *string                           `json:"deadline_at"`
 	DueAt                   *string                           `json:"due_at"`
-	IsOutsource             *bool                             `json:"is_outsource"`
-	NeedOutsource           *bool                             `json:"need_outsource"`
 	BusinessLane            string                            `json:"business_lane"`
-	WorkflowLane            string                            `json:"workflow_lane"`
 	CustomizationRequired   *bool                             `json:"customization_required"`
 	CustomizationSourceType string                            `json:"customization_source_type"`
 	ReferenceImages         []string                          `json:"reference_images"`
@@ -78,26 +80,32 @@ type createTaskReq struct {
 	ChangeRequest       string                   `json:"change_request"`
 
 	// New product development fields
-	CategoryCode      string   `json:"category_code"`
-	IID               string   `json:"i_id"`
-	ProductIID        string   `json:"product_i_id"`
-	MaterialMode      string   `json:"material_mode"`
-	Material          string   `json:"material"`
-	MaterialOther     string   `json:"material_other"`
-	NewSKU            string   `json:"new_sku"`
-	ProductName       string   `json:"product_name"`
-	ProductShortName  string   `json:"product_short_name"`
-	DesignRequirement string   `json:"design_requirement"`
-	CostPriceMode     string   `json:"cost_price_mode"`
-	CostPrice         *float64 `json:"cost_price"`
-	Quantity          *int64   `json:"quantity"`
-	BaseSalePrice     *float64 `json:"base_sale_price"`
-	ReferenceLink     string   `json:"reference_link"`
-	SyncERPOnCreate   *bool    `json:"sync_erp_on_create"`
-
-	// Purchase task fields
-	PurchaseSKU    string `json:"purchase_sku"`
-	ProductChannel string `json:"product_channel"`
+	CategoryCode      string                        `json:"category_code"`
+	IID               string                        `json:"i_id"`
+	ProductIID        string                        `json:"product_i_id"`
+	MaterialMode      string                        `json:"material_mode"`
+	Material          string                        `json:"material"`
+	MaterialOther     string                        `json:"material_other"`
+	NewSKU            string                        `json:"new_sku"`
+	ProductName       string                        `json:"product_name"`
+	ProductShortName  string                        `json:"product_short_name"`
+	DesignRequirement string                        `json:"design_requirement"`
+	SetModeHint       bool                          `json:"set_mode_hint"`
+	CostPriceMode     string                        `json:"cost_price_mode"`
+	CostPrice         *float64                      `json:"cost_price"`
+	Quantity          *int64                        `json:"quantity"`
+	BaseSalePrice     *float64                      `json:"base_sale_price"`
+	Width             *float64                      `json:"width"`
+	Height            *float64                      `json:"height"`
+	Area              *float64                      `json:"area"`
+	CostInput         *domain.CostInput             `json:"cost_input"`
+	CraftText         string                        `json:"craft_text"`
+	Process           string                        `json:"process"`
+	ReferenceLink     string                        `json:"reference_link"`
+	SyncERPOnCreate   *bool                         `json:"sync_erp_on_create"`
+	ClientCreateID    string                        `json:"client_create_id"`
+	ERPSyncMode       string                        `json:"erp_sync_mode"`
+	PlanningSKUItems  []domain.PlanningSKUItemInput `json:"planning_sku_items"`
 
 	// Legacy compat fields (still accepted)
 	DemandText    string `json:"demand_text"`
@@ -126,8 +134,8 @@ type createTaskBatchItemReq struct {
 	ProductIID        string                    `json:"product_i_id"`
 	MaterialMode      string                    `json:"material_mode"`
 	DesignRequirement string                    `json:"design_requirement"`
+	SetModeHint       bool                      `json:"set_mode_hint"`
 	NewSKU            string                    `json:"new_sku"`
-	PurchaseSKU       string                    `json:"purchase_sku"`
 	SKUCodeType       string                    `json:"sku_code_type"`
 	CostPriceMode     string                    `json:"cost_price_mode"`
 	CostPrice         *float64                  `json:"cost_price"`
@@ -138,6 +146,7 @@ type createTaskBatchItemReq struct {
 }
 
 type patchTaskSKUItemInfoReq struct {
+	CostInput         *domain.CostInput         `json:"cost_input"`
 	ProductName       *string                   `json:"product_name"`
 	IID               *string                   `json:"i_id"`
 	ProductIID        *string                   `json:"product_i_id"`
@@ -157,7 +166,6 @@ type patchTaskSKUItemInfoReq struct {
 type prepareTaskProductCodesReq struct {
 	TaskType     string                            `json:"task_type" binding:"required"`
 	BusinessLane string                            `json:"business_lane"`
-	WorkflowLane string                            `json:"workflow_lane"`
 	CategoryCode string                            `json:"category_code"`
 	SKUCodeType  string                            `json:"sku_code_type"`
 	Count        int                               `json:"count"`
@@ -224,6 +232,8 @@ type updateTaskBusinessInfoReq struct {
 	SizeText                 string                   `json:"size_text"`
 	DesignRequirement        string                   `json:"design_requirement"`
 	ChangeRequest            string                   `json:"change_request"`
+	Note                     *string                  `json:"note"`
+	OperationNote            *string                  `json:"operation_note"`
 	CraftText                string                   `json:"craft_text"`
 	Width                    *float64                 `json:"width"`
 	Height                   *float64                 `json:"height"`
@@ -320,11 +330,12 @@ type patchTaskCostInfoReq struct {
 }
 
 type patchTaskSKUItemCostInfoReq struct {
-	OperatorID               *int64   `json:"operator_id"`
-	CostPrice                *float64 `json:"cost_price"`
-	ManualCostOverride       *bool    `json:"manual_cost_override"`
-	ManualCostOverrideReason *string  `json:"manual_cost_override_reason"`
-	Remark                   *string  `json:"remark"`
+	SyncBaseline             *domain.CostEditBaseline `json:"sync_baseline"`
+	OperatorID               *int64                   `json:"operator_id"`
+	CostPrice                *float64                 `json:"cost_price"`
+	ManualCostOverride       *bool                    `json:"manual_cost_override"`
+	ManualCostOverrideReason *string                  `json:"manual_cost_override_reason"`
+	Remark                   *string                  `json:"remark"`
 }
 
 type taskCostQuotePreviewReq struct {
@@ -337,71 +348,6 @@ type taskCostQuotePreviewReq struct {
 	Quantity     *int64   `json:"quantity"`
 	Process      *string  `json:"process"`
 	Notes        *string  `json:"notes"`
-}
-
-type updateTaskProcurementReq struct {
-	OperatorID         *int64   `json:"operator_id"`
-	Status             string   `json:"status" binding:"required"`
-	ProcurementPrice   *float64 `json:"procurement_price"`
-	Quantity           *int64   `json:"quantity"`
-	SupplierName       string   `json:"supplier_name"`
-	PurchaseRemark     string   `json:"purchase_remark"`
-	ExpectedDeliveryAt *string  `json:"expected_delivery_at"`
-	Remark             string   `json:"remark"`
-}
-
-type advanceTaskProcurementReq struct {
-	OperatorID *int64 `json:"operator_id"`
-	Action     string `json:"action" binding:"required"`
-	Remark     string `json:"remark"`
-}
-
-type prepareWarehouseReq struct {
-	OperatorID *int64 `json:"operator_id"`
-	Remark     string `json:"remark"`
-}
-
-type closeTaskReq struct {
-	OperatorID *int64 `json:"operator_id"`
-	Remark     string `json:"remark"`
-}
-
-type submitCustomizationReviewReq struct {
-	ReviewerID             *int64   `json:"reviewer_id"`
-	SourceAssetID          *int64   `json:"source_asset_id"`
-	CustomizationLevelCode string   `json:"customization_level_code"`
-	CustomizationLevelName string   `json:"customization_level_name"`
-	CustomizationPrice     *float64 `json:"customization_price"`
-	CustomizationWeight    *float64 `json:"customization_weight_factor"`
-	CustomizationNote      string   `json:"customization_note"`
-	Decision               string   `json:"customization_review_decision"`
-}
-
-type submitCustomizationEffectPreviewReq struct {
-	OperatorID     *int64 `json:"operator_id"`
-	OrderNo        string `json:"order_no"`
-	CurrentAssetID *int64 `json:"current_asset_id"`
-	DecisionType   string `json:"decision_type"`
-	Note           string `json:"note"`
-}
-
-type reviewCustomizationEffectReq struct {
-	ReviewerID             *int64   `json:"reviewer_id"`
-	Decision               string   `json:"customization_review_decision"`
-	CurrentAssetID         *int64   `json:"current_asset_id"`
-	CustomizationLevelCode string   `json:"customization_level_code"`
-	CustomizationLevelName string   `json:"customization_level_name"`
-	CustomizationPrice     *float64 `json:"customization_price"`
-	CustomizationWeight    *float64 `json:"customization_weight_factor"`
-	CustomizationNote      string   `json:"customization_note"`
-}
-
-type transferCustomizationProductionReq struct {
-	OperatorID        *int64 `json:"operator_id"`
-	CurrentAssetID    *int64 `json:"current_asset_id"`
-	TransferChannel   string `json:"transfer_channel"`
-	TransferReference string `json:"transfer_reference"`
-	Note              string `json:"note"`
 }
 
 type taskProductSelectionReq struct {
@@ -618,7 +564,7 @@ func bindCreateTaskERPProductID(selection *domain.TaskProductSelectionContext, e
 
 func validateCreateTaskProductSelectionWhitelist(taskType string, hasEffectiveProductSelection bool) (string, *domain.AppError) {
 	switch domain.TaskType(strings.TrimSpace(taskType)) {
-	case domain.TaskTypeNewProductDevelopment, domain.TaskTypePurchaseTask:
+	case domain.TaskTypeNewProductDevelopment:
 		if hasEffectiveProductSelection {
 			return "task_type_whitelist_reject_non_original_product_selection", domain.NewAppError(
 				domain.ErrCodeInvalidRequest,
@@ -641,13 +587,13 @@ func validateCreateTaskPriority(priority string) (string, *domain.AppError) {
 		return string(domain.TaskPriorityNormal), nil
 	}
 	switch domain.TaskPriority(normalized) {
-	case domain.TaskPriorityLow, domain.TaskPriorityNormal, domain.TaskPriorityHigh, domain.TaskPriorityCritical:
+	case domain.TaskPriorityNormal, domain.TaskPriorityHigh, domain.TaskPriorityDrawing:
 		return normalized, nil
 	default:
 		return "", domain.NewAppError(domain.ErrCodeInvalidRequest, "task_priority_invalid", map[string]interface{}{
 			"field":        "priority",
 			"deny_code":    "task_priority_invalid",
-			"allowed":      []string{"low", "normal", "high", "critical"},
+			"allowed":      []string{"normal", "high", "drawing"},
 			"actual_value": normalized,
 		})
 	}
@@ -658,6 +604,33 @@ func (h *TaskHandler) Create(c *gin.Context) {
 	var req createTaskReq
 	if err := c.ShouldBindBodyWith(&req, binding.JSON); err != nil {
 		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, err.Error(), nil))
+		return
+	}
+	parsedTaskType := domain.TaskType(strings.TrimSpace(req.TaskType))
+	if !parsedTaskType.Valid() {
+		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "task_type is not supported by the current API contract", map[string]interface{}{
+			"field":     "task_type",
+			"deny_code": "invalid_task_type",
+		}))
+		return
+	}
+	if parsedTaskType == domain.TaskTypeSKUPlanning {
+		if h.planningSvc == nil {
+			respondError(c, domain.NewAppError(domain.ErrCodeInternalError, "planning SKU service is unavailable", nil))
+			return
+		}
+		actor, _ := domain.RequestActorFromContext(c.Request.Context())
+		clientCreateID := firstNonEmptyTrimmed(req.ClientCreateID, c.GetHeader("Idempotency-Key"), c.GetHeader("X-Idempotency-Key"))
+		result, appErr := h.planningSvc.Create(c.Request.Context(), actor, domain.CreatePlanningSKUTaskRequest{
+			ClientCreateID: clientCreateID,
+			ERPSyncMode:    domain.PlanningSKUERPSyncMode(strings.TrimSpace(req.ERPSyncMode)),
+			Items:          req.PlanningSKUItems,
+		})
+		if appErr != nil {
+			respondError(c, appErr)
+			return
+		}
+		respondCreated(c, result)
 		return
 	}
 
@@ -699,9 +672,6 @@ func (h *TaskHandler) Create(c *gin.Context) {
 	skuCode := req.SKUCode
 	if skuCode == "" && req.NewSKU != "" && !isBatchMultiple {
 		skuCode = req.NewSKU
-	}
-	if skuCode == "" && req.PurchaseSKU != "" && !isBatchMultiple {
-		skuCode = req.PurchaseSKU
 	}
 
 	traceID := c.GetString("trace_id")
@@ -750,7 +720,7 @@ func (h *TaskHandler) Create(c *gin.Context) {
 		} else {
 			selectionValidationBranch = "source_mode_non_existing_without_product_selection"
 		}
-		// Do not pass synthesized selection from product_id/sku_code to service for new_product/purchase_task.
+		// Do not pass synthesized selection from product_id/sku_code to service for new-product tasks.
 		// Skip bindCreateTaskERPProductID and pass nil.
 	} else {
 		if hasEffectiveProductSelection {
@@ -813,14 +783,6 @@ func (h *TaskHandler) Create(c *gin.Context) {
 		designerID = req.AssigneeID
 	}
 
-	isOutsource := false
-	if req.IsOutsource != nil {
-		isOutsource = *req.IsOutsource
-	}
-	if req.NeedOutsource != nil {
-		isOutsource = isOutsource || *req.NeedOutsource
-	}
-
 	if req.hasRawReferenceImagesField() {
 		respondError(c, service.RejectReferenceImagesOnTaskCreateForHandler())
 		return
@@ -828,6 +790,7 @@ func (h *TaskHandler) Create(c *gin.Context) {
 
 	referenceImages := req.ReferenceImages
 	referenceFileRefs := req.ReferenceFileRefs
+	clientCreateID := firstNonEmptyTrimmed(req.ClientCreateID, c.GetHeader("Idempotency-Key"), c.GetHeader("X-Idempotency-Key"))
 
 	demandText := req.DemandText
 	if demandText == "" && req.ChangeRequest != "" {
@@ -839,7 +802,7 @@ func (h *TaskHandler) Create(c *gin.Context) {
 
 	params := service.CreateTaskParams{
 		SourceMode:              domain.TaskSourceMode(sourceMode),
-		BusinessLane:            domain.TaskBusinessLane(firstNonEmptyTrimmed(req.BusinessLane, req.WorkflowLane)),
+		BusinessLane:            domain.TaskBusinessLane(strings.TrimSpace(req.BusinessLane)),
 		ProductID:               req.ProductID.LocalID(),
 		SKUCode:                 skuCode,
 		ProductNameSnapshot:     productName,
@@ -850,11 +813,12 @@ func (h *TaskHandler) Create(c *gin.Context) {
 		OperatorGroupID:         req.OperatorGroupID,
 		OwnerTeam:               req.OwnerTeam,
 		OwnerDepartment:         req.OwnerDepartment,
+		OwnerDepartmentID:       req.OwnerDepartmentID,
 		OwnerOrgTeam:            req.OwnerOrgTeam,
+		OwnerTeamID:             req.OwnerTeamID,
 		DesignerID:              designerID,
 		Priority:                domain.TaskPriority(priority),
 		DeadlineAt:              deadlineAt,
-		IsOutsource:             isOutsource,
 		CustomizationRequired:   req.CustomizationRequired != nil && *req.CustomizationRequired,
 		CustomizationSourceType: domain.CustomizationSourceType(strings.TrimSpace(req.CustomizationSourceType)),
 		ReferenceImagesProvided: req.hasRawReferenceImagesField(),
@@ -866,27 +830,32 @@ func (h *TaskHandler) Create(c *gin.Context) {
 		Remark:                  req.Remark,
 		Note:                    req.Note,
 
-		ChangeRequest:       req.ChangeRequest,
-		DesignRequirement:   req.DesignRequirement,
-		CategoryCode:        req.CategoryCode,
-		ProductIID:          firstNonEmptyTrimmed(req.IID, req.ProductIID),
-		MaterialMode:        req.MaterialMode,
-		Material:            req.Material,
-		MaterialOther:       req.MaterialOther,
-		ProductShortName:    req.ProductShortName,
-		CostPriceMode:       req.CostPriceMode,
-		CostPrice:           req.CostPrice,
-		Quantity:            req.Quantity,
-		BaseSalePrice:       req.BaseSalePrice,
-		ReferenceLink:       req.ReferenceLink,
-		PurchaseSKU:         req.PurchaseSKU,
-		ProductChannel:      req.ProductChannel,
-		BatchSKUMode:        req.BatchSKUMode,
-		SKUCodeType:         domain.TaskSKUCodeType(strings.TrimSpace(req.SKUCodeType)),
-		TopLevelNewSKU:      req.NewSKU,
-		TopLevelPurchaseSKU: req.PurchaseSKU,
-		SyncERPOnCreate:     req.SyncERPOnCreate != nil && *req.SyncERPOnCreate,
-		SyncERPOnCreateSet:  req.SyncERPOnCreate != nil,
+		ChangeRequest:      req.ChangeRequest,
+		DesignRequirement:  req.DesignRequirement,
+		SetModeHint:        req.SetModeHint,
+		CategoryCode:       req.CategoryCode,
+		ProductIID:         firstNonEmptyTrimmed(req.IID, req.ProductIID),
+		MaterialMode:       req.MaterialMode,
+		Material:           req.Material,
+		MaterialOther:      req.MaterialOther,
+		ProductShortName:   req.ProductShortName,
+		CostPriceMode:      req.CostPriceMode,
+		CostPrice:          req.CostPrice,
+		Quantity:           req.Quantity,
+		BaseSalePrice:      req.BaseSalePrice,
+		Width:              req.Width,
+		Height:             req.Height,
+		Area:               req.Area,
+		CostInput:          req.CostInput,
+		CraftText:          req.CraftText,
+		Process:            req.Process,
+		ReferenceLink:      req.ReferenceLink,
+		BatchSKUMode:       req.BatchSKUMode,
+		SKUCodeType:        domain.TaskSKUCodeType(strings.TrimSpace(req.SKUCodeType)),
+		TopLevelNewSKU:     req.NewSKU,
+		SyncERPOnCreate:    req.SyncERPOnCreate != nil && *req.SyncERPOnCreate,
+		SyncERPOnCreateSet: req.SyncERPOnCreate != nil,
+		ClientCreateID:     clientCreateID,
 	}
 	if len(req.RetouchRequirements) > 0 {
 		params.RetouchRequirements = make([]domain.CreateRetouchRequirementItem, 0, len(req.RetouchRequirements))
@@ -910,8 +879,8 @@ func (h *TaskHandler) Create(c *gin.Context) {
 				ProductIID:        firstNonEmptyTrimmed(item.IID, item.ProductIID),
 				MaterialMode:      item.MaterialMode,
 				DesignRequirement: item.DesignRequirement,
+				SetModeHint:       item.SetModeHint,
 				NewSKU:            item.NewSKU,
-				PurchaseSKU:       item.PurchaseSKU,
 				SKUCodeType:       domain.TaskSKUCodeType(strings.TrimSpace(item.SKUCodeType)),
 				CostPriceMode:     item.CostPriceMode,
 				CostPrice:         item.CostPrice,
@@ -952,7 +921,7 @@ func (h *TaskHandler) PrepareProductCodes(c *gin.Context) {
 
 	params := service.PrepareTaskProductCodesParams{
 		TaskType:     domain.TaskType(strings.TrimSpace(req.TaskType)),
-		BusinessLane: domain.TaskBusinessLane(firstNonEmptyTrimmed(req.BusinessLane, req.WorkflowLane)),
+		BusinessLane: domain.TaskBusinessLane(strings.TrimSpace(req.BusinessLane)),
 		CategoryCode: strings.TrimSpace(req.CategoryCode),
 		SKUCodeType:  domain.TaskSKUCodeType(strings.TrimSpace(req.SKUCodeType)),
 		Count:        req.Count,
@@ -988,7 +957,40 @@ func (h *TaskHandler) List(c *gin.Context) {
 		respondError(c, appErr)
 		return
 	}
+	actor := requestActor(c)
+	for _, task := range tasks {
+		if task == nil {
+			continue
+		}
+		task.WorkflowContractVersion = 2
+		task.AllowedActions = v8AllowedTaskActions(actor, task.TaskType, task.TaskStatus, domain.TaskAccessSubject{
+			TaskID: task.ID, CreatorID: task.CreatorID, RequesterID: task.RequesterID,
+			DesignerID: task.DesignerID, CurrentHandlerID: task.CurrentHandlerID, PendingAuditHandover: task.AuditState == domain.TaskAuditHandover,
+			OwnerDepartmentID: task.OwnerDepartmentID, OwnerTeamID: task.OwnerTeamID,
+		})
+	}
 	respondOKWithPagination(c, tasks, pagination)
+}
+
+func (h *TaskHandler) NodeCounts(c *gin.Context) {
+	filter, appErr := parseTaskFilterQuery(c)
+	if appErr != nil {
+		respondError(c, appErr)
+		return
+	}
+	provider, ok := h.svc.(interface {
+		TaskNodeCounts(context.Context, service.TaskFilter) (map[string]int64, *domain.AppError)
+	})
+	if !ok {
+		respondError(c, domain.NewAppError(domain.ErrCodeInternalError, "task node counts unavailable", nil))
+		return
+	}
+	counts, appErr := provider.TaskNodeCounts(c.Request.Context(), filter)
+	if appErr != nil {
+		respondError(c, appErr)
+		return
+	}
+	respondOK(c, counts)
 }
 
 // FilterOptions handles GET /v1/tasks/filter-options
@@ -1020,7 +1022,126 @@ func (h *TaskHandler) GetByID(c *gin.Context) {
 		respondError(c, appErr)
 		return
 	}
+	task.WorkflowContractVersion = 2
+	task.AllowedActions = v8AllowedTaskActions(requestActor(c), task.TaskType, task.TaskStatus, task.AccessSubject())
 	respondOK(c, task)
+}
+
+// v8ActorMayClaimTask mirrors task_pool.authorizeModuleClaim: an unclaimed task
+// in a claimable state can be picked up by anyone holding scoped
+// task.upload_source. The scope check runs against a prospective subject where
+// the actor is the handler, so a self-scoped designer can still claim from the
+// pool exactly like the claim endpoint allows.
+func v8ActorMayClaimTask(actor domain.RequestActor, taskType domain.TaskType, status domain.TaskStatus, subject domain.TaskAccessSubject) bool {
+	if !taskType.RequiresDesign() {
+		return false
+	}
+	if status != domain.TaskStatusPendingAssign && status != domain.TaskStatusInProgress {
+		return false
+	}
+	if subject.DesignerID != nil && *subject.DesignerID > 0 {
+		return false
+	}
+	if subject.CurrentHandlerID != nil && *subject.CurrentHandlerID > 0 {
+		return false
+	}
+	prospective := subject
+	prospective.CurrentHandlerID = &actor.ID
+	return domain.EffectiveAccessAllowsTask(actor, domain.PermissionTaskUploadSource, prospective)
+}
+
+func v8AllowedTaskActions(actor domain.RequestActor, taskType domain.TaskType, status domain.TaskStatus, subject domain.TaskAccessSubject) []string {
+	actions := make([]string, 0, 9)
+	subject.TaskType = taskType
+	activeTask := status != domain.TaskStatusCompleted && status != domain.TaskStatusArchived && status != domain.TaskStatusCancelled
+	if task_cancel.CanTerminate(actor, subject, status) {
+		actions = append(actions, "task.terminate")
+	}
+	creatorMayEdit := actor.ID == subject.CreatorID &&
+		domain.EffectiveAccessAllowsTask(actor, domain.PermissionTaskCreate, subject)
+	// actor.Permissions 是 effective 权限的扁平投影，但只有中间件填过它才非空；
+	// 这里同时认两者，避免编辑能力依赖调用方是否投影过这份列表。
+	mayCreateTasks := domain.ActorHasPermission(actor, domain.PermissionTaskCreate) ||
+		(actor.EffectiveAccess != nil && actor.EffectiveAccess.Has(domain.PermissionTaskCreate))
+	managerMayEdit := mayCreateTasks &&
+		(domain.EffectiveAccessAllowsTask(actor, domain.PermissionTaskAssign, subject) ||
+			domain.EffectiveAccessAllowsTask(actor, domain.PermissionTaskReassign, subject))
+	if activeTask && (creatorMayEdit || managerMayEdit || domain.EffectiveAccessAllowsTask(actor, domain.PermissionCatalogManage, subject)) {
+		actions = append(actions, "task.business_info.edit")
+	}
+	if taskType == domain.TaskTypeSKUPlanning {
+		if domain.EffectiveAccessAllowsTask(actor, domain.PermissionPlanningSKUEdit, subject) {
+			actions = append(actions, "planning_sku.edit")
+		}
+		if domain.EffectiveAccessAllowsTask(actor, domain.PermissionPlanningSKUExport, subject) {
+			actions = append(actions, "planning_sku.export")
+		}
+		if domain.EffectiveAccessAllowsTask(actor, domain.PermissionPlanningSKURetry, subject) {
+			actions = append(actions, "planning_sku.erp_retry")
+		}
+		if domain.EffectiveAccessAllowsTask(actor, domain.PermissionPlanningSKUSync, subject) {
+			actions = append(actions, "planning_sku.erp_sync")
+		}
+		return actions
+	}
+	// 谁能改业务信息，谁就该能补参考图：此前管理者能编辑文字却不能补图，
+	// 运营在他人任务上只能看到一半的编辑能力。
+	businessEditorMayAppendReference := creatorMayEdit || managerMayEdit
+	assetManagerMayAppendReference := domain.EffectiveAccessAllowsTask(actor, domain.PermissionAssetManage, subject)
+	if (status == domain.TaskStatusDraft || status == domain.TaskStatusPendingAssign || status == domain.TaskStatusAssigned ||
+		status == domain.TaskStatusInProgress || status == domain.TaskStatusPendingAudit) &&
+		(businessEditorMayAppendReference || assetManagerMayAppendReference) {
+		actions = append(actions, "task.reference.append")
+	}
+	if status == domain.TaskStatusPendingAssign &&
+		domain.EffectiveAccessAllowsTask(actor, domain.PermissionTaskAssign, subject) {
+		actions = append(actions, "task.assign")
+	}
+	if status == domain.TaskStatusInProgress &&
+		domain.EffectiveAccessAllowsTaskReassign(actor, subject) {
+		actions = append(actions, "task.assign")
+	}
+	if status == domain.TaskStatusInProgress &&
+		v8ActorIsCurrentTaskHandler(actor.ID, subject) &&
+		domain.EffectiveAccessAllowsTask(actor, domain.PermissionTaskUploadSource, subject) {
+		actions = append(actions, "task.design.submit")
+	}
+	// 自接单是设计能力，不是管理能力。任务中心此前拿 task.assign 当接单开关，
+	// 结果纯设计师看不到按钮，而兼任设计角色的运营反而看得到。
+	if v8ActorMayClaimTask(actor, taskType, status, subject) {
+		actions = append(actions, "task.claim")
+	}
+	if status == domain.TaskStatusPendingAudit {
+		if domain.CanManageAuditOwner(actor, subject) {
+			actions = append(actions, "task.audit.manage_owner")
+		}
+		if domain.EffectiveAccessAllowsTask(actor, domain.PermissionTaskAudit, subject) {
+			if !subject.PendingAuditHandover && (subject.CurrentHandlerID == nil || *subject.CurrentHandlerID <= 0) {
+				actions = append(actions, "task.audit.claim")
+			} else if domain.OwnsAudit(actor.ID, subject.CurrentHandlerID) {
+				actions = append(actions, "task.audit.approve", "task.audit.return_to_design", "task.audit.release")
+			}
+		}
+	}
+	if status == domain.TaskStatusPendingAudit && domain.EffectiveAccessAllowsTask(actor, domain.PermissionTaskAuditHandover, subject) {
+		if subject.CurrentHandlerID != nil && *subject.CurrentHandlerID == actor.ID {
+			actions = append(actions, "task.audit.handover")
+		}
+	}
+	if status == domain.TaskStatusCompleted && domain.EffectiveAccessAllowsTask(actor, domain.PermissionTaskReopen, subject) {
+		actions = append(actions, "task.reopen")
+	}
+	return actions
+}
+
+func v8ActorIsCurrentTaskHandler(actorID int64, subject domain.TaskAccessSubject) bool {
+	if actorID <= 0 {
+		return false
+	}
+	if subject.CurrentHandlerID != nil && *subject.CurrentHandlerID > 0 {
+		return *subject.CurrentHandlerID == actorID
+	}
+	return subject.DesignerID != nil && *subject.DesignerID > 0 && *subject.DesignerID == actorID
 }
 
 // UpdateBusinessInfo handles PATCH /v1/tasks/:id/business-info
@@ -1071,6 +1192,7 @@ func (h *TaskHandler) UpdateBusinessInfo(c *gin.Context) {
 	updateParams := base
 	updateParams.TaskID = taskID
 	updateParams.OperatorID = operatorID
+	updateParams.GovernedFieldsRequested = businessInfoGovernedFieldsRequested(c)
 	if productName := firstNonEmptyTrimmed(req.ProductName, req.ProductNameSnapshot); productName != "" {
 		updateParams.ProductName = productName
 	}
@@ -1122,6 +1244,13 @@ func (h *TaskHandler) UpdateBusinessInfo(c *gin.Context) {
 	}
 	if strings.TrimSpace(req.DesignRequirement) != "" {
 		updateParams.DesignRequirement = req.DesignRequirement
+	}
+	if req.Note != nil {
+		updateParams.Note = *req.Note
+		updateParams.NoteSet = true
+	} else if req.OperationNote != nil {
+		updateParams.Note = *req.OperationNote
+		updateParams.NoteSet = true
 	}
 	if req.CostPrice != nil {
 		updateParams.CostPrice = req.CostPrice
@@ -1206,6 +1335,36 @@ func parseBusinessInfoDeadline(c *gin.Context) (*time.Time, bool, *domain.AppErr
 	return nil, false, nil
 }
 
+func businessInfoGovernedFieldsRequested(c *gin.Context) bool {
+	rawBodyValue, ok := c.Get(gin.BodyBytesKey)
+	if !ok {
+		return false
+	}
+	rawBody, ok := rawBodyValue.([]byte)
+	if !ok || len(rawBody) == 0 {
+		return false
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(rawBody, &fields); err != nil {
+		return false
+	}
+	for _, name := range []string{
+		"cost_price",
+		"cost_rule_id",
+		"cost_rule_name",
+		"cost_rule_source",
+		"manual_cost_override",
+		"manual_cost_override_reason",
+		"trigger_filing",
+		"filed_at",
+	} {
+		if _, exists := fields[name]; exists {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *TaskHandler) GetFilingStatus(c *gin.Context) {
 	taskID, err := parseID(c)
 	if err != nil {
@@ -1248,342 +1407,6 @@ func (h *TaskHandler) RetryFiling(c *gin.Context) {
 	respondOK(c, view)
 }
 
-// UpdateProcurement handles PATCH /v1/tasks/:id/procurement
-func (h *TaskHandler) UpdateProcurement(c *gin.Context) {
-	taskID, err := parseID(c)
-	if err != nil {
-		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "invalid task id", nil))
-		return
-	}
-
-	var req updateTaskProcurementReq
-	if err := c.ShouldBindJSON(&req); err != nil {
-		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, err.Error(), nil))
-		return
-	}
-
-	var expectedDeliveryAt *time.Time
-	if req.ExpectedDeliveryAt != nil && *req.ExpectedDeliveryAt != "" {
-		t, err := time.Parse(time.RFC3339, *req.ExpectedDeliveryAt)
-		if err != nil {
-			respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "expected_delivery_at must be RFC3339", nil))
-			return
-		}
-		expectedDeliveryAt = &t
-	}
-
-	operatorID, appErr := actorIDOrRequestValue(c, req.OperatorID, "operator_id")
-	if appErr != nil {
-		respondError(c, appErr)
-		return
-	}
-
-	record, appErr := h.svc.UpdateProcurement(c.Request.Context(), service.UpdateTaskProcurementParams{
-		TaskID:             taskID,
-		OperatorID:         operatorID,
-		Status:             domain.ProcurementStatus(req.Status),
-		ProcurementPrice:   req.ProcurementPrice,
-		Quantity:           req.Quantity,
-		SupplierName:       req.SupplierName,
-		PurchaseRemark:     req.PurchaseRemark,
-		ExpectedDeliveryAt: expectedDeliveryAt,
-		Remark:             req.Remark,
-	})
-	if appErr != nil {
-		respondError(c, appErr)
-		return
-	}
-	respondOK(c, record)
-}
-
-// AdvanceProcurement handles POST /v1/tasks/:id/procurement/advance
-func (h *TaskHandler) AdvanceProcurement(c *gin.Context) {
-	taskID, err := parseID(c)
-	if err != nil {
-		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "invalid task id", nil))
-		return
-	}
-
-	var req advanceTaskProcurementReq
-	if err := c.ShouldBindJSON(&req); err != nil {
-		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, err.Error(), nil))
-		return
-	}
-
-	operatorID, appErr := actorIDOrRequestValue(c, req.OperatorID, "operator_id")
-	if appErr != nil {
-		respondError(c, appErr)
-		return
-	}
-
-	record, appErr := h.svc.AdvanceProcurement(c.Request.Context(), service.AdvanceTaskProcurementParams{
-		TaskID:     taskID,
-		OperatorID: operatorID,
-		Action:     domain.ProcurementAction(req.Action),
-		Remark:     req.Remark,
-	})
-	if appErr != nil {
-		respondError(c, appErr)
-		return
-	}
-	respondOK(c, record)
-}
-
-// PrepareWarehouse handles POST /v1/tasks/:id/warehouse/prepare
-func (h *TaskHandler) PrepareWarehouse(c *gin.Context) {
-	taskID, err := parseID(c)
-	if err != nil {
-		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "invalid task id", nil))
-		return
-	}
-
-	var req prepareWarehouseReq
-	if err := c.ShouldBindJSON(&req); err != nil {
-		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, err.Error(), nil))
-		return
-	}
-
-	operatorID, appErr := actorIDOrRequestValue(c, req.OperatorID, "operator_id")
-	if appErr != nil {
-		respondError(c, appErr)
-		return
-	}
-
-	task, appErr := h.svc.PrepareWarehouse(c.Request.Context(), service.PrepareTaskForWarehouseParams{
-		TaskID:     taskID,
-		OperatorID: operatorID,
-		Remark:     req.Remark,
-	})
-	if appErr != nil {
-		respondError(c, appErr)
-		return
-	}
-	respondOK(c, task)
-}
-
-// Close handles POST /v1/tasks/:id/close
-func (h *TaskHandler) Close(c *gin.Context) {
-	taskID, err := parseID(c)
-	if err != nil {
-		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "invalid task id", nil))
-		return
-	}
-
-	var req closeTaskReq
-	if err := c.ShouldBindJSON(&req); err != nil {
-		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, err.Error(), nil))
-		return
-	}
-
-	operatorID, appErr := actorIDOrRequestValue(c, req.OperatorID, "operator_id")
-	if appErr != nil {
-		respondError(c, appErr)
-		return
-	}
-
-	task, appErr := h.svc.Close(c.Request.Context(), service.CloseTaskParams{
-		TaskID:     taskID,
-		OperatorID: operatorID,
-		Remark:     req.Remark,
-	})
-	if appErr != nil {
-		respondError(c, appErr)
-		return
-	}
-	respondOK(c, task)
-}
-
-func (h *TaskHandler) SubmitCustomizationReview(c *gin.Context) {
-	taskID, err := parseID(c)
-	if err != nil {
-		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "invalid task id", nil))
-		return
-	}
-	var req submitCustomizationReviewReq
-	if err := c.ShouldBindJSON(&req); err != nil {
-		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, err.Error(), nil))
-		return
-	}
-	reviewerID, appErr := actorIDOrRequestValue(c, req.ReviewerID, "reviewer_id")
-	if appErr != nil {
-		respondError(c, appErr)
-		return
-	}
-	item, appErr := h.svc.SubmitCustomizationReview(c.Request.Context(), service.SubmitCustomizationReviewParams{
-		TaskID:                 taskID,
-		ReviewerID:             reviewerID,
-		SourceAssetID:          req.SourceAssetID,
-		CustomizationLevelCode: strings.TrimSpace(req.CustomizationLevelCode),
-		CustomizationLevelName: strings.TrimSpace(req.CustomizationLevelName),
-		CustomizationPrice:     req.CustomizationPrice,
-		CustomizationWeight:    req.CustomizationWeight,
-		CustomizationNote:      strings.TrimSpace(req.CustomizationNote),
-		Decision:               domain.CustomizationReviewDecision(strings.TrimSpace(req.Decision)),
-	})
-	if appErr != nil {
-		respondError(c, appErr)
-		return
-	}
-	respondOK(c, item)
-}
-
-func (h *TaskHandler) SubmitCustomizationEffectPreview(c *gin.Context) {
-	jobID, err := parseID(c)
-	if err != nil {
-		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "invalid job id", nil))
-		return
-	}
-	var req submitCustomizationEffectPreviewReq
-	if err := c.ShouldBindJSON(&req); err != nil {
-		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, err.Error(), nil))
-		return
-	}
-	operatorID, appErr := actorIDOrRequestValue(c, req.OperatorID, "operator_id")
-	if appErr != nil {
-		respondError(c, appErr)
-		return
-	}
-	item, appErr := h.svc.SubmitCustomizationEffectPreview(c.Request.Context(), service.SubmitCustomizationEffectPreviewParams{
-		JobID:          jobID,
-		OperatorID:     operatorID,
-		OrderNo:        strings.TrimSpace(req.OrderNo),
-		CurrentAssetID: req.CurrentAssetID,
-		DecisionType:   domain.CustomizationJobDecisionType(strings.TrimSpace(req.DecisionType)),
-		Note:           strings.TrimSpace(req.Note),
-	})
-	if appErr != nil {
-		respondError(c, appErr)
-		return
-	}
-	respondOK(c, item)
-}
-
-func (h *TaskHandler) ReviewCustomizationEffect(c *gin.Context) {
-	jobID, err := parseID(c)
-	if err != nil {
-		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "invalid job id", nil))
-		return
-	}
-	var req reviewCustomizationEffectReq
-	if err := c.ShouldBindJSON(&req); err != nil {
-		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, err.Error(), nil))
-		return
-	}
-	reviewerID, appErr := actorIDOrRequestValue(c, req.ReviewerID, "reviewer_id")
-	if appErr != nil {
-		respondError(c, appErr)
-		return
-	}
-	item, appErr := h.svc.ReviewCustomizationEffect(c.Request.Context(), service.ReviewCustomizationEffectParams{
-		JobID:                  jobID,
-		ReviewerID:             reviewerID,
-		Decision:               domain.CustomizationReviewDecision(strings.TrimSpace(req.Decision)),
-		CurrentAssetID:         req.CurrentAssetID,
-		CustomizationLevelCode: strings.TrimSpace(req.CustomizationLevelCode),
-		CustomizationLevelName: strings.TrimSpace(req.CustomizationLevelName),
-		CustomizationPrice:     req.CustomizationPrice,
-		CustomizationWeight:    req.CustomizationWeight,
-		CustomizationNote:      strings.TrimSpace(req.CustomizationNote),
-	})
-	if appErr != nil {
-		respondError(c, appErr)
-		return
-	}
-	respondOK(c, item)
-}
-
-func (h *TaskHandler) TransferCustomizationProduction(c *gin.Context) {
-	jobID, err := parseID(c)
-	if err != nil {
-		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "invalid job id", nil))
-		return
-	}
-	var req transferCustomizationProductionReq
-	if err := c.ShouldBindJSON(&req); err != nil {
-		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, err.Error(), nil))
-		return
-	}
-	operatorID, appErr := actorIDOrRequestValue(c, req.OperatorID, "operator_id")
-	if appErr != nil {
-		respondError(c, appErr)
-		return
-	}
-	item, appErr := h.svc.TransferCustomizationProduction(c.Request.Context(), service.TransferCustomizationProductionParams{
-		JobID:             jobID,
-		OperatorID:        operatorID,
-		CurrentAssetID:    req.CurrentAssetID,
-		TransferChannel:   strings.TrimSpace(req.TransferChannel),
-		TransferReference: strings.TrimSpace(req.TransferReference),
-		Note:              strings.TrimSpace(req.Note),
-	})
-	if appErr != nil {
-		respondError(c, appErr)
-		return
-	}
-	respondOK(c, item)
-}
-
-func (h *TaskHandler) ListCustomizationJobs(c *gin.Context) {
-	filter := service.CustomizationJobFilter{}
-	if raw := strings.TrimSpace(c.Query("task_id")); raw != "" {
-		taskID, err := parseInt64(raw)
-		if err != nil {
-			respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "task_id must be an integer", nil))
-			return
-		}
-		filter.TaskID = &taskID
-	}
-	if raw := strings.TrimSpace(c.Query("status")); raw != "" {
-		status := domain.CustomizationJobStatus(raw)
-		filter.Status = &status
-	}
-	if raw := strings.TrimSpace(c.Query("operator_id")); raw != "" {
-		operatorID, err := parseInt64(raw)
-		if err != nil {
-			respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "operator_id must be an integer", nil))
-			return
-		}
-		filter.OperatorID = &operatorID
-	}
-	if raw := strings.TrimSpace(c.Query("page")); raw != "" {
-		page, err := parseInt(raw)
-		if err != nil {
-			respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "page must be an integer", nil))
-			return
-		}
-		filter.Page = page
-	}
-	if raw := strings.TrimSpace(c.Query("page_size")); raw != "" {
-		pageSize, err := parseInt(raw)
-		if err != nil {
-			respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "page_size must be an integer", nil))
-			return
-		}
-		filter.PageSize = pageSize
-	}
-	items, pagination, appErr := h.svc.ListCustomizationJobs(c.Request.Context(), filter)
-	if appErr != nil {
-		respondError(c, appErr)
-		return
-	}
-	respondOKWithPagination(c, items, pagination)
-}
-
-func (h *TaskHandler) GetCustomizationJob(c *gin.Context) {
-	id, err := parseID(c)
-	if err != nil {
-		respondError(c, domain.NewAppError(domain.ErrCodeInvalidRequest, "invalid job id", nil))
-		return
-	}
-	item, appErr := h.svc.GetCustomizationJob(c.Request.Context(), id)
-	if appErr != nil {
-		respondError(c, appErr)
-		return
-	}
-	respondOK(c, item)
-}
-
-// GetProductInfo handles GET /v1/tasks/:id/product-info
 func (h *TaskHandler) GetProductInfo(c *gin.Context) {
 	taskID, err := parseID(c)
 	if err != nil {
@@ -1797,6 +1620,7 @@ func (h *TaskHandler) PatchCostInfo(c *gin.Context) {
 		return
 	}
 	params := buildBusinessInfoUpdateParamsFromAggregate(taskID, operatorID, aggregate)
+	params.CostOnly = true
 	if req.CostPrice != nil {
 		params.CostPrice = req.CostPrice
 		params.CostPriceSet = true
@@ -1867,6 +1691,7 @@ func (h *TaskHandler) PatchSKUItemInfo(c *gin.Context) {
 		remark = strings.TrimSpace(*req.Remark)
 	}
 	updated, appErr := updater.UpdateSKUItemInfo(c.Request.Context(), service.UpdateTaskSKUItemInfoParams{
+		CostInput:            req.CostInput,
 		TaskID:               taskID,
 		SKUItemID:            skuItemID,
 		OperatorID:           operatorID,
@@ -1933,6 +1758,7 @@ func (h *TaskHandler) PatchSKUItemCostInfo(c *gin.Context) {
 		remark = strings.TrimSpace(*req.Remark)
 	}
 	updated, appErr := updater.UpdateSKUItemCostInfo(c.Request.Context(), service.UpdateTaskSKUItemCostInfoParams{
+		SyncBaseline:             req.SyncBaseline,
 		TaskID:                   taskID,
 		SKUItemID:                skuItemID,
 		OperatorID:               operatorID,
@@ -1946,6 +1772,32 @@ func (h *TaskHandler) PatchSKUItemCostInfo(c *gin.Context) {
 		return
 	}
 	respondOK(c, updated)
+}
+
+func (h *TaskHandler) GetSKUCostSync(c *gin.Context) {
+	taskID, err := parseID(c)
+	if err != nil {
+		respondError(c, domain.ErrNotFound)
+		return
+	}
+	itemID, err := parseInt64(c.Param("sku_item_id"))
+	if err != nil || itemID <= 0 {
+		respondError(c, domain.ErrNotFound)
+		return
+	}
+	svc, ok := h.svc.(interface {
+		GetSKUCostSync(context.Context, int64, int64, bool) (*domain.TaskCostSyncView, *domain.AppError)
+	})
+	if !ok {
+		respondError(c, domain.NewAppError(domain.ErrCodeInternalError, "成本同步服务未配置", nil))
+		return
+	}
+	v, appErr := svc.GetSKUCostSync(c.Request.Context(), taskID, itemID, c.Query("refresh") == "true")
+	if appErr != nil {
+		respondError(c, appErr)
+		return
+	}
+	respondOK(c, domain.TaskCostSyncView{State: v.State, Baseline: v.Baseline, ERPAvailable: v.ERPAvailable, Message: v.Message})
 }
 
 // PreviewCostQuote handles POST /v1/tasks/:id/cost-quote/preview
@@ -1996,8 +1848,8 @@ func (h *TaskHandler) PreviewCostQuote(c *gin.Context) {
 	previewReq := domain.CostRulePreviewRequest{
 		CategoryID:   firstInt64(req.CategoryID, detail.CategoryID),
 		CategoryCode: categoryCode,
-		Width:        firstFloat64(req.Width, detail.Width),
-		Height:       firstFloat64(req.Height, detail.Height),
+		Width:        taskCostCentimetersToMeters(firstFloat64(req.Width, detail.Width)),
+		Height:       taskCostCentimetersToMeters(firstFloat64(req.Height, detail.Height)),
 		Area:         firstFloat64(req.Area, detail.Area),
 		Quantity:     firstInt64(req.Quantity, detail.Quantity),
 		Process:      process,
@@ -2013,6 +1865,14 @@ func (h *TaskHandler) PreviewCostQuote(c *gin.Context) {
 		return
 	}
 	respondOK(c, result)
+}
+
+func taskCostCentimetersToMeters(value *float64) *float64 {
+	if value == nil {
+		return nil
+	}
+	converted := *value / 100
+	return &converted
 }
 
 func (h *TaskHandler) loadTaskAggregate(c *gin.Context, taskID int64) (*domain.TaskDetailAggregate, *domain.AppError) {

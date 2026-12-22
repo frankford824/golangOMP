@@ -7,9 +7,7 @@
     <div v-else-if="error" class="risk-error">
       <p>{{ error }}</p>
     </div>
-    <div v-else-if="!items.length" class="risk-empty">
-      <p>暂无风险项</p>
-    </div>
+    <OAEmpty v-else-if="!items.length" title="暂无风险项" kind="inbox" />
     <template v-else>
       <ul class="risk-list">
         <li
@@ -44,10 +42,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import BaseButton from '@/components/base/BaseButton.vue'
 import type { RiskItem } from '@/types/dashboard'
 import StatusSkeleton from '@/components/common/StatusSkeleton.vue'
+import OAEmpty from '@/oa/components/OAEmpty.vue'
 import { useRouter } from 'vue-router'
 
 const props = defineProps<{
@@ -71,13 +70,6 @@ const displayItems = computed(() => {
   }
   return props.items.slice(0, RISK_LIST_LIMIT)
 })
-
-watch(
-  () => props.items,
-  () => {
-    expanded.value = false
-  },
-)
 
 function isNavigable(item: RiskItem): boolean {
   if (item.route) return true
@@ -104,26 +96,25 @@ function onSelect(item: RiskItem) {
 .risk-card {
   display: flex;
   flex-direction: column;
-  background: #fff;
-  border: 1px solid rgb(226 232 240 / 0.95);
+  background: rgb(var(--yb-surface));
+  border: 1px solid rgb(var(--yb-border-slate) / 0.95);
   border-radius: 0.75rem;
   padding: 1.25rem;
   box-shadow:
-    0 1px 2px rgba(15, 23, 42, 0.05),
-    0 0 0 1px rgba(15, 23, 42, 0.04);
+    0 1px 2px rgb(var(--yb-shadow) / 0.05),
+    0 0 0 1px rgb(var(--yb-shadow) / 0.04);
 }
 .risk-title {
   margin: 0 0 0.75rem;
   font-size: 0.9375rem;
   font-weight: 600;
-  color: #0f172a;
+  color: rgb(var(--yb-text-navy));
 }
 .risk-loading,
-.risk-error,
-.risk-empty {
+.risk-error {
   padding: 0.5rem 0;
   font-size: 0.875rem;
-  color: #64748b;
+  color: rgb(var(--yb-text-muted-strong));
 }
 .risk-list {
   list-style: none;
@@ -143,7 +134,7 @@ function onSelect(item: RiskItem) {
   cursor: pointer;
 }
 .risk-item.navigable:hover {
-  background: #f8fafc;
+  background: rgb(var(--yb-surface-subtle));
 }
 .risk-dot {
   width: 6px;
@@ -152,24 +143,24 @@ function onSelect(item: RiskItem) {
   flex-shrink: 0;
 }
 .risk-item.high .risk-dot {
-  background: #dc2626;
+  background: rgb(var(--yb-danger));
 }
 .risk-item.medium .risk-dot {
-  background: #f59e0b;
+  background: rgb(var(--yb-warning-accent));
 }
 .risk-item.low .risk-dot {
-  background: #10b981;
+  background: rgb(var(--yb-success-emerald-bright));
 }
 .risk-message {
   flex: 1;
-  color: #0f172a;
+  color: rgb(var(--yb-text-navy));
 }
 .risk-ref {
   font-size: 0.75rem;
-  color: #64748b;
+  color: rgb(var(--yb-text-muted-strong));
 }
 .risk-ref--link {
-  color: rgb(16 185 129);
+  color: rgb(var(--yb-success-emerald-bright));
 }
 .risk-footer {
   display: flex;

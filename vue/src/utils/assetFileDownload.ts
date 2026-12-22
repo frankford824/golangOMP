@@ -1,14 +1,14 @@
+import { beginUsageOperation } from '@/shared/telemetry/usage'
 /**
  * Single-file download with original upload filename.
  * Reuses naming sanitization aligned with batch zip downloads.
  */
-import { fetchAssetDownloadMetaResolved } from '@/domain/asset-access'
-import { isSameOriginPreviewUrl } from '@/domain/asset-preview-image'
-import http from '@/services/http'
+import { fetchAssetDownloadMetaResolved, fetchTaskAssetDownloadMetaResolved } from '@/domain/asset-access'
 import { sanitizeZipEntryName } from '@/utils/batchZipDownload'
 
 export interface DownloadAssetFileOptions {
   assetId?: string
+  taskAssetId?: string
   downloadUrl?: string
   /** reference_file_refs.filename or source original_filename */
   preferredFilename?: string
@@ -52,57 +52,45 @@ export function resolveAssetSaveFilename(preferredFilename: string, metaFilename
   return 'download'
 }
 
-export function triggerBrowserFileDownload(blob: Blob, filename: string) {
-  const objectURL = URL.createObjectURL(blob)
+export function triggerBrowserURLDownload(downloadUrl: string, filename: string, signal?: AbortSignal) {
+  if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError')
+  const parsed = new URL(downloadUrl, window.location.origin)
+  if (!['http:', 'https:', 'blob:'].includes(parsed.protocol)) throw new Error('下载地址协议无效')
   const link = document.createElement('a')
-  link.href = objectURL
+  link.href = downloadUrl
   link.download = filename
   link.rel = 'noopener'
   document.body.appendChild(link)
   link.click()
   link.remove()
-  window.setTimeout(() => URL.revokeObjectURL(objectURL), 1000)
-}
-
-async function fetchBlobFromUrl(downloadUrl: string, signal?: AbortSignal): Promise<Blob> {
-  if (isSameOriginPreviewUrl(downloadUrl)) {
-    const response = await http.get<Blob>(downloadUrl, { responseType: 'blob', signal })
-    const blob = response.data
-    if (!(blob instanceof Blob)) {
-      throw new Error('下载失败')
-    }
-    return blob
-  }
-  const response = await fetch(downloadUrl, { credentials: 'omit', mode: 'cors', signal })
-  if (!response.ok) {
-    throw new Error(`下载失败（HTTP ${response.status}）`)
-  }
-  return response.blob()
 }
 
 /**
  * Download one file (no zip). Prefer GET /v1/assets/{id}/download for canonical filename + URL.
  */
-export async function downloadAssetFileWithOriginalFilename(
+async function downloadAssetFileWithOriginalFilenameInternal(
   options: DownloadAssetFileOptions,
 ): Promise<DownloadAssetFileResult> {
   const numericAssetId = parseNumericAssetId(options.assetId)
+  const externalAssetId = /^(ext-|external:)\d+$/.test(String(options.assetId || '').trim()) ? String(options.assetId).trim() : undefined
+  const numericTaskAssetId = parseNumericAssetId(options.taskAssetId)
   const preferredFilename = String(options.preferredFilename ?? '').trim()
   const fallbackUrl = String(options.downloadUrl ?? '').trim()
 
-  if (numericAssetId) {
-    const meta = await fetchAssetDownloadMetaResolved(numericAssetId, options.signal)
+  if (numericTaskAssetId || numericAssetId || externalAssetId) {
+    const meta = numericTaskAssetId
+      ? await fetchTaskAssetDownloadMetaResolved(numericTaskAssetId, options.signal)
+      : await fetchAssetDownloadMetaResolved(numericAssetId || externalAssetId!, options.signal)
     if (meta.status === 'not_found') return { ok: false, message: '资源不存在' }
     if (meta.status === 'forbidden') return { ok: false, message: '无权限下载该资源' }
     if (meta.status !== 'ok' || !meta.downloadUrl) {
-      if (!fallbackUrl) {
-        return { ok: false, message: meta.message ?? '获取下载地址失败' }
-      }
+      // Canonical permission/source/version failures must never fall through
+      // to an older signed URL retained by a card or historical reference.
+      return { ok: false, message: meta.message ?? '获取下载地址失败' }
     } else {
-      const saveName = resolveAssetSaveFilename(preferredFilename, meta.filename ?? '')
+      const saveName = resolveAssetSaveFilename(meta.filename ?? '', preferredFilename)
       try {
-        const blob = await fetchBlobFromUrl(meta.downloadUrl, options.signal)
-        triggerBrowserFileDownload(blob, saveName)
+        triggerBrowserURLDownload(meta.downloadUrl, saveName, options.signal)
         return { ok: true }
       } catch (err) {
         const msg = err instanceof Error ? err.message : '下载失败'
@@ -125,8 +113,7 @@ export async function downloadAssetFileWithOriginalFilename(
     return { ok: false, message: '无法使用预览文件代替原始素材，请刷新页面后重试' }
   }
   try {
-    const blob = await fetchBlobFromUrl(fallbackUrl, options.signal)
-    triggerBrowserFileDownload(blob, saveName)
+    triggerBrowserURLDownload(fallbackUrl, saveName, options.signal)
     return { ok: true }
   } catch (err) {
     const msg = err instanceof Error ? err.message : '下载失败'
@@ -144,5 +131,17 @@ function filenameFromUrl(raw: string): string {
   } catch {
     const clean = trimmed.split('?')[0].split('#')[0]
     return decodeURIComponent(clean.split('/').pop() ?? '')
+  }
+}
+
+export async function downloadAssetFileWithOriginalFilename(options: DownloadAssetFileOptions): Promise<DownloadAssetFileResult> {
+  const finish = beginUsageOperation('download.file')
+  try {
+    const result = await downloadAssetFileWithOriginalFilenameInternal(options)
+    finish(result.ok ? 'handed_off' : options.signal?.aborted ? 'cancelled' : 'failed')
+    return result
+  } catch (error) {
+    finish(options.signal?.aborted ? 'cancelled' : 'failed', error)
+    throw error
   }
 }

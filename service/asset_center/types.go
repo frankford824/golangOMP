@@ -48,11 +48,13 @@ type AssetDetail struct {
 	ArchiveStatus         domain.AssetArchiveStatus        `json:"archive_status,omitempty"`
 	UploadStatus          domain.DesignAssetUploadStatus   `json:"upload_status,omitempty"`
 	CurrentStorageKey     *string                          `json:"storage_key,omitempty"`
+	InternalObjectKey     string                           `json:"-"`
 	FileName              string                           `json:"file_name,omitempty"`
 	OriginalFilename      string                           `json:"original_filename,omitempty"`
 	FileSize              *int64                           `json:"file_size,omitempty"`
 	MimeType              string                           `json:"mime_type,omitempty"`
 	DownloadURL           *string                          `json:"download_url,omitempty"`
+	PreviewURL            *string                          `json:"preview_url,omitempty"`
 	PreviewAvailable      bool                             `json:"preview_available,omitempty"`
 	FlowReviewStatus      domain.TaskAssetFlowReviewStatus `json:"flow_review_status,omitempty"`
 	UsableState           domain.TaskAssetUsableState      `json:"usable_state,omitempty"`
@@ -69,6 +71,7 @@ type AssetDetail struct {
 	PrimarySKUCode        string                           `json:"primary_sku_code,omitempty"`
 	ProductName           string                           `json:"product_name,omitempty"`
 	TaskStatus            domain.TaskStatus                `json:"task_status,omitempty"`
+	BusinessLane          domain.TaskBusinessLane          `json:"business_lane,omitempty"`
 	OwnerTeamCode         string                           `json:"owner_team_code,omitempty"`
 	CreatedBy             int64                            `json:"created_by,omitempty"`
 	CreatedByUsername     string                           `json:"created_by_username,omitempty"`
@@ -76,8 +79,15 @@ type AssetDetail struct {
 	TaskCreatorID         int64                            `json:"task_creator_id,omitempty"`
 	TaskCreatorUsername   string                           `json:"task_creator_username,omitempty"`
 	TaskCreatorName       string                           `json:"task_creator_name,omitempty"`
+	UploadedAt            *time.Time                       `json:"uploaded_at,omitempty"`
+	TaskCreatedAt         *time.Time                       `json:"task_created_at,omitempty"`
 	CreatedAt             time.Time                        `json:"created_at"`
 	UpdatedAt             time.Time                        `json:"updated_at"`
+	ResourceGroupID       int64                            `json:"resource_group_id,omitempty"`
+	FinalizedRevisionID   int64                            `json:"finalized_revision_id,omitempty"`
+	CoverRevisionItemID   int64                            `json:"cover_revision_item_id,omitempty"`
+	ResourceMode          domain.TaskAssetGroupMode        `json:"resource_mode,omitempty"`
+	ResourceItemCount     int                              `json:"resource_item_count,omitempty"`
 	Versions              []AssetVersion                   `json:"versions,omitempty"`
 	ArchivedAt            *time.Time                       `json:"archived_at,omitempty"`
 	ArchivedBy            *Actor                           `json:"archived_by,omitempty"`
@@ -97,4 +107,30 @@ type SearchResult struct {
 	Total int64
 	Page  int
 	Size  int
+}
+
+type MaterialBrowseQuery struct {
+	Path           string
+	Source         domain.AssetResourceSource
+	FormatCategory domain.AssetFormatCategoryFilter
+	BusinessLane   domain.TaskBusinessLane
+	Page           int
+	Size           int
+}
+
+type MaterialFolder struct {
+	Path            string `json:"path"`
+	Name            string `json:"name"`
+	SourceType      string `json:"source_type"`
+	FileCount       int64  `json:"file_count"`
+	DirectFileCount int64  `json:"direct_file_count"`
+}
+
+type MaterialBrowseResult struct {
+	Path    string           `json:"path"`
+	Folders []MaterialFolder `json:"folders"`
+	Files   []*AssetDetail   `json:"files"`
+	Total   int64            `json:"total"`
+	Page    int              `json:"page"`
+	Size    int              `json:"size"`
 }

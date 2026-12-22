@@ -14,43 +14,186 @@ import (
 	"workflow/repo"
 )
 
-func TestBuildTaskListQuerySpecUsesJoinedLatestAssetProjection(t *testing.T) {
+func TestBuildTaskListQuerySpecExcludesRetiredWarehouseProcurementAndFileVersionJoins(t *testing.T) {
 	spec, err := buildTaskListQuerySpec(repo.TaskListFilter{}, nil)
 	if err != nil {
 		t.Fatalf("buildTaskListQuerySpec() error = %v", err)
 	}
 
-	if !strings.Contains(spec.latestAssetExpr, "ELSE la.asset_type") {
-		t.Fatalf("latestAssetExpr = %q, want canonicalized la.asset_type expression", spec.latestAssetExpr)
-	}
-	if !strings.Contains(spec.fromSQL, "LEFT JOIN (") {
-		t.Fatalf("fromSQL missing latest asset join: %s", spec.fromSQL)
-	}
-	if !strings.Contains(spec.fromSQL, "WHEN SUM(CASE WHEN asset_type IN ('delivery'") {
-		t.Fatalf("fromSQL missing delivery-priority asset projection: %s", spec.fromSQL)
-	}
-	if !strings.Contains(spec.fromSQL, "la ON la.task_id = t.id") {
-		t.Fatalf("fromSQL missing latest asset alias join: %s", spec.fromSQL)
+	for _, retiredTable := range []string{"procurement_records", "warehouse_receipts", "task_assets", "design_assets"} {
+		if strings.Contains(spec.fromSQL, retiredTable) || strings.Contains(spec.countFromSQL, retiredTable) {
+			t.Fatalf("task list query must not join retired/file-version table %q: from=%s count=%s", retiredTable, spec.fromSQL, spec.countFromSQL)
+		}
 	}
 }
 
-func TestBuildTaskListQuerySpecWarehouseBlockingUsesJoinedLatestAssetAlias(t *testing.T) {
-	spec, err := buildTaskListQuerySpec(repo.TaskListFilter{
-		TaskQueryFilterDefinition: domain.TaskQueryFilterDefinition{
-			WarehouseBlockingReasonCodes: []domain.WorkflowReasonCode{
-				domain.WorkflowReasonMissingFinalAsset,
-			},
-		},
-	}, nil)
+func TestBuildTaskListQuerySpecFiltersTaskCreatedAtRange(t *testing.T) {
+	from := time.Date(2026, 7, 1, 0, 0, 0, 0, time.FixedZone("Asia/Shanghai", 8*60*60))
+	to := from.Add(24*time.Hour - time.Nanosecond)
+	spec, err := buildTaskListQuerySpec(repo.TaskListFilter{CreatedFrom: &from, CreatedTo: &to}, nil)
 	if err != nil {
 		t.Fatalf("buildTaskListQuerySpec() error = %v", err)
 	}
-
-	if !strings.Contains(spec.whereSQL, "COALESCE(CASE") || !strings.Contains(spec.whereSQL, "<> 'delivery'") {
-		t.Fatalf("whereSQL = %s", spec.whereSQL)
+	if !strings.Contains(spec.whereSQL, "t.created_at >= ?") || !strings.Contains(spec.whereSQL, "t.created_at <= ?") {
+		t.Fatalf("whereSQL missing created_at range: %s", spec.whereSQL)
 	}
-	if strings.Contains(spec.whereSQL, "SELECT ta.asset_type") {
-		t.Fatalf("whereSQL should not contain repeated latest-asset scalar subquery: %s", spec.whereSQL)
+	if len(spec.args) != 2 || spec.args[0] != from || spec.args[1] != to {
+		t.Fatalf("args = %#v, want [%s %s]", spec.args, from, to)
+	}
+}
+
+func TestTaskFilterOptionsScopeWhereUsesTaskListStableScope(t *testing.T) {
+	whereSQL, args := taskFilterOptionsScopeWhere(repo.TaskListFilter{
+		ScopeUserIDs:       []int64{7},
+		ScopeDepartmentIDs: []int64{11},
+		ScopeTeamIDs:       []int64{13},
+	})
+	for _, want := range []string{
+		"t.creator_id IN (?)",
+		"t.designer_id IN (?)",
+		"t.current_handler_id IN (?)",
+		"t.owner_department_id IN (?)",
+		"t.owner_team_id IN (?)",
+	} {
+		if !strings.Contains(whereSQL, want) {
+			t.Fatalf("whereSQL missing %q: %s", want, whereSQL)
+		}
+	}
+	wantArgs := []interface{}{int64(7), int64(7), int64(7), int64(11), int64(13)}
+	if fmt.Sprint(args) != fmt.Sprint(wantArgs) {
+		t.Fatalf("args = %v, want %v", args, wantArgs)
+	}
+}
+
+func TestTaskFilterOptionsScopeWhereFailsClosedWithoutScope(t *testing.T) {
+	whereSQL, args := taskFilterOptionsScopeWhere(repo.TaskListFilter{})
+	if !strings.Contains(whereSQL, "1=0") {
+		t.Fatalf("whereSQL = %q, want fail-closed predicate", whereSQL)
+	}
+	if len(args) != 0 {
+		t.Fatalf("args = %v, want none", args)
+	}
+}
+
+func TestBuildTaskListQuerySpecOperationalBucketsMatchDashboardPredicates(t *testing.T) {
+	testCases := []struct {
+		name   string
+		bucket domain.TaskOperationalBucket
+		wants  []string
+	}{
+		{
+			name:   "active",
+			bucket: domain.TaskOperationalBucketActive,
+			wants:  []string{"t.task_status NOT IN ('Completed', 'Archived', 'Cancelled')"},
+		},
+		{
+			name:   "design pending",
+			bucket: domain.TaskOperationalBucketDesignPending,
+			wants:  []string{"t.task_status IN ('Draft', 'PendingAssign', 'Assigned', 'InProgress')"},
+		},
+		{
+			name:   "pending audit",
+			bucket: domain.TaskOperationalBucketPendingAudit,
+			wants:  []string{"t.task_status = 'PendingAudit'", "t.task_type <> 'retouch_task'"},
+		},
+		{
+			name:   "handover",
+			bucket: domain.TaskOperationalBucketHandover,
+			wants:  []string{"t.task_status = 'PendingAudit'", "COALESCE(t.current_handler_id, 0) = 0", "ah_pending.status = 'pending_takeover'"},
+		},
+		{
+			name:   "customization in progress",
+			bucket: domain.TaskOperationalBucketCustomizationInProgress,
+			wants: []string{
+				"t.task_status NOT IN ('Completed', 'Archived', 'Cancelled')",
+				"(COALESCE(t.business_lane, '') = 'customization' OR t.customization_required = 1)",
+			},
+		},
+		{
+			name:   "overdue",
+			bucket: domain.TaskOperationalBucketOverdue,
+			wants:  []string{"t.deadline_at IS NOT NULL", "t.deadline_at < ?"},
+		},
+		{
+			name:   "due today",
+			bucket: domain.TaskOperationalBucketDueToday,
+			wants:  []string{"t.deadline_at >= ?", "t.deadline_at < ?"},
+		},
+		{
+			name:   "today created",
+			bucket: domain.TaskOperationalBucketTodayCreated,
+			wants:  []string{"t.created_at >= ?", "t.created_at < ?"},
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			spec, err := buildTaskListQuerySpec(repo.TaskListFilter{OperationalBucket: testCase.bucket}, nil)
+			if err != nil {
+				t.Fatalf("buildTaskListQuerySpec() error = %v", err)
+			}
+			for _, want := range testCase.wants {
+				if !strings.Contains(spec.whereSQL, want) {
+					t.Fatalf("whereSQL missing %q: %s", want, spec.whereSQL)
+				}
+			}
+		})
+	}
+}
+
+func TestBuildTaskListQuerySpecRejectsInvalidOperationalBucket(t *testing.T) {
+	_, err := buildTaskListQuerySpec(repo.TaskListFilter{OperationalBucket: domain.TaskOperationalBucket("unknown")}, nil)
+	if err == nil {
+		t.Fatal("buildTaskListQuerySpec() error = nil, want invalid bucket error")
+	}
+}
+
+func TestBuildTaskListQuerySpecUsesSearchDocumentsForKeywordWhenEnabled(t *testing.T) {
+	spec, err := buildTaskListQuerySpecWithOptions(repo.TaskListFilter{Keyword: "海报"}, nil, taskListQueryBuildOptions{UseSearchDocumentKeyword: true})
+	if err != nil {
+		t.Fatalf("buildTaskListQuerySpecWithOptions() error = %v", err)
+	}
+	if strings.Contains(spec.fromSQL, "task_search_documents") {
+		t.Fatalf("fromSQL should recall via IN subquery, not a document join: %s", spec.fromSQL)
+	}
+	if !strings.Contains(spec.whereSQL, "t.id IN (SELECT task_id FROM task_search_documents WHERE MATCH(search_text) AGAINST (? IN BOOLEAN MODE))") {
+		t.Fatalf("whereSQL missing task_search_documents boolean phrase recall: %s", spec.whereSQL)
+	}
+	if strings.Contains(spec.whereSQL, "IN NATURAL LANGUAGE MODE") {
+		t.Fatalf("whereSQL should not use natural-language fallback for task list filtering: %s", spec.whereSQL)
+	}
+	if strings.Contains(spec.whereSQL, "task_keyword_actor") || strings.Contains(spec.whereSQL, "tsi_text") {
+		t.Fatalf("whereSQL should not use legacy keyword EXISTS on document path: %s", spec.whereSQL)
+	}
+}
+
+func TestBuildTaskListQuerySpecUsesUnionRecallForCodeKeyword(t *testing.T) {
+	spec, err := buildTaskListQuerySpecWithOptions(repo.TaskListFilter{Keyword: "CGK000181"}, nil, taskListQueryBuildOptions{UseSearchDocumentKeyword: true})
+	if err != nil {
+		t.Fatalf("buildTaskListQuerySpecWithOptions() error = %v", err)
+	}
+	if !strings.Contains(spec.whereSQL, "t.id IN (SELECT task_id FROM (") || !strings.Contains(spec.whereSQL, "UNION ALL") {
+		t.Fatalf("whereSQL missing union recall for code keyword: %s", spec.whereSQL)
+	}
+	if strings.Contains(spec.whereSQL, "MATCH(") {
+		t.Fatalf("code keyword recall must not use fulltext match: %s", spec.whereSQL)
+	}
+	if !strings.Contains(spec.whereSQL, "SELECT task_id FROM task_sku_items WHERE sku_code = ?") ||
+		!strings.Contains(spec.whereSQL, "SELECT task_id FROM task_sku_items WHERE sku_code LIKE ?") {
+		t.Fatalf("whereSQL missing child SKU exact/prefix recall: %s", spec.whereSQL)
+	}
+}
+
+func TestBuildTaskListQuerySpecUsesChildSKUContainsRecallForNumericFragment(t *testing.T) {
+	spec, err := buildTaskListQuerySpecWithOptions(repo.TaskListFilter{Keyword: "39"}, nil, taskListQueryBuildOptions{UseSearchDocumentKeyword: true})
+	if err != nil {
+		t.Fatalf("buildTaskListQuerySpecWithOptions() error = %v", err)
+	}
+	if !strings.Contains(spec.whereSQL, "task_id = ?") || !strings.Contains(spec.whereSQL, "SELECT task_id FROM task_sku_items WHERE sku_code LIKE ?") {
+		t.Fatalf("whereSQL missing task-id plus child-SKU numeric-fragment recall: %s", spec.whereSQL)
+	}
+	if strings.Contains(spec.whereSQL, "MATCH(search_text)") {
+		t.Fatalf("numeric fragments must not search dates or unrelated numbers in the full task document: %s", spec.whereSQL)
 	}
 }
 
@@ -62,40 +205,37 @@ func TestScanTaskListItemRowAllowsMissingTaskDetail(t *testing.T) {
 	defer db.Close()
 
 	now := time.Now()
-	columns := make([]string, 81)
+	columns := make([]string, 72)
 	for i := range columns {
 		columns[i] = fmt.Sprintf("c%d", i)
 	}
-	values := make([]driver.Value, 81)
-	values[0] = int64(26)                               // id
-	values[1] = "RW-20260313-A-000022"                  // task_no
-	values[3] = "SKU-000005"                            // sku_code
-	values[4] = "v0.3 regression retry 1773368404"      // product_name_snapshot
-	values[5] = string(domain.TaskTypePurchaseTask)     // task_type
-	values[6] = string(domain.TaskSourceModeNewProduct) // source_mode
-	values[7] = "team-a"                                // owner_team
-	values[8] = ""                                      // owner_department
-	values[9] = ""                                      // owner_org_team
-	values[10] = string(domain.TaskPriorityLow)         // priority
-	values[11] = int64(7)                               // creator_id
-	values[12] = int64(8)                               // requester_id
-	values[15] = "Requester 8"                          // requester_name
-	values[16] = "Creator 7"                            // creator_name
-	values[19] = string(domain.TaskStatusPendingAssign) // task_status
-	values[20] = now                                    // created_at
-	values[21] = now                                    // updated_at
-	values[23] = false                                  // need_outsource
-	values[24] = false                                  // is_outsource
-	values[25] = string(domain.TaskBusinessLaneNormal)  // business_lane
-	values[26] = false                                  // customization_required
-	values[27] = ""                                     // customization_source_type
-	values[29] = ""                                     // warehouse_reject_reason
-	values[30] = ""                                     // warehouse_reject_category
-	values[31] = false                                  // is_batch_task
-	values[32] = int64(1)                               // batch_item_count
-	values[33] = string(domain.TaskBatchModeSingle)     // batch_mode
-	values[34] = "SKU-000005"                           // primary_sku_code
-	values[35] = string(domain.TaskSKUCodeTypeRegular)  // sku_code_type
+	values := make([]driver.Value, 72)
+	values[71] = ""
+	values[0] = int64(26)                                    // id
+	values[1] = "RW-20260313-A-000022"                       // task_no
+	values[3] = "SKU-000005"                                 // sku_code
+	values[4] = "v0.3 regression retry 1773368404"           // product_name_snapshot
+	values[5] = string(domain.TaskTypeNewProductDevelopment) // task_type
+	values[6] = string(domain.TaskSourceModeNewProduct)      // source_mode
+	values[7] = "team-a"                                     // owner_team
+	values[8] = ""                                           // owner_department
+	values[9] = ""                                           // owner_org_team
+	values[12] = int64(0)                                    // workflow_revision
+	values[13] = string(domain.TaskPriorityLow)              // priority
+	values[14] = int64(7)                                    // creator_id
+	values[15] = int64(8)                                    // requester_id
+	values[18] = "Requester 8"                               // requester_name
+	values[19] = "Creator 7"                                 // creator_name
+	values[22] = string(domain.TaskStatusPendingAssign)      // task_status
+	values[23] = now                                         // created_at
+	values[24] = now                                         // updated_at
+	values[26] = string(domain.TaskBusinessLaneNormal)       // business_lane
+	values[27] = false                                       // customization_required
+	values[28] = false                                       // is_batch_task
+	values[29] = int64(1)                                    // batch_item_count
+	values[30] = string(domain.TaskBatchModeSingle)          // batch_mode
+	values[31] = "SKU-000005"                                // primary_sku_code
+	values[32] = string(domain.TaskSKUCodeTypeRegular)       // sku_code_type
 
 	rows := sqlmock.NewRows(columns).AddRow(values...)
 	mock.ExpectQuery("SELECT").WillReturnRows(rows)
@@ -128,9 +268,6 @@ func TestScanTaskListItemRowAllowsMissingTaskDetail(t *testing.T) {
 	if item.Category != "" || item.SpecText != "" || item.Material != "" || item.SizeText != "" || item.CraftText != "" {
 		t.Fatalf("nullable task_detail strings should stay empty: %+v", item)
 	}
-	if item.ProcurementStatus != nil || item.WarehouseStatus != nil || item.LatestAssetType != nil {
-		t.Fatalf("nullable joins should remain nil-backed: %+v", item)
-	}
 	if err := sqlRows.Err(); err != nil {
 		t.Fatalf("sqlRows.Err() = %v", err)
 	}
@@ -145,8 +282,6 @@ func TestBuildTaskListQuerySpecSupportsCanonicalOwnerFiltersAndScope(t *testing.
 			OwnerDepartments: []string{"运营部"},
 			OwnerOrgTeams:    []string{"运营三组"},
 		},
-		ScopeDepartmentCodes: []string{"设计部"},
-		ScopeTeamCodes:       []string{"设计审核组"},
 	}, nil)
 	if err != nil {
 		t.Fatalf("buildTaskListQuerySpec() error = %v", err)
@@ -163,10 +298,10 @@ func TestBuildTaskListQuerySpecSupportsCanonicalOwnerFiltersAndScope(t *testing.
 	}
 }
 
-func TestBuildTaskListQuerySpecSupportsWorkflowLaneFilter(t *testing.T) {
+func TestBuildTaskListQuerySpecSupportsBusinessLaneFilter(t *testing.T) {
 	spec, err := buildTaskListQuerySpec(repo.TaskListFilter{
 		TaskQueryFilterDefinition: domain.TaskQueryFilterDefinition{
-			WorkflowLanes: []domain.WorkflowLane{domain.WorkflowLaneCustomization},
+			BusinessLanes: []domain.TaskBusinessLane{domain.TaskBusinessLaneCustomization},
 		},
 	}, nil)
 	if err != nil {
@@ -226,124 +361,64 @@ func TestBuildTaskListQuerySpecPriorityDoesNotBreakStatusFilter(t *testing.T) {
 	}
 }
 
-func TestBuildTaskListQuerySpecSupportsStageVisibilityScope(t *testing.T) {
-	spec, err := buildTaskListQuerySpec(repo.TaskListFilter{
-		ScopeStageVisibilities: []repo.ScopeStageVisibility{
-			{
-				Statuses: []domain.TaskStatus{
-					domain.TaskStatusPendingCustomizationReview,
-					domain.TaskStatusPendingEffectReview,
-				},
-				Lane: workflowLanePtr(domain.WorkflowLaneCustomization),
-			},
-		},
-	}, nil)
-	if err != nil {
-		t.Fatalf("buildTaskListQuerySpec() error = %v", err)
-	}
-	if strings.Contains(spec.whereSQL, "1=0") {
-		t.Fatalf("whereSQL should not collapse to 1=0 when stage visibility exists: %s", spec.whereSQL)
-	}
-	if !strings.Contains(spec.whereSQL, "t.task_status IN (?, ?)") {
-		t.Fatalf("whereSQL missing stage status IN clause: %s", spec.whereSQL)
-	}
-	if !strings.Contains(spec.whereSQL, "COALESCE(t.business_lane, '') = 'customization'") {
-		t.Fatalf("whereSQL missing stage lane clause: %s", spec.whereSQL)
-	}
-}
-
-func TestAppendTaskDataScopeWhereOrsExistingAndStageClauses(t *testing.T) {
-	spec, err := buildTaskListQuerySpec(repo.TaskListFilter{
-		ScopeDepartmentCodes: []string{string(domain.DepartmentOperations)},
-		ScopeStageVisibilities: []repo.ScopeStageVisibility{
-			{
-				Statuses: []domain.TaskStatus{
-					domain.TaskStatusPendingAuditA,
-				},
-				Lane: workflowLanePtr(domain.WorkflowLaneNormal),
-			},
-			{
-				Statuses: []domain.TaskStatus{
-					domain.TaskStatusPendingWarehouseReceive,
-				},
-			},
-		},
-	}, nil)
-	if err != nil {
-		t.Fatalf("buildTaskListQuerySpec() error = %v", err)
-	}
-	if !strings.Contains(spec.whereSQL, "t.owner_department IN (?)") {
-		t.Fatalf("whereSQL missing department scope clause: %s", spec.whereSQL)
-	}
-	if !strings.Contains(spec.whereSQL, "t.task_status IN (?) AND (COALESCE(t.business_lane, '') = '' OR t.business_lane = 'normal')") {
-		t.Fatalf("whereSQL missing normal-lane stage clause: %s", spec.whereSQL)
-	}
-	if !strings.Contains(spec.whereSQL, "t.task_status IN (?)") {
-		t.Fatalf("whereSQL missing unrestricted stage clause: %s", spec.whereSQL)
-	}
-	if !strings.Contains(spec.whereSQL, " OR ") {
-		t.Fatalf("whereSQL missing OR-joined scope block: %s", spec.whereSQL)
-	}
-}
-
-func TestAppendTaskDataScopeWhereIncludesManagedDepartmentUserTies(t *testing.T) {
-	spec, err := buildTaskListQuerySpec(repo.TaskListFilter{
-		ScopeManagedDepartmentCodes: []string{"设计研发部"},
-	}, nil)
-	if err != nil {
-		t.Fatalf("buildTaskListQuerySpec() error = %v", err)
-	}
-	for _, want := range []string{
-		"t.owner_department IN (?)",
-		"(SELECT department FROM users WHERE id = t.creator_id) IN (?)",
-		"(SELECT department FROM users WHERE id = t.designer_id) IN (?)",
-		"(SELECT department FROM users WHERE id = t.current_handler_id) IN (?)",
-	} {
-		if !strings.Contains(spec.whereSQL, want) {
-			t.Fatalf("whereSQL missing %q: %s", want, spec.whereSQL)
-		}
-	}
-	if got, want := len(spec.args), 4; got != want {
-		t.Fatalf("args len = %d, want %d; args=%+v", got, want, spec.args)
-	}
-}
-
-func TestAppendTaskDataScopeWhereIncludesManagedTeamUserTies(t *testing.T) {
-	spec, err := buildTaskListQuerySpec(repo.TaskListFilter{
-		ScopeManagedTeamCodes: []string{"默认组"},
-	}, nil)
-	if err != nil {
-		t.Fatalf("buildTaskListQuerySpec() error = %v", err)
-	}
-	for _, want := range []string{
-		"t.owner_org_team IN (?)",
-		"(SELECT team FROM users WHERE id = t.creator_id) IN (?)",
-		"(SELECT team FROM users WHERE id = t.designer_id) IN (?)",
-		"(SELECT team FROM users WHERE id = t.current_handler_id) IN (?)",
-	} {
-		if !strings.Contains(spec.whereSQL, want) {
-			t.Fatalf("whereSQL missing %q: %s", want, spec.whereSQL)
-		}
-	}
-}
-
 func TestBuildTaskListQuerySpecMineActorOwnership(t *testing.T) {
 	actorID := int64(88)
 	spec, err := buildTaskListQuerySpec(repo.TaskListFilter{MineActorID: &actorID}, nil)
 	if err != nil {
 		t.Fatalf("buildTaskListQuerySpec() error = %v", err)
 	}
-	want := "(t.creator_id = ? OR t.designer_id = ? OR t.current_handler_id = ?)"
-	if !strings.Contains(spec.whereSQL, want) {
-		t.Fatalf("whereSQL missing %q: %s", want, spec.whereSQL)
+	for _, want := range []string{
+		"t.created_at >= ?",
+		"t.creator_id = ?",
+		"t.current_handler_id = ?",
+		"t.designer_id = ? AND t.task_status IN (?, ?, ?)",
+		"t.task_status NOT IN (?, ?, ?)",
+	} {
+		if !strings.Contains(spec.whereSQL, want) {
+			t.Fatalf("whereSQL missing %q: %s", want, spec.whereSQL)
+		}
 	}
-	if len(spec.args) < 3 {
-		t.Fatalf("args len = %d, want at least 3 mine actor placeholders", len(spec.args))
+	if len(spec.args) != 10 {
+		t.Fatalf("args len = %d, want 10 cutoff/responsibility/status placeholders", len(spec.args))
 	}
-	for i := len(spec.args) - 3; i < len(spec.args); i++ {
+	cutoff, ok := spec.args[0].(time.Time)
+	if !ok || cutoff.In(taskOperationalLocation()).Format("2006-01-02 15:04:05") != "2026-06-30 00:00:00" {
+		t.Fatalf("mine cutoff = %#v, want 2026-06-30 Asia/Shanghai", spec.args[0])
+	}
+	for _, i := range []int{1, 2, 3} {
 		if spec.args[i] != actorID {
 			t.Fatalf("mine actor arg[%d] = %v, want %d", i, spec.args[i], actorID)
 		}
+	}
+}
+
+func TestBuildTaskListQuerySpecCurrentHandlerOwnership(t *testing.T) {
+	handlerID := int64(331)
+	spec, err := buildTaskListQuerySpec(repo.TaskListFilter{CurrentHandlerID: &handlerID}, nil)
+	if err != nil {
+		t.Fatalf("buildTaskListQuerySpec() error = %v", err)
+	}
+	want := "t.current_handler_id = ?"
+	if !strings.Contains(spec.whereSQL, want) {
+		t.Fatalf("whereSQL missing %q: %s", want, spec.whereSQL)
+	}
+	if len(spec.args) == 0 || spec.args[len(spec.args)-1] != handlerID {
+		t.Fatalf("last arg = %v, want %d", spec.args, handlerID)
+	}
+}
+
+func TestBuildTaskListQuerySpecExcludesPendingAuditHandover(t *testing.T) {
+	spec, err := buildTaskListQuerySpec(repo.TaskListFilter{ExcludePendingAuditHandover: true}, nil)
+	if err != nil {
+		t.Fatalf("buildTaskListQuerySpec() error = %v", err)
+	}
+	for _, want := range []string{"NOT EXISTS", "audit_handovers ah_pending", "ah_pending.status = ?"} {
+		if !strings.Contains(spec.whereSQL, want) {
+			t.Fatalf("whereSQL missing %q: %s", want, spec.whereSQL)
+		}
+	}
+	if len(spec.args) == 0 || spec.args[len(spec.args)-1] != string(domain.HandoverStatusPendingTakeover) {
+		t.Fatalf("last arg = %v, want pending_takeover", spec.args)
 	}
 }
 
@@ -433,6 +508,11 @@ func TestTaskRepoListKeywordBatchSkuItemSearch(t *testing.T) {
 func runTaskRepoListKeywordSearchCase(t *testing.T, keyword string, wantTotal int64, wantItems int) {
 	t.Helper()
 
+	mysqlSchemaPresenceCache.Store(
+		mysqlSchemaCacheKey{kind: "table", table: "task_search_documents"},
+		mysqlSchemaCacheEntry{exists: false, expiresAt: time.Now().Add(time.Minute)},
+	)
+
 	db, mock, err := sqlmock.New()
 	if err != nil {
 		t.Fatalf("sqlmock.New() error = %v", err)
@@ -502,11 +582,12 @@ func newTaskListItemSQLMockRow(t *testing.T) *sqlmock.Rows {
 	t.Helper()
 
 	now := time.Now()
-	columns := make([]string, 81)
+	columns := make([]string, 72)
 	for i := range columns {
 		columns[i] = fmt.Sprintf("c%d", i)
 	}
-	values := make([]driver.Value, 81)
+	values := make([]driver.Value, 72)
+	values[71] = ""
 	values[0] = int64(100)
 	values[1] = "T-BATCH-001"
 	values[3] = "CGG000025"
@@ -516,21 +597,20 @@ func newTaskListItemSQLMockRow(t *testing.T) *sqlmock.Rows {
 	values[7] = "team-a"
 	values[8] = ""
 	values[9] = ""
-	values[10] = string(domain.TaskPriorityLow)
-	values[16] = "Creator"
-	values[19] = string(domain.TaskStatusPendingAssign)
-	values[11] = int64(1)
-	values[20] = now
-	values[21] = now
-	values[23] = false
-	values[24] = false
-	values[25] = string(domain.TaskBusinessLaneNormal)
-	values[26] = false
-	values[31] = true
-	values[32] = int64(5)
-	values[33] = string(domain.TaskBatchModeMultiSKU)
-	values[34] = "CGG000025"
-	values[35] = string(domain.TaskSKUCodeTypeRegular)
+	values[12] = int64(0)
+	values[13] = string(domain.TaskPriorityLow)
+	values[19] = "Creator"
+	values[22] = string(domain.TaskStatusPendingAssign)
+	values[14] = int64(1)
+	values[23] = now
+	values[24] = now
+	values[26] = string(domain.TaskBusinessLaneNormal)
+	values[27] = false
+	values[28] = true
+	values[29] = int64(5)
+	values[30] = string(domain.TaskBatchModeMultiSKU)
+	values[31] = "CGG000025"
+	values[32] = string(domain.TaskSKUCodeTypeRegular)
 	return sqlmock.NewRows(columns).AddRow(values...)
 }
 
@@ -558,21 +638,94 @@ func newTaskListSKUItemSQLMockRows() *sqlmock.Rows {
 		AddRow(int64(1002), int64(100), 2, "CGG000026", string(domain.TaskSKUStatusGenerated), "寿比南山 B", "寿比南山 B", "升学宴副视觉", string(domain.FilingStatusFilingFailed), string(domain.FilingStatusFilingFailed), true, int64(2), nil, "ERP失败", now, now)
 }
 
-func TestAppendTaskDataScopeWhereKeepsPlainDepartmentScopeNarrow(t *testing.T) {
+func TestBuildTaskListQuerySpecExpandsRenamedOwnerOrgTeamFilter(t *testing.T) {
 	spec, err := buildTaskListQuerySpec(repo.TaskListFilter{
-		ScopeDepartmentCodes: []string{"设计研发部"},
+		TaskQueryFilterDefinition: domain.TaskQueryFilterDefinition{
+			OwnerOrgTeams: []string{"淘系运营三部"},
+		},
 	}, nil)
 	if err != nil {
 		t.Fatalf("buildTaskListQuerySpec() error = %v", err)
 	}
-	if !strings.Contains(spec.whereSQL, "t.owner_department IN (?)") {
-		t.Fatalf("whereSQL missing owner department scope: %s", spec.whereSQL)
+	if !strings.Contains(spec.whereSQL, "t.owner_org_team IN (?, ?)") {
+		t.Fatalf("whereSQL missing expanded owner org team filter: %s", spec.whereSQL)
 	}
-	if strings.Contains(spec.whereSQL, "SELECT department FROM users") {
-		t.Fatalf("plain department scope should not include user department subqueries: %s", spec.whereSQL)
+	if got, want := len(spec.args), 2; got != want {
+		t.Fatalf("args len = %d, want %d; args=%+v", got, want, spec.args)
+	}
+	if !taskTestArgsContain(spec.args, "淘系运营三部") || !taskTestArgsContain(spec.args, "淘系三组") {
+		t.Fatalf("args = %+v, want current and historical org team aliases", spec.args)
 	}
 }
 
-func workflowLanePtr(lane domain.WorkflowLane) *domain.WorkflowLane {
-	return &lane
+func taskTestArgsContain(args []interface{}, target string) bool {
+	for _, arg := range args {
+		if value, ok := arg.(string); ok && value == target {
+			return true
+		}
+	}
+	return false
+}
+
+func TestAuditStateFiltersSeparatePendingHandoverAndCurrentReviewer(t *testing.T) {
+	for _, tc := range []struct {
+		state domain.TaskAuditState
+		want  string
+	}{
+		{domain.TaskAuditClaimed, "t.current_handler_id > 0"},
+		{domain.TaskAuditUnclaimed, "COALESCE(t.current_handler_id, 0) = 0 AND NOT EXISTS ("},
+		{domain.TaskAuditHandover, "COALESCE(t.current_handler_id, 0) = 0 AND EXISTS ("},
+	} {
+		filter := repo.TaskListFilter{AuditState: tc.state, ScopeUserIDs: []int64{12}}
+		filter.Statuses = []domain.TaskStatus{domain.TaskStatusPendingAudit}
+		spec, err := buildTaskListQuerySpec(filter, nil)
+		if err != nil || !strings.Contains(spec.whereSQL, tc.want) || !strings.Contains(spec.whereSQL, "t.creator_id IN (?)") {
+			t.Fatalf("state %s: %+v %v", tc.state, spec, err)
+		}
+		if tc.state != domain.TaskAuditClaimed && !strings.Contains(spec.whereSQL, "ah_pending.status = 'pending_takeover'") {
+			t.Errorf("state %s lost pending handover check: %s", tc.state, spec.whereSQL)
+		}
+	}
+}
+
+func TestTaskSelectionIntersectsMineCreatorAndVisibility(t *testing.T) {
+	id, creator, dept, team := int64(12), int64(14), int64(2), int64(5)
+	f := repo.TaskListFilter{MineActorID: &id, CreatorID: &creator, ScopeTeamIDs: []int64{17},
+		TaskListSelection: domain.TaskListSelection{PersonID: &id, PersonRole: "related", Nodes: []string{"design", "claimed"}, OwnerDepartmentID: &dept, OwnerTeamID: &team}}
+	spec, err := buildTaskListQuerySpec(f, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range []string{"t.owner_department_id = ?", "t.owner_team_id = ?", "t.owner_team_id IN (?)", "AND t.creator_id = ?", taskNodeSQL, "audit_records", "a.to_auditor_id"} {
+		if !strings.Contains(spec.whereSQL, part) {
+			t.Errorf("missing %s: %s", part, spec.whereSQL)
+		}
+	}
+	if strings.Count(spec.whereSQL, "?") != len(spec.args) || strings.Contains(spec.fromSQL, "audit_records") {
+		t.Fatal("query must not multiply rows or lose arguments")
+	}
+}
+
+func TestTaskSelectionPersonRoles(t *testing.T) {
+	id := int64(4)
+	for role, fragment := range map[string]string{"creator": "t.creator_id = ?", "designer": "t.designer_id = ?", "handler": handlerFallbackSQL, "auditor": "t.task_status = 'PendingAudit'", "audit_history": "audit_records", "approved": "a.action='approve'", "returned": "a.action='reject'", "released": "1=0", "handover_from": "a.from_auditor_id", "handover_to": "a.to_auditor_id"} {
+		spec, err := buildTaskListQuerySpec(repo.TaskListFilter{TaskListSelection: domain.TaskListSelection{PersonID: &id, PersonRole: role}}, nil)
+		if err != nil || !strings.Contains(spec.whereSQL, fragment) || strings.Count(spec.whereSQL, "?") != len(spec.args) {
+			t.Errorf("%s: %s %v", role, spec.whereSQL, err)
+		}
+	}
+}
+
+func TestTaskNodeCountsUseScopedUnpaginatedSelection(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	mock.ExpectQuery("SELECT CASE.*t.owner_team_id IN.*GROUP BY task_node").WithArgs(int64(12)).WillReturnRows(sqlmock.NewRows([]string{"task_node", "count"}).AddRow("claimed", 2).AddRow("retouch", 5))
+	r := &taskRepo{db: New(db)}
+	got, err := r.TaskNodeCounts(context.Background(), repo.TaskListFilter{ScopeTeamIDs: []int64{12}, Page: 2, PageSize: 1})
+	if err != nil || got["total"] != 7 || got["claimed"] != 2 || got["retouch"] != 5 {
+		t.Fatalf("%v %v", got, err)
+	}
 }

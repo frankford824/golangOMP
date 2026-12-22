@@ -2,9 +2,16 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/go-sql-driver/mysql"
 
 	"workflow/domain"
 	"workflow/repo"
@@ -46,6 +53,8 @@ type CreateCostRuleParams struct {
 }
 
 type PatchCostRuleParams struct {
+	EffectiveFromSet      bool
+	EffectiveToSet        bool
 	RuleID                int64
 	RuleName              *string
 	RuleVersion           *int
@@ -81,13 +90,18 @@ type CostRuleService interface {
 }
 
 type costRuleService struct {
+	bindings     repo.CostRuleBindingRepo
 	costRuleRepo repo.CostRuleRepo
 	categoryRepo repo.CategoryRepo
 	txRunner     repo.TxRunner
 }
 
-func NewCostRuleService(costRuleRepo repo.CostRuleRepo, categoryRepo repo.CategoryRepo, txRunner repo.TxRunner) CostRuleService {
-	return &costRuleService{costRuleRepo: costRuleRepo, categoryRepo: categoryRepo, txRunner: txRunner}
+func NewCostRuleService(costRuleRepo repo.CostRuleRepo, categoryRepo repo.CategoryRepo, txRunner repo.TxRunner, bindings ...repo.CostRuleBindingRepo) CostRuleService {
+	s := &costRuleService{costRuleRepo: costRuleRepo, categoryRepo: categoryRepo, txRunner: txRunner}
+	if len(bindings) > 0 {
+		s.bindings = bindings[0]
+	}
+	return s
 }
 
 func (s *costRuleService) List(ctx context.Context, filter CostRuleFilter) ([]*domain.CostRule, domain.PaginationMeta, *domain.AppError) {
@@ -235,11 +249,11 @@ func (s *costRuleService) Patch(ctx context.Context, p PatchCostRuleParams) (*do
 		isActive = *p.IsActive
 	}
 	effectiveFrom := current.EffectiveFrom
-	if p.EffectiveFrom != nil {
+	if p.EffectiveFromSet || p.EffectiveFrom != nil {
 		effectiveFrom = p.EffectiveFrom
 	}
 	effectiveTo := current.EffectiveTo
-	if p.EffectiveTo != nil {
+	if p.EffectiveToSet || p.EffectiveTo != nil {
 		effectiveTo = p.EffectiveTo
 	}
 	supersedesRuleID := current.SupersedesRuleID
@@ -264,9 +278,77 @@ func (s *costRuleService) Patch(ctx context.Context, p PatchCostRuleParams) (*do
 		return nil, appErr
 	}
 	rule.RuleID = p.RuleID
+	// Retiring a price must not silently reactivate an older price in its lineage.
+	retiredAncestors := []*domain.CostRule{}
+	if !isActive {
+		seen := map[int64]bool{current.RuleID: true}
+		parentID := current.SupersedesRuleID
+		for parentID != nil {
+			if seen[*parentID] || len(seen) > 100 {
+				return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "规则历史关系异常，请先核对后再停用", nil)
+			}
+			seen[*parentID] = true
+			parent, err := s.costRuleRepo.GetByID(ctx, *parentID)
+			if err != nil {
+				return nil, infraError("read retiring rule lineage", err)
+			}
+			if parent == nil {
+				break
+			}
+			copyParent := *parent
+			copyParent.IsActive = false
+			retiredAncestors = append(retiredAncestors, &copyParent)
+			parentID = parent.SupersedesRuleID
+		}
+	}
+	if current.RuleType == domain.CostRuleTypeModel && rule.FormulaExpression != current.FormulaExpression {
+		if current.SupersededByRuleID != nil {
+			return nil, domain.NewAppError(domain.ErrCodeConflict, "方案已有更新版本，请刷新后编辑最新价格", nil)
+		}
+		// Keep the formula referenced by historical snapshots immutable.
+		rule.RuleID = 0
+		rule.RuleVersion = current.RuleVersion + 1
+		rule.SupersedesRuleID = &current.RuleID
+		var id int64
+		if err := s.txRunner.RunInTx(ctx, func(tx repo.Tx) error {
+			var err error
+			id, err = s.costRuleRepo.Create(ctx, tx, rule)
+			if err != nil {
+				return err
+			}
+			if !isActive {
+				old := *current
+				old.IsActive = false
+				if err := s.costRuleRepo.Update(ctx, tx, &old); err != nil {
+					return err
+				}
+			}
+			for _, old := range retiredAncestors {
+				if err := s.costRuleRepo.Update(ctx, tx, old); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			var duplicate *mysql.MySQLError
+			if errors.As(err, &duplicate) && duplicate.Number == 1062 {
+				return nil, domain.NewAppError(domain.ErrCodeConflict, "方案版本已更新，请刷新后核对最新价格再保存", nil)
+			}
+			return nil, infraError("create model revision", err)
+		}
+		return s.GetByID(ctx, id)
+	}
 
 	if err := s.txRunner.RunInTx(ctx, func(tx repo.Tx) error {
-		return s.costRuleRepo.Update(ctx, tx, rule)
+		if err := s.costRuleRepo.Update(ctx, tx, rule); err != nil {
+			return err
+		}
+		for _, old := range retiredAncestors {
+			if err := s.costRuleRepo.Update(ctx, tx, old); err != nil {
+				return err
+			}
+		}
+		return nil
 	}); err != nil {
 		return nil, infraError("patch cost rule tx", err)
 	}
@@ -274,6 +356,28 @@ func (s *costRuleService) Patch(ctx context.Context, p PatchCostRuleParams) (*do
 }
 
 func (s *costRuleService) Preview(ctx context.Context, req domain.CostRulePreviewRequest) (*domain.CostRulePreviewResponse, *domain.AppError) {
+	if req.Model != nil {
+		raw, err := json.Marshal(req.Model)
+		if err != nil {
+			return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "计价方案格式错误", nil)
+		}
+		if _, err := parseCostModel(string(raw)); err != nil {
+			return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, err.Error(), nil)
+		}
+		return previewCostRules(req, []*domain.CostRule{{RuleName: "未保存方案试算", RuleType: domain.CostRuleTypeModel, RuleVersion: 1, FormulaExpression: string(raw), Source: "draft_preview"}}).Response, nil
+	}
+	if s.bindings != nil && (strings.TrimSpace(req.ERPIID) != "" || strings.TrimSpace(req.ProductIID) != "") {
+		resolver := &taskService{costRuleRepo: s.costRuleRepo, costRuleBindingRepo: s.bindings, costLegacyAliasFallbackEnabled: false}
+		rules, trace, err := resolver.listActiveCostRulesForBindingOrText(ctx, req.CategoryID, req.CategoryCode, req.ERPIID, req.ProductIID, "")
+		if err != nil {
+			return nil, infraError("resolve preview binding", err)
+		}
+		if trace.MatchMode == domain.CostRuleMatchModeBindingERPIID || trace.MatchMode == domain.CostRuleMatchModeBindingProductIID {
+			req.CategoryCode = trace.RuleGroup
+			return applyCostRuleMatchMetadata(previewCostRules(req, rules), trace).Response, nil
+		}
+		return &domain.CostRulePreviewResponse{RequiresManualReview: true, AppliedRules: []domain.CostRulePreviewMatch{}, Explanation: "款式编码尚未明确绑定计价方案", MatchMode: "no_match"}, nil
+	}
 	category, categoryCode, appErr := s.resolveCategoryLink(ctx, req.CategoryID, req.CategoryCode)
 	if appErr != nil {
 		return nil, appErr
@@ -286,6 +390,7 @@ func (s *costRuleService) Preview(ctx context.Context, req domain.CostRulePrevie
 	if err != nil {
 		return nil, infraError("list preview cost rules", err)
 	}
+	rules = appendVirtualCostRules(rules, categoryCode, req.Notes)
 	return previewCostRules(req, rules).Response, nil
 }
 
@@ -304,6 +409,11 @@ func (s *costRuleService) buildCostRuleDraft(ctx context.Context, ruleID int64, 
 	}
 	if !ruleType.Valid() {
 		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "rule_type is required and must be supported", nil)
+	}
+	if ruleType == domain.CostRuleTypeModel {
+		if _, err := parseCostModel(formulaExpression); err != nil {
+			return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, err.Error(), nil)
+		}
 	}
 
 	category, normalizedCode, appErr := s.resolveCategoryLink(ctx, categoryID, categoryCode)
@@ -394,6 +504,11 @@ func (s *costRuleService) buildCostRuleDraft(ctx context.Context, ruleID int64, 
 
 func (s *costRuleService) resolveCategoryLink(ctx context.Context, categoryID *int64, categoryCode string) (*domain.Category, string, *domain.AppError) {
 	categoryCode = strings.ToUpper(strings.TrimSpace(categoryCode))
+	// Independent schemes are rule groups, not catalog categories. The reserved
+	// namespace lets users add a material without changing catalog data/bindings.
+	if categoryID == nil && independentCostSchemeCode.MatchString(categoryCode) {
+		return nil, categoryCode, nil
+	}
 	if categoryID != nil {
 		category, err := s.categoryRepo.GetByID(ctx, *categoryID)
 		if err != nil {
@@ -420,6 +535,8 @@ func (s *costRuleService) resolveCategoryLink(ctx context.Context, categoryID *i
 	return category, category.CategoryCode, nil
 }
 
+var independentCostSchemeCode = regexp.MustCompile(`^SCHEME_[0-9A-F]{32}$`)
+
 func applyFixedUnitPrice(rule *domain.CostRule, area float64, quantity int64) (*float64, bool) {
 	if rule.BasePrice == nil {
 		return nil, false
@@ -438,16 +555,40 @@ func applyFixedUnitPrice(rule *domain.CostRule, area float64, quantity int64) (*
 	return &total, true
 }
 
-func applySizeBasedFormula(rule *domain.CostRule, quantity int64, process, notes string) (float64, string, bool) {
+func applySizeBasedFormula(rule *domain.CostRule, area float64, quantity int64, process, notes string) (float64, string, bool) {
 	expr := strings.TrimSpace(rule.FormulaExpression)
-	if expr == "size_lookup_required" && costRuleLooksLikeCopperPaper(rule, notes) {
+	if keyword, unitPrice, ok := parseKeywordAreaUnitPriceFormula(expr); ok {
+		formulaText := strings.TrimSpace(process + " " + notes)
+		if !strings.Contains(strings.ToLower(formulaText), strings.ToLower(keyword)) {
+			return 0, "", false
+		}
+		formulaArea := area
+		if extracted := extractCostDimensionsFromText(formulaText); extracted.AreaM2 != nil {
+			formulaArea = *extracted.AreaM2
+		}
+		if formulaArea <= 0 {
+			return 0, "", false
+		}
+		effectiveQuantity := quantity
+		if effectiveQuantity <= 0 {
+			effectiveQuantity = 1
+		}
+		total := roundCurrencyAmount(formulaArea * unitPrice * float64(effectiveQuantity))
+		return total, fmt.Sprintf("%s：命中“%s”，按面积 %.4f ㎡ × 单价 ¥%.3f/㎡ × 数量 %d，成本为 ¥%.2f。", rule.RuleName, keyword, formulaArea, unitPrice, effectiveQuantity, total), true
+	}
+	costContext := strings.TrimSpace(process + " " + notes)
+	if expr == "size_lookup_required" && costRuleLooksLikeCopperPaper(rule, costContext) {
 		side := detectPrintSide(process, notes)
 		price := 0.5
 		if side == "double" {
 			price = 0.6
 		}
-		total := price * float64(quantity)
-		return total, fmt.Sprintf("%s applied copper-paper %s print price %.3f", rule.RuleName, side, total), true
+		billableQuantity, setCount, isCardSet := copperPaperBillableQuantity(quantity, costContext)
+		total := price * float64(billableQuantity)
+		if isCardSet {
+			return total, fmt.Sprintf("%s：接亲卡片套装共 %d 张，按套装最多 2 张计价；%s单价 ¥%.3f，本次成本为 ¥%.3f。", rule.RuleName, setCount, printSideLabel(side), price, total), true
+		}
+		return total, fmt.Sprintf("%s：按铜版纸%s价格计算，本次为 ¥%.3f。", rule.RuleName, printSideLabel(side), total), true
 	}
 	if strings.HasPrefix(expr, "print_side:") {
 		side := detectPrintSide(process, notes)
@@ -463,9 +604,68 @@ func applySizeBasedFormula(rule *domain.CostRule, quantity int64, process, notes
 			return 0, "", false
 		}
 		total := price * float64(quantity)
-		return total, fmt.Sprintf("%s applied %s print-side price %.3f", rule.RuleName, side, total), true
+		return total, fmt.Sprintf("%s：按%s价格计算，本次为 ¥%.3f。", rule.RuleName, printSideLabel(side), total), true
 	}
 	return 0, "", false
+}
+
+var copperPaperCardSetCountPattern = regexp.MustCompile(`共\s*([0-9]+)\s*张`)
+
+// copperPaperBillableQuantity keeps the narrow, production-confirmed pricing
+// rule for the 接亲卡片 family: a multi-design SKU is one card set and is
+// capped at two billable printed cards. The displayed "共 N 张" is the number
+// of designs in the set, not N independently sold SKU units. Other copper
+// paper products retain their ordinary quantity multiplier.
+func copperPaperBillableQuantity(quantity int64, notes string) (billableQuantity, setCount int64, isCardSet bool) {
+	effectiveQuantity := quantity
+	if effectiveQuantity <= 0 {
+		effectiveQuantity = 1
+	}
+	normalizedNotes := strings.TrimSpace(notes)
+	if !strings.Contains(normalizedNotes, "接亲卡片") {
+		return effectiveQuantity, effectiveQuantity, false
+	}
+	setCount = effectiveQuantity
+	if matches := copperPaperCardSetCountPattern.FindStringSubmatch(normalizedNotes); len(matches) == 2 {
+		if parsed, err := strconv.ParseInt(matches[1], 10, 64); err == nil && parsed > 0 {
+			setCount = parsed
+		}
+	}
+	if setCount > 1 {
+		return 2, setCount, true
+	}
+	return 1, setCount, true
+}
+
+func parseKeywordAreaUnitPriceFormula(expr string) (string, float64, bool) {
+	const prefix = "keyword_area_unit_price:"
+	if !strings.HasPrefix(expr, prefix) {
+		return "", 0, false
+	}
+	parts := strings.SplitN(strings.TrimSpace(strings.TrimPrefix(expr, prefix)), "=", 2)
+	if len(parts) != 2 {
+		return "", 0, false
+	}
+	keyword := strings.TrimSpace(parts[0])
+	var unitPrice float64
+	if keyword == "" {
+		return "", 0, false
+	}
+	if _, err := fmt.Sscanf(strings.TrimSpace(parts[1]), "%f", &unitPrice); err != nil || unitPrice <= 0 || math.IsNaN(unitPrice) || math.IsInf(unitPrice, 0) {
+		return "", 0, false
+	}
+	return keyword, unitPrice, true
+}
+
+func roundCurrencyAmount(value float64) float64 {
+	return math.Round((value+1e-9)*100) / 100
+}
+
+func printSideLabel(side string) string {
+	if side == "double" {
+		return "双面印刷"
+	}
+	return "单面印刷"
 }
 
 func costRuleLooksLikeCopperPaper(rule *domain.CostRule, notes string) bool {

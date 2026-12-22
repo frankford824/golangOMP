@@ -14,7 +14,7 @@ import {
 } from '../src/domain/task-create-fields'
 
 describe('sanitizeCreateTaskPayload — customization is orthogonal', () => {
-  it('case 2 regression: original + customization=true 必须 strip material_*/purchase_sku/product_channel/design_requirement', () => {
+  it('original + customization=true 必须 strip 不属于原品改款的设计字段', () => {
     const raw = {
       task_type: 'original_product_development',
       change_request: '把 logo 改成金色',
@@ -24,8 +24,6 @@ describe('sanitizeCreateTaskPayload — customization is orthogonal', () => {
       material_mode: 'other',
       material_other: '定制海报',
       material: '纸',
-      purchase_sku: 'PS-ABC',
-      product_channel: 'TB',
       design_requirement: '做一张海报',
       owner_department: '运营部',
       owner_org_team: '运营一组',
@@ -38,8 +36,6 @@ describe('sanitizeCreateTaskPayload — customization is orthogonal', () => {
     expect((out as Record<string, unknown>).material_mode).toBeUndefined()
     expect((out as Record<string, unknown>).material_other).toBeUndefined()
     expect((out as Record<string, unknown>).material).toBeUndefined()
-    expect((out as Record<string, unknown>).purchase_sku).toBeUndefined()
-    expect((out as Record<string, unknown>).product_channel).toBeUndefined()
     expect((out as Record<string, unknown>).design_requirement).toBeUndefined()
   })
 
@@ -73,29 +69,8 @@ describe('sanitizeCreateTaskPayload — customization is orthogonal', () => {
     expect((out as Record<string, unknown>).design_requirement).toBe('新品')
   })
 
-  it('new/purchase required 字段改为 i_id', () => {
+  it('new product required fields include i_id', () => {
     expect(TASK_TYPE_FIELD_WHITELIST.new_product_development.required).toContain('i_id')
-    expect(TASK_TYPE_FIELD_WHITELIST.purchase_task.required).toContain('i_id')
-  })
-
-  it('case 4: purchase_task + customization=false 移除产品渠道/基本售价，保留分类与采购 SKU', () => {
-    const raw = {
-      task_type: 'purchase_task',
-      purchase_sku: 'PS-001',
-      product_channel: 'TB',
-      product_name: '商品',
-      cost_price_mode: 'manual',
-      quantity: 10,
-      base_sale_price: 99,
-      change_request: '不应出现',
-      material: '不应出现',
-    }
-    const out = sanitizeCreateTaskPayload(raw, 'purchase_task')
-    expect((out as Record<string, unknown>).purchase_sku).toBe('PS-001')
-    expect((out as Record<string, unknown>).product_channel).toBeUndefined()
-    expect((out as Record<string, unknown>).base_sale_price).toBeUndefined()
-    expect((out as Record<string, unknown>).change_request).toBeUndefined()
-    expect((out as Record<string, unknown>).material).toBeUndefined()
   })
 
   it('sanitizer 不修改入参（深克隆）', () => {
@@ -112,7 +87,7 @@ describe('sanitizeCreateTaskPayload — customization is orthogonal', () => {
 
   it('TASK_TYPE_FIELD_WHITELIST.original_product_development.forbidden 必须与 Round I.g 不变式一致', () => {
     expect(new Set(TASK_TYPE_FIELD_WHITELIST.original_product_development.forbidden)).toEqual(
-      new Set(['material_mode', 'material', 'material_other', 'purchase_sku', 'product_channel', 'design_requirement']),
+      new Set(['material_mode', 'material', 'material_other', 'design_requirement']),
     )
   })
 

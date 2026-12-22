@@ -7,8 +7,13 @@ import { getToken } from '@/services/http'
 import {
   isDashboardEntryRoute,
   resolveFirstAccessibleHomeRoute,
+  resolvePostLoginLandingRoute,
 } from '@/router/home-fallback'
-import { logsApi } from '@/services/api/logsApi'
+import { installUsageTelemetry } from '@/shared/telemetry/usage'
+import { ensureOAAccess, oaEnabled, useOAAccess } from '@/oa/access'
+import { isUnassignedDesignDepartment } from '@/oa/taskBoardAccess'
+import { feeTabs, oaRoutes } from '@/oa/routes'
+import { OASessionRecoveryError, oaSessionRecovery, showOASessionRecovery } from '@/oa/sessionRecovery'
 
 /**
  * 路由门禁：以后端 `frontend_access.menus` 为 SoT（Single Source of Truth）。
@@ -33,11 +38,18 @@ const routes: RouteRecordRaw[] = [
     path: '/',
     component: AppShell,
     children: [
+      ...oaRoutes,
       {
         path: '',
         name: 'Dashboard',
         component: () => import('@/views/DashboardView.vue'),
         meta: { requiresAuth: true, requiredMenuKey: 'dashboard' },
+      },
+      {
+        path: 'design-dashboard',
+        name: 'DesignDepartmentDashboard',
+        component: () => import('@/views/DesignDepartmentDashboardView.vue'),
+        meta: { requiresAuth: true, requiredMenuKey: 'dashboard', requiredPermissions: ['report.view'] },
       },
       {
         path: '403',
@@ -48,31 +60,25 @@ const routes: RouteRecordRaw[] = [
         path: 'tasks',
         name: 'TaskList',
         component: () => import('@/views/TaskListView.vue'),
-        meta: { requiresAuth: true },
+        meta: { requiresAuth: true, requiredMenuKey: 'task_list', keepAlive: true },
       },
       {
         path: 'tasks/create',
         name: 'TaskCreate',
-        component: () => import('@/views/TaskListView.vue'),
+        component: () => import('@/views/UnifiedTaskCreateView.vue'),
         meta: {
           requiresAuth: true,
-          requiredPermissions: ['task:create'],
-          openCreateModal: true,
+          requiredPermissions: ['task.create', 'planning_sku.create'],
         },
       },
       {
-        path: 'tasks/excel-assist',
-        name: 'TaskExcelAssistCreate',
-        component: () => import('@/views/TaskExcelAssistCreateView.vue'),
-        meta: {
-          requiresAuth: true,
-          requiredPermissions: ['task:create'],
-        },
+        path: 'tasks/sku-planning',
+        redirect: { name: 'TaskCreate', query: { intent: 'planning_sku' } },
       },
       {
         path: 'tasks/:id',
         name: 'TaskDetail',
-        component: () => import('@/views/TaskDetailView.vue'),
+        component: () => import('@/views/TaskDetailV8View.vue'),
         meta: { requiresAuth: true },
       },
       {
@@ -114,139 +120,41 @@ const routes: RouteRecordRaw[] = [
       {
         path: 'asset-center',
         name: 'AssetsIndex',
-        component: () => import('@/views/AssetsIndexView.vue'),
-        meta: { requiresAuth: true, requiredMenuKey: ['resource_management', 'task_list'] },
+        component: () => import('@/views/ResourceGroupsView.vue'),
+        meta: { requiresAuth: true, requiredMenuKey: 'resource_management', keepAlive: true },
       },
       {
-        path: 'asset-center/:id',
-        name: 'AssetDetail',
+        path: 'asset-center/:id(ext-[^/]+)',
+        name: 'ExternalAssetDetail',
         component: () => import('@/views/AssetDetailView.vue'),
-        meta: { requiresAuth: true, requiredMenuKey: ['resource_management', 'task_list'] },
+        meta: { requiresAuth: true, requiredMenuKey: 'resource_management' },
       },
       {
-        path: 'products',
-        name: 'ProductManagement',
-        component: () => import('@/views/ProductManagementView.vue'),
-        meta: { requiresAuth: true, requiredMenuKey: ['product_management', 'resource_management'] },
+        path: 'asset-center/:id(\\d+)',
+        name: 'AssetDetail',
+        component: () => import('@/views/ResourceGroupDetailView.vue'),
+        meta: { requiresAuth: true, requiredMenuKey: 'resource_management' },
       },
       {
-        path: 'org',
-        name: 'OrgIndex',
-        component: () => import('@/views/org/OrgIndexView.vue'),
-        meta: { requiresAuth: true, requiredMenuKey: ['org_admin'], emptyTitle: '组织管理' },
+        path: 'cost-rules',
+        name: 'CostRules',
+        component: () => import('@/views/CostRuleManagerView.vue'),
+        props: (route) => ({ initialSku: oaEnabled && typeof route.query.sku === 'string' ? route.query.sku.trim() : '' }),
+        meta: { requiresAuth: true, requiredMenuKey: 'cost_rules', keepAlive: true },
       },
-      {
-        path: 'org/users',
-        name: 'OrgUsers',
-        component: () => import('@/views/org/UsersView.vue'),
-        meta: { requiresAuth: true, requiredMenuKey: ['org_admin'], emptyTitle: '用户管理' },
-      },
-      {
-        path: 'org/departments',
-        name: 'OrgDepartments',
-        component: () => import('@/views/org/DepartmentsView.vue'),
-        meta: { requiresAuth: true, requiredMenuKey: ['org_admin'], emptyTitle: '部门管理' },
-      },
-      {
-        path: 'org/teams',
-        name: 'OrgTeams',
-        component: () => import('@/views/org/TeamsView.vue'),
-        meta: { requiresAuth: true, requiredMenuKey: ['org_admin'], emptyTitle: '团队管理' },
-      },
-      {
-        path: 'org/move-requests',
-        name: 'OrgMoveRequests',
-        component: () => import('@/views/org/MoveRequestsView.vue'),
-        meta: { requiresAuth: true, requiredMenuKey: ['org_admin'], emptyTitle: '异动申请' },
-      },
-      {
-        path: 'data-center',
-        name: 'DataCenter',
-        component: () => import('@/views/data-center/DataCenterView.vue'),
-        meta: {
-          requiresAuth: true,
-          requiredMenuKey: ['report_center', 'export_center', 'logs_center', 'kpi', 'finance'],
-          emptyTitle: '数据中心',
-        },
-      },
-      {
-        path: 'reports',
-        name: 'Reports',
-        component: () => import('@/views/reports/ReportsHomeView.vue'),
-        meta: {
-          requiresAuth: true,
-          requiredMenuKey: ['kpi', 'finance', 'report_center'],
-          emptyTitle: '报表中心',
-        },
-      },
-      {
-        path: 'reports/task-throughput',
-        name: 'ReportTaskThroughput',
-        component: () => import('@/views/reports/TaskThroughputReportView.vue'),
-        meta: {
-          requiresAuth: true,
-          requiredMenuKey: ['kpi', 'finance', 'report_center'],
-          emptyTitle: '任务吞吐报表',
-        },
-      },
-      {
-        path: 'reports/module-dwell',
-        name: 'ReportModuleDwell',
-        component: () => import('@/views/reports/AgingReportView.vue'),
-        meta: {
-          requiresAuth: true,
-          requiredMenuKey: ['kpi', 'finance', 'report_center'],
-          emptyTitle: '模块停留报表',
-        },
-      },
-      {
-        path: 'reports/aging',
-        redirect: { name: 'ReportModuleDwell' },
-      },
-      {
-        path: 'rules',
-        name: 'RuleConfig',
-        component: () => import('@/views/RuleConfigView.vue'),
-        meta: { requiresAuth: true, requiredMenuKey: 'rules' },
-      },
-      {
-        path: 'org-permission',
-        name: 'OrgPermission',
-        component: () => import('@/views/org-permission/OrgPermissionView.vue'),
-        meta: { requiresAuth: true, requiredMenuKey: 'org_admin' },
-      },
+      ...(import.meta.env.VITE_OA_FEATURES === 'true'
+        ? [{ path: 'data-center', redirect: { name: 'Me' } }]
+        : [{
+            path: 'data-center',
+            name: 'DataCenter',
+            component: () => import('@/views/data-center/DataCenterView.vue'),
+            meta: { requiresAuth: true, requiredMenuKey: 'report_center', requiredPermissions: ['report.view'], emptyTitle: '数据中心' },
+          }]),
       {
         path: 'users',
         name: 'UserManagement',
         component: () => import('@/views/org-permission/UserManagementView.vue'),
-        meta: { requiresAuth: true, requiredMenuKey: 'user_admin' },
-      },
-      {
-        path: 'export-center',
-        name: 'ExportCenter',
-        redirect: { name: 'DataCenter', query: { tab: 'export' } },
-      },
-      {
-        path: 'audit-log',
-        name: 'AuditLog',
-        component: () => import('@/views/audit/AuditLogView.vue'),
-        meta: { requiresAuth: true, requiredMenuKey: 'audit_log' },
-      },
-      {
-        path: 'logs',
-        name: 'LogsManagement',
-        redirect: { name: 'DataCenter', query: { tab: 'business' } },
-      },
-      {
-        path: 'finance',
-        name: 'Finance',
-        component: () => import('@/views/finance/FinanceView.vue'),
-        meta: { requiresAuth: true, requiredMenuKey: 'finance' },
-      },
-      {
-        path: 'kpi',
-        name: 'Kpi',
-        redirect: { name: 'DataCenter', query: { tab: 'kpi' } },
+        meta: { requiresAuth: true, requiredMenuKey: 'user_admin', oaMenuAlternative: 'people.manage' },
       },
     ],
   },
@@ -273,31 +181,66 @@ router.beforeEach(async (to, _from, next) => {
   const permissionsStore = usePermissionsStore()
   const requiresAuth = to.meta?.requiresAuth === true
 
-  // ─── Token 会话恢复 ────────────────────────────────────────────────────────
-  // 若本地有 token 但 store 中尚无用户信息（如硬刷新），尝试通过 /me 恢复会话
-  if (getToken() && !permissionsStore.currentUser) {
+  // OA reads the formal browser session even without a local credential.
+  if (!permissionsStore.currentUser && (oaEnabled || getToken())) {
     try {
       await permissionsStore.restoreSession()
-    } catch {
-      // 若 /me 失败（401），http 拦截器已清除 token，继续往下走即跳登录
+    } catch (error) {
+      if (oaEnabled && error instanceof OASessionRecoveryError) {
+        showOASessionRecovery(to.fullPath, error)
+        next(false)
+        return
+      }
+      // Protected routes below require a verified user.
     }
   }
 
   const currentUser = permissionsStore.currentUser
+  const recovered = oaEnabled && oaSessionRecovery.value !== undefined
+  if (recovered) oaSessionRecovery.value = undefined
+  if (recovered && currentUser && to.name === 'Login') {
+    const redirect = typeof to.query.redirect === 'string' ? to.query.redirect : undefined
+    next(resolvePostLoginLandingRoute(router, permissionsStore, redirect))
+    return
+  }
 
   if (requiresAuth && !currentUser) {
     next({ path: '/login', query: { redirect: to.fullPath } })
     return
   }
 
-  const requiredRoles = Array.isArray((to.meta as { requiredRoles?: unknown })?.requiredRoles)
-    ? ((to.meta as { requiredRoles: unknown[] }).requiredRoles as unknown[])
-        .filter((role): role is string => typeof role === 'string' && role.trim().length > 0)
-    : []
-  if (requiredRoles.length > 0) {
-    const actorRole = currentUser?.role ?? ''
-    if (!requiredRoles.includes(actorRole)) {
-      next('/403')
+  if (oaEnabled && currentUser) {
+    const oaCheck = ensureOAAccess()
+    const needsOA = to.meta.oaAction || to.meta.oaMenuAlternative || (to.name === 'Dashboard' && to.query.workspace !== 'tasks')
+    if (needsOA) await oaCheck
+    const { can } = useOAAccess()
+    if (to.name === 'MeTaskDrafts' && permissionsStore.hasMenu('task_list') && permissionsStore.hasAction('task.create')) {
+      next({ name: 'TaskList', query: { ...to.query, tab: 'drafts' }, hash: to.hash })
+      return
+    }
+    if (to.name === 'DesignDepartmentDashboard' && isUnassignedDesignDepartment(permissionsStore)
+      && permissionsStore.hasMenu('dashboard') && permissionsStore.hasAction('task.view')) {
+      next({ name: 'Dashboard', query: { workspace: 'tasks', designScope: 'all' } })
+      return
+    }
+    if (to.name === 'FeesHome') {
+      const defaultTab = feeTabs.find(tab => tab.actions.some(can))
+      if (defaultTab) {
+        // Keep the incoming navigation type so a sidebar click preserves its source page.
+        next({ path: '/fees/' + defaultTab.mode, query: to.query, hash: to.hash })
+        return
+      }
+    }
+    const oaAction = to.meta.oaAction
+    const required = Array.isArray(oaAction) ? oaAction : typeof oaAction === 'string' ? [oaAction] : []
+    if (required.length && !required.some(key => can(String(key)))) {
+      const fallback = typeof to.meta.oaFallback === 'string' ? to.meta.oaFallback : 'Dashboard'
+      if (fallback === 'UserManagement' && !permissionsStore.hasMenu('user_admin')) next({ name: 'Dashboard', query: { workspace: 'tasks' } })
+      else next({ name: fallback, ...(fallback === 'Dashboard' ? { query: { workspace: 'tasks' } } : fallback === 'UserManagement' ? { query: to.query } : {}) })
+      return
+    }
+    if (to.name === 'Dashboard' && to.query.workspace !== 'tasks' && can('orders.view')) {
+      next({ name: 'OperationsOverview' })
       return
     }
   }
@@ -315,7 +258,9 @@ router.beforeEach(async (to, _from, next) => {
 
   const requiredMenuKeys = resolveRequiredMenuKeys(to.meta)
   if (requiredMenuKeys.length > 0) {
+    const oaAlternative = to.meta.oaMenuAlternative
     const hasAnyMenu = requiredMenuKeys.some((key) => permissionsStore.hasMenu(key))
+      || (oaEnabled && typeof oaAlternative === 'string' && useOAAccess().can(oaAlternative))
     if (!hasAnyMenu) {
       if (isDashboardEntryRoute(to)) {
         const fallbackRoute = resolveFirstAccessibleHomeRoute(permissionsStore)
@@ -326,6 +271,10 @@ router.beforeEach(async (to, _from, next) => {
             return
           }
         }
+        if (oaEnabled && useOAAccess().can('people.manage')) {
+          next({ name: 'UserManagement' })
+          return
+        }
       }
       next('/403')
       return
@@ -335,49 +284,4 @@ router.beforeEach(async (to, _from, next) => {
   next()
 })
 
-router.afterEach((to) => {
-  if (typeof window === 'undefined') return
-  if (!getToken()) return
-  if (to.path === '/login') return
-
-  const pageName = routePageName(to.meta, to.name, to.path)
-  const componentID = typeof to.name === 'string' ? to.name : String(to.name ?? '')
-  const taskID = numericRouteParam(to.params.id)
-
-  window.setTimeout(() => {
-    logsApi
-      .recordTraceEvent({
-        event_type: 'page_view',
-        action: '打开页面',
-        page_url: window.location.href,
-        page_name: pageName,
-        component_id: componentID,
-        task_id: taskID,
-        outcome: 'succeeded',
-        payload: {
-          route_path: to.path,
-          route_name: componentID,
-          query_keys: Object.keys(to.query),
-        },
-      })
-      .catch(() => {
-        // 前端行为追踪不能影响用户主流程。
-      })
-  }, 0)
-})
-
-function routePageName(meta: unknown, routeName: unknown, path: string): string {
-  if (meta && typeof meta === 'object') {
-    const title = (meta as { emptyTitle?: unknown }).emptyTitle
-    if (typeof title === 'string' && title.trim()) return title.trim()
-  }
-  if (typeof routeName === 'string' && routeName.trim()) return routeName.trim()
-  return path
-}
-
-function numericRouteParam(raw: unknown): number | undefined {
-  const value = Array.isArray(raw) ? raw[0] : raw
-  if (typeof value !== 'string' || !/^\d+$/.test(value)) return undefined
-  const parsed = Number(value)
-  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined
-}
+installUsageTelemetry(router, { appId: 'main-ops', getToken, cookieSession: oaEnabled })

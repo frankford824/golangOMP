@@ -25,14 +25,16 @@ import (
 )
 
 type OSSDirectConfig struct {
-	Enabled         bool
-	Endpoint        string
-	Bucket          string
-	AccessKeyID     string
-	AccessKeySecret string
-	PresignExpiry   time.Duration
-	PublicEndpoint  string
-	PartSize        int64
+	Enabled             bool
+	Endpoint            string
+	Bucket              string
+	AccessKeyID         string
+	AccessKeySecret     string
+	PresignExpiry       time.Duration
+	UploadPresignExpiry time.Duration
+	HTTPTimeout         time.Duration
+	PublicEndpoint      string
+	PartSize            int64
 }
 
 type OSSDirectService struct {
@@ -47,6 +49,12 @@ func NewOSSDirectService(cfg OSSDirectConfig) *OSSDirectService {
 	if cfg.PresignExpiry <= 0 {
 		cfg.PresignExpiry = 15 * time.Minute
 	}
+	if cfg.UploadPresignExpiry <= 0 {
+		cfg.UploadPresignExpiry = 2 * time.Hour
+	}
+	if cfg.HTTPTimeout <= 0 {
+		cfg.HTTPTimeout = 5 * time.Minute
+	}
 	if cfg.PublicEndpoint == "" {
 		cfg.PublicEndpoint = cfg.Endpoint
 	}
@@ -55,7 +63,7 @@ func NewOSSDirectService(cfg OSSDirectConfig) *OSSDirectService {
 	}
 	return &OSSDirectService{
 		cfg:        cfg,
-		httpClient: &http.Client{Timeout: 30 * time.Second},
+		httpClient: &http.Client{Timeout: cfg.HTTPTimeout},
 		nowFn:      time.Now,
 	}
 }
@@ -107,6 +115,13 @@ type OSSDirectDownloadInfo struct {
 	ExpiresAt   time.Time `json:"expires_at"`
 }
 
+type OSSObjectInfo struct {
+	ContentLength int64
+	ContentType   string
+	ETag          string
+	CRC64ECMA     string
+}
+
 type OSSCompletePart struct {
 	PartNumber int    `xml:"PartNumber" json:"part_number"`
 	ETag       string `xml:"ETag" json:"etag"`
@@ -120,6 +135,41 @@ func (s *OSSDirectService) BuildObjectKey(taskRef, assetNo string, versionNo int
 	return fmt.Sprintf("tasks/%s/assets/%s/v%d/%s/%s", taskRef, assetNo, versionNo, roleSubdir, storageFilename)
 }
 
+func (s *OSSDirectService) BuildUploadSessionObjectKey(taskRef, sessionID, filename string) string {
+	taskRef = sanitizeOSSObjectKeySegment(taskRef, "task")
+	sessionID = sanitizeOSSObjectKeySegment(sessionID, "session")
+	storageFilename := sessionID
+	if ext := validObjectKeyExtension(filename); ext != "" {
+		storageFilename += "." + strings.ToLower(ext)
+	}
+	return fmt.Sprintf("tasks/%s/upload-sessions/%s/%s", taskRef, sessionID, storageFilename)
+}
+
+func (s *OSSDirectService) CreateUploadPlan(ctx context.Context, objectKey string, fileSize int64, contentType string) (*OSSDirectUploadPlan, error) {
+	return s.createUploadPlan(ctx, objectKey, fileSize, contentType, true)
+}
+
+// CreateServerUploadPlan signs an upload URL against the server endpoint.
+// Browser upload plans must continue to use CreateUploadPlan so internal OSS
+// hostnames are never exposed to clients.
+func (s *OSSDirectService) CreateServerUploadPlan(ctx context.Context, objectKey string, fileSize int64, contentType string) (*OSSDirectUploadPlan, error) {
+	return s.createUploadPlan(ctx, objectKey, fileSize, contentType, false)
+}
+
+func (s *OSSDirectService) createUploadPlan(ctx context.Context, objectKey string, fileSize int64, contentType string, browser bool) (*OSSDirectUploadPlan, error) {
+	if !s.Enabled() {
+		return nil, fmt.Errorf("oss direct service is not enabled")
+	}
+	if fileSize <= s.cfg.PartSize {
+		return s.createSingleUploadPlan(objectKey, contentType, browser)
+	}
+	return s.createMultipartUploadPlan(ctx, objectKey, fileSize, contentType, browser)
+}
+
+func (s *OSSDirectService) UsesMultipartUpload(fileSize int64) bool {
+	return s != nil && fileSize > s.cfg.PartSize
+}
+
 func normalizeRequiredUploadContentType(contentType string) string {
 	if trimmed := strings.TrimSpace(contentType); trimmed != "" {
 		return trimmed
@@ -128,6 +178,30 @@ func normalizeRequiredUploadContentType(contentType string) string {
 }
 
 func (s *OSSDirectService) CreateMultipartUploadPlan(ctx context.Context, objectKey string, fileSize int64, contentType string) (*OSSDirectUploadPlan, error) {
+	return s.createMultipartUploadPlan(ctx, objectKey, fileSize, contentType, true)
+}
+
+// ResumeMultipartUploadPlan only signs parts for an already authorized upload.
+// The media coordinator checks the lease and persisted object/upload binding.
+func (s *OSSDirectService) ResumeMultipartUploadPlan(objectKey, uploadID string, fileSize, partSize int64, contentType string) (*OSSDirectUploadPlan, error) {
+	if !s.Enabled() || objectKey == "" || uploadID == "" || partSize <= 0 || fileSize < 0 {
+		return nil, fmt.Errorf("invalid multipart resume")
+	}
+	count := int((fileSize + partSize - 1) / partSize)
+	if count == 0 {
+		count = 1
+	}
+	if count > 10000 {
+		return nil, fmt.Errorf("too many multipart parts")
+	}
+	parts := make([]OSSPresignedPart, count)
+	for i := range parts {
+		parts[i] = s.presignPartUploadURL(objectKey, uploadID, i+1, contentType, true)
+	}
+	return &OSSDirectUploadPlan{Mode: "multipart", ObjectKey: objectKey, UploadID: uploadID, Parts: parts, PartSize: partSize, ExpiresAt: s.now().Add(s.cfg.UploadPresignExpiry), Method: http.MethodPut, RequiredContentType: normalizeRequiredUploadContentType(contentType)}, nil
+}
+
+func (s *OSSDirectService) createMultipartUploadPlan(ctx context.Context, objectKey string, fileSize int64, contentType string, browser bool) (*OSSDirectUploadPlan, error) {
 	if !s.Enabled() {
 		return nil, fmt.Errorf("oss direct service is not enabled")
 	}
@@ -151,14 +225,18 @@ func (s *OSSDirectService) CreateMultipartUploadPlan(ctx context.Context, object
 
 	parts := make([]OSSPresignedPart, partsTotal)
 	for i := 0; i < partsTotal; i++ {
-		parts[i] = s.presignPartUploadURL(objectKey, init.UploadID, i+1, contentType)
+		parts[i] = s.presignPartUploadURL(objectKey, init.UploadID, i+1, contentType, browser)
 	}
 
-	expires := s.now().Add(s.cfg.PresignExpiry)
+	expires := s.now().Add(s.cfg.UploadPresignExpiry)
 
 	log.Printf("oss_direct_create_multipart_plan object_key=%s upload_id=%s parts_total=%d part_size=%d",
 		objectKey, init.UploadID, partsTotal, partSize)
 
+	endpoint := s.cfg.Endpoint
+	if browser {
+		endpoint = s.cfg.PublicEndpoint
+	}
 	return &OSSDirectUploadPlan{
 		Mode:                "multipart",
 		ObjectKey:           objectKey,
@@ -168,24 +246,34 @@ func (s *OSSDirectService) CreateMultipartUploadPlan(ctx context.Context, object
 		ExpiresAt:           expires,
 		Method:              http.MethodPut,
 		Bucket:              s.cfg.Bucket,
-		Endpoint:            s.cfg.PublicEndpoint,
+		Endpoint:            endpoint,
 		RequiredContentType: contentType,
 	}, nil
 }
 
 func (s *OSSDirectService) CreateSingleUploadPlan(objectKey, contentType string) (*OSSDirectUploadPlan, error) {
+	return s.createSingleUploadPlan(objectKey, contentType, true)
+}
+
+func (s *OSSDirectService) createSingleUploadPlan(objectKey, contentType string, browser bool) (*OSSDirectUploadPlan, error) {
 	if !s.Enabled() {
 		return nil, fmt.Errorf("oss direct service is not enabled")
 	}
 	contentType = normalizeRequiredUploadContentType(contentType)
 
-	expires := s.now().Add(s.cfg.PresignExpiry)
+	expires := s.now().Add(s.cfg.UploadPresignExpiry)
 	expiresStr := strconv.FormatInt(expires.Unix(), 10)
 
 	canonResource := "/" + s.cfg.Bucket + "/" + objectKey
 	sig := s.signV1(http.MethodPut, "", contentType, expiresStr, "", canonResource)
 
-	presignURL := s.publicBucketURL() + "/" + ossEscapePath(objectKey) +
+	bucketURL := s.bucketURL()
+	endpoint := s.cfg.Endpoint
+	if browser {
+		bucketURL = s.publicBucketURL()
+		endpoint = s.cfg.PublicEndpoint
+	}
+	presignURL := bucketURL + "/" + ossEscapePath(objectKey) +
 		"?OSSAccessKeyId=" + url.QueryEscape(s.cfg.AccessKeyID) +
 		"&Expires=" + expiresStr +
 		"&Signature=" + url.QueryEscape(sig)
@@ -199,7 +287,7 @@ func (s *OSSDirectService) CreateSingleUploadPlan(objectKey, contentType string)
 		ExpiresAt:           expires,
 		Method:              http.MethodPut,
 		Bucket:              s.cfg.Bucket,
-		Endpoint:            s.cfg.PublicEndpoint,
+		Endpoint:            endpoint,
 		RequiredContentType: contentType,
 	}, nil
 }
@@ -295,7 +383,18 @@ func (s *OSSDirectService) PresignDownloadURLWithFilename(objectKey, filename st
 }
 
 func (s *OSSDirectService) PresignPreviewURL(objectKey string) *OSSDirectDownloadInfo {
-	return s.presignGetURL(objectKey, "inline")
+	return s.presignGetURLWithQuery(objectKey, map[string]string{"response-content-disposition": "inline", "response-cache-control": s.previewCacheControl()}, true)
+}
+
+func (s *OSSDirectService) previewCacheControl() string {
+	seconds := int64(s.cfg.PresignExpiry/time.Second) / 2
+	if seconds > 120 {
+		seconds = 120
+	}
+	if seconds < 0 {
+		seconds = 0
+	}
+	return fmt.Sprintf("private,max-age=%d", seconds)
 }
 
 func (s *OSSDirectService) PresignPreviewURLWithProcess(objectKey, process string) *OSSDirectDownloadInfo {
@@ -305,11 +404,20 @@ func (s *OSSDirectService) PresignPreviewURLWithProcess(objectKey, process strin
 	}
 	return s.presignGetURLWithQuery(objectKey, map[string]string{
 		"response-content-disposition": "inline",
+		"response-cache-control":       s.previewCacheControl(),
 		"x-oss-process":                process,
-	})
+	}, true)
 }
 
 func (s *OSSDirectService) UploadObject(ctx context.Context, objectKey, contentType string, body []byte) error {
+	return s.uploadObject(ctx, objectKey, contentType, "", body)
+}
+
+func (s *OSSDirectService) UploadDerivedPreviewObject(ctx context.Context, objectKey, contentType string, body []byte) error {
+	return s.uploadObject(ctx, objectKey, contentType, "private,max-age=86400,immutable", body)
+}
+
+func (s *OSSDirectService) uploadObject(ctx context.Context, objectKey, contentType, cacheControl string, body []byte) error {
 	if !s.Enabled() {
 		return fmt.Errorf("oss direct service is not enabled")
 	}
@@ -330,6 +438,9 @@ func (s *OSSDirectService) UploadObject(ctx context.Context, objectKey, contentT
 	date := time.Now().UTC().Format(http.TimeFormat)
 	req.Header.Set("Date", date)
 	req.Header.Set("Content-Type", contentType)
+	if cacheControl = strings.TrimSpace(cacheControl); cacheControl != "" {
+		req.Header.Set("Cache-Control", cacheControl)
+	}
 
 	canonResource := "/" + s.cfg.Bucket + "/" + objectKey
 	sig := s.signV1(http.MethodPut, "", contentType, date, "", canonResource)
@@ -386,17 +497,28 @@ func (s *OSSDirectService) UploadObjectFromReader(ctx context.Context, objectKey
 }
 
 func (s *OSSDirectService) HeadObject(ctx context.Context, objectKey string) (bool, error) {
+	_, exists, err := s.StatObject(ctx, objectKey)
+	return exists, err
+}
+
+// PresignERPImageURL omits content-disposition so the URL stays within ERP
+// image-field limits. It remains a time-limited, signed private-object URL.
+func (s *OSSDirectService) PresignERPImageURL(objectKey string) *OSSDirectDownloadInfo {
+	return s.presignGetURLWithQuery(objectKey, nil)
+}
+
+func (s *OSSDirectService) StatObject(ctx context.Context, objectKey string) (*OSSObjectInfo, bool, error) {
 	if !s.Enabled() {
-		return false, fmt.Errorf("oss direct service is not enabled")
+		return nil, false, fmt.Errorf("oss direct service is not enabled")
 	}
 	objectKey = strings.TrimSpace(objectKey)
 	if objectKey == "" {
-		return false, fmt.Errorf("oss direct head object_key is required")
+		return nil, false, fmt.Errorf("oss direct head object_key is required")
 	}
 	reqURL := s.bucketURL() + "/" + ossEscapePath(objectKey)
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, reqURL, nil)
 	if err != nil {
-		return false, fmt.Errorf("oss direct head build request: %w", err)
+		return nil, false, fmt.Errorf("oss direct head build request: %w", err)
 	}
 	date := time.Now().UTC().Format(http.TimeFormat)
 	req.Header.Set("Date", date)
@@ -407,17 +529,22 @@ func (s *OSSDirectService) HeadObject(ctx context.Context, objectKey string) (bo
 
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
-		return false, fmt.Errorf("oss direct head request: %w", err)
+		return nil, false, fmt.Errorf("oss direct head request: %w", err)
 	}
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusOK:
-		return true, nil
+		return &OSSObjectInfo{
+			ContentLength: resp.ContentLength,
+			ContentType:   strings.TrimSpace(resp.Header.Get("Content-Type")),
+			ETag:          strings.Trim(strings.TrimSpace(resp.Header.Get("ETag")), `"`),
+			CRC64ECMA:     strings.TrimSpace(resp.Header.Get("X-Oss-Hash-Crc64ecma")),
+		}, true, nil
 	case http.StatusNotFound:
-		return false, nil
+		return nil, false, nil
 	default:
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return false, fmt.Errorf("oss direct head failed: status=%d body=%s", resp.StatusCode, string(raw))
+		return nil, false, fmt.Errorf("oss direct head failed: status=%d body=%s", resp.StatusCode, string(raw))
 	}
 }
 
@@ -527,12 +654,21 @@ func (s *OSSDirectService) presignGetURL(objectKey, disposition string) *OSSDire
 	})
 }
 
-func (s *OSSDirectService) presignGetURLWithQuery(objectKey string, subresources map[string]string) *OSSDirectDownloadInfo {
+func (s *OSSDirectService) presignGetURLWithQuery(objectKey string, subresources map[string]string, stablePreview ...bool) *OSSDirectDownloadInfo {
 	if !s.Enabled() || strings.TrimSpace(objectKey) == "" {
 		return nil
 	}
 
 	expires := s.now().Add(s.cfg.PresignExpiry)
+	if len(stablePreview) > 0 && stablePreview[0] {
+		bucket := 5 * time.Minute
+		if s.cfg.PresignExpiry < 2*bucket {
+			bucket = s.cfg.PresignExpiry / 2
+		}
+		if bucket >= time.Second {
+			expires = s.now().Truncate(bucket).Add(s.cfg.PresignExpiry)
+		}
+	}
 	expiresStr := strconv.FormatInt(expires.Unix(), 10)
 
 	keys := make([]string, 0, len(subresources))
@@ -618,16 +754,20 @@ func (s *OSSDirectService) initiateMultipartUpload(ctx context.Context, objectKe
 	}, nil
 }
 
-func (s *OSSDirectService) presignPartUploadURL(objectKey, uploadID string, partNumber int, contentType string) OSSPresignedPart {
+func (s *OSSDirectService) presignPartUploadURL(objectKey, uploadID string, partNumber int, contentType string, browser bool) OSSPresignedPart {
 	contentType = normalizeRequiredUploadContentType(contentType)
-	expires := s.now().Add(s.cfg.PresignExpiry)
+	expires := s.now().Add(s.cfg.UploadPresignExpiry)
 	expiresStr := strconv.FormatInt(expires.Unix(), 10)
 
 	canonResource := "/" + s.cfg.Bucket + "/" + objectKey + "?partNumber=" + strconv.Itoa(partNumber) + "&uploadId=" + uploadID
 
 	sig := s.signV1(http.MethodPut, "", contentType, expiresStr, "", canonResource)
 
-	presignURL := s.publicBucketURL() + "/" + ossEscapePath(objectKey) +
+	bucketURL := s.bucketURL()
+	if browser {
+		bucketURL = s.publicBucketURL()
+	}
+	presignURL := bucketURL + "/" + ossEscapePath(objectKey) +
 		"?partNumber=" + strconv.Itoa(partNumber) +
 		"&uploadId=" + url.QueryEscape(uploadID) +
 		"&OSSAccessKeyId=" + url.QueryEscape(s.cfg.AccessKeyID) +
@@ -913,6 +1053,24 @@ func validObjectKeyExtension(filename string) string {
 		return ext
 	}
 	return ""
+}
+
+func sanitizeOSSObjectKeySegment(value, fallback string) string {
+	value = strings.TrimSpace(value)
+	var builder strings.Builder
+	for _, r := range value {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
+			builder.WriteRune(r)
+		default:
+			builder.WriteByte('_')
+		}
+	}
+	result := strings.Trim(builder.String(), "._-")
+	if result == "" {
+		return fallback
+	}
+	return result
 }
 
 func randomHex8() string {

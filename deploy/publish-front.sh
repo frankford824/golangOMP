@@ -6,9 +6,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 FRONT="$ROOT/dist/front"
+VERIFY_STATIC_ARTIFACT="$ROOT/deploy/verify-static-artifact.mjs"
 SSH_HOST="${SSH_HOST:-jst_ecs}"
 REMOTE_WEB="/var/www/yongbo.cloud"
 REMOTE_BACKUP_PARENT="/var/www/backups"
+EXPECTED_COMMIT="$(git -C "$ROOT" rev-parse HEAD)"
 
 SKIP_CHECKS=false
 SKIP_VERIFY=false
@@ -34,11 +36,26 @@ done
 die() { echo "[publish-front] ERROR: $*" >&2; exit 1; }
 step() { echo "[publish-front] $*"; }
 
-if [[ "$SKIP_CHECKS" != "true" ]]; then
-  step "Local check: dist/front ..."
+guard_main_artifact() {
+  command -v node >/dev/null || die "node is required for static artifact manifest validation"
+  node "$VERIFY_STATIC_ARTIFACT" --app main-ops --dir "$FRONT" --expected-commit "$EXPECTED_COMMIT" || die "static artifact manifest validation failed"
   [[ -d "$FRONT" ]] || die "Missing directory: $FRONT"
   [[ -f "$FRONT/index.html" ]] || die "Missing file: $FRONT/index.html"
   [[ -d "$FRONT/assets" ]] || die "Missing directory: $FRONT/assets"
+  [[ ! -f "$FRONT/asset.html" ]] || die "dist/front contains asset.html; refusing to publish an asset-workbench bundle to yongbo.cloud"
+  if ! grep -q 'id="app"' "$FRONT/index.html"; then
+    die "dist/front/index.html does not contain the main-ops mount node"
+  fi
+  if grep -qE 'asset-workbench-app|<title>[[:space:]]*资产工作台[[:space:]]*</title>|src="/assets/asset-[^"]+\.js"' "$FRONT/index.html"; then
+    die "dist/front/index.html looks like an asset-workbench entry; rebuild the main frontend before publishing yongbo.cloud"
+  fi
+}
+
+step "Artifact identity guard: main-ops frontend ..."
+guard_main_artifact
+
+if [[ "$SKIP_CHECKS" != "true" ]]; then
+  step "Local check: dist/front ..."
   if grep -qE 'localhost|127\.0\.0\.1' "$FRONT/index.html"; then
     die "index.html contains localhost or 127.0.0.1"
   fi
@@ -62,13 +79,13 @@ if [[ "$SKIP_CHECKS" != "true" ]]; then
   step "Local checks passed"
 fi
 
-command -v ssh >/dev/null || die "ssh is required"
-command -v scp >/dev/null || die "scp is required"
-
 if [[ "$DRY_RUN" == "true" ]]; then
   step "DryRun: Host=$SSH_HOST source=$FRONT target=$REMOTE_WEB"
   exit 0
 fi
+
+command -v ssh >/dev/null || die "ssh is required"
+command -v scp >/dev/null || die "scp is required"
 
 step "Fetch remote UTC timestamp ..."
 TS="$(ssh "$SSH_HOST" 'date -u +%Y%m%dT%H%M%SZ' | tr -d '\r\n')"
@@ -86,6 +103,10 @@ if command -v rsync >/dev/null 2>&1; then
 else
   scp -r "$FRONT"/* "$SSH_HOST:$STAGING/"
 fi
+
+step "Remote artifact guard: main-ops staging ..."
+ssh "$SSH_HOST" "test -f \"$STAGING/index.html\" && test -d \"$STAGING/assets\" && test -f \"$STAGING/static-artifact-manifest.json\" && test ! -f \"$STAGING/asset.html\" && grep -q 'id=\"app\"' \"$STAGING/index.html\" && ! grep -q 'asset-workbench-app' \"$STAGING/index.html\" && ! grep -Eq 'src=\"/assets/asset-[^\"]+\\.js\"' \"$STAGING/index.html\" && grep -Eq '\"app\"[[:space:]]*:[[:space:]]*\"main-ops\"' \"$STAGING/static-artifact-manifest.json\" && grep -Eq '\"entry\"[[:space:]]*:[[:space:]]*\"index.html\"' \"$STAGING/static-artifact-manifest.json\" && grep -Eq '\"targetHost\"[[:space:]]*:[[:space:]]*\"yongbo.cloud\"' \"$STAGING/static-artifact-manifest.json\" && grep -Eq '\"targetWebRoot\"[[:space:]]*:[[:space:]]*\"/var/www/yongbo.cloud\"' \"$STAGING/static-artifact-manifest.json\" && grep -Eq '\"gitCommit\"[[:space:]]*:[[:space:]]*\"$EXPECTED_COMMIT\"' \"$STAGING/static-artifact-manifest.json\"" \
+  || die "staged artifact failed the main-ops identity guard"
 
 step "Sync to web root, chmod, nginx reload"
 ssh "$SSH_HOST" "rsync -a --delete \"$STAGING\"/ \"$REMOTE_WEB\"/ && chmod -R a+rX \"$REMOTE_WEB\" && nginx -t && systemctl reload nginx"

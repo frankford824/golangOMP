@@ -62,22 +62,6 @@ export function activeSkuCodeForSelection(task: Task, sel: BatchObjectSelection)
 }
 
 /**
- * 统一上传会话 target_sku_code 的产出规则：
- * - 采购任务不传
- * - 非批量任务不传
- * - 批量任务按当前对象选择返回 sku
- */
-export function targetSkuCodeForUpload(
-  task: Task,
-  sel: BatchObjectSelection,
-  opts?: { isPurchase?: boolean },
-): string | undefined {
-  if (opts?.isPurchase) return undefined
-  if (!taskHasSkuItemsForBatchUi(task)) return undefined
-  return activeSkuCodeForSelection(task, sel) ?? undefined
-}
-
-/**
  * @param parallelRowIndex 与 `buildParallelProductRows(task)[i].index` 一致
  */
 export function selectionFromProductIndex(task: Task, parallelRowIndex: number): BatchObjectSelection {
@@ -153,28 +137,6 @@ export function assetVersionMatchesActiveSku(
   if (!scope) return false
   const activeSku = activeSkuCodeForSelection(task, sel)
   return !!(activeSku && activeSku === scope)
-}
-
-/**
- * 仓库接收详情定稿图：有 scope 时与当前商品 Tab 的 SKU 严格一致；
- * 无 scope 时仅一条并列商品则视为该任务交付（常见原品单 SKU + sku_items 占位）；
- * 多条商品且无 scope 时仅落在第一个 Tab（避免串图，待后端补 scope）。
- */
-export function assetVersionMatchesWarehouseProduct(
-  v: TaskAssetVersion,
-  sel: BatchObjectSelection,
-  task: Task,
-): boolean {
-  if (!taskHasSkuItemsForBatchUi(task)) return true
-  const scope = v.scopeSkuCode?.trim()
-  if (scope) {
-    const activeSku = activeSkuCodeForSelection(task, sel)
-    return !!(activeSku && activeSku === scope)
-  }
-  const n = task.skuItems?.length ?? 0
-  if (n <= 1) return true
-  /** 多商品任务下无 scope 的定稿不自动归属商品 1，由共享区展示 */
-  return false
 }
 
 export function assetVersionIsSharedForBatch(v: TaskAssetVersion, task: Task): boolean {

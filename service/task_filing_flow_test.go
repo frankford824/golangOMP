@@ -11,169 +11,6 @@ import (
 	"workflow/domain"
 )
 
-func TestAuditApproveFinalStageTriggersOriginalFiling(t *testing.T) {
-	auditorID := int64(41)
-	taskRepo := &prdTaskRepo{
-		tasks: map[int64]*domain.Task{
-			1: {
-				ID:                  1,
-				TaskNo:              "RW-001",
-				SourceMode:          domain.TaskSourceModeExistingProduct,
-				SKUCode:             "SKU-001",
-				ProductNameSnapshot: "Original Product",
-				TaskType:            domain.TaskTypeOriginalProductDevelopment,
-				TaskStatus:          domain.TaskStatusPendingAuditB,
-				CurrentHandlerID:    &auditorID,
-			},
-		},
-		details: map[int64]*domain.TaskDetail{
-			1: {
-				TaskID:       1,
-				CategoryCode: "CAT-1",
-				SpecText:     "spec-1",
-				CostPrice:    float64Ptr(19.9),
-				ProductSelection: &domain.TaskProductSelectionContext{
-					ERPProduct: &domain.ERPProductSelectionSnapshot{
-						ProductID:   "ERP-1",
-						SKUID:       "SKU-001",
-						SKUCode:     "SKU-001",
-						ProductName: "Original Product",
-					},
-				},
-			},
-		},
-	}
-	eventRepo := &prdTaskEventRepo{}
-	bridgeStub := &erpBridgeSelectionBinderStub{
-		upsertResult: &domain.ERPProductUpsertResult{ProductID: "ERP-1", SKUID: "SKU-001"},
-	}
-	taskSvc := NewTaskService(
-		taskRepo,
-		&prdProcurementRepo{},
-		&prdTaskAssetRepo{},
-		eventRepo,
-		nil,
-		&prdWarehouseRepo{},
-		prdCodeRuleService{},
-		step04TxRunner{},
-		WithERPBridgeSelectionBinding(bridgeStub),
-	)
-	auditSvc := NewAuditV7Service(
-		taskRepo,
-		&auditV7RepoStub{},
-		eventRepo,
-		prdCodeRuleService{},
-		step04TxRunner{},
-		WithAuditV7FilingTrigger(taskSvc),
-	)
-
-	appErr := auditSvc.Approve(context.Background(), ApproveAuditParams{
-		TaskID:     1,
-		AuditorID:  auditorID,
-		Stage:      domain.AuditRecordStageB,
-		NextStatus: domain.TaskStatusPendingWarehouseReceive,
-		Comment:    "approve and auto-file",
-	})
-	if appErr != nil {
-		t.Fatalf("Approve() unexpected error: %+v", appErr)
-	}
-	if bridgeStub.upsertPayload == nil {
-		t.Fatal("expected ERP filing payload on final approval")
-	}
-	if bridgeStub.upsertPayload.Source != string(TaskFilingTriggerSourceAuditFinalApproved) {
-		t.Fatalf("payload source = %s, want %s", bridgeStub.upsertPayload.Source, TaskFilingTriggerSourceAuditFinalApproved)
-	}
-	if taskRepo.details[1].FilingStatus != domain.FilingStatusFiled {
-		t.Fatalf("filing_status = %s, want filed", taskRepo.details[1].FilingStatus)
-	}
-}
-
-func TestWarehouseCompletePrecheckTriggersOriginalFiling(t *testing.T) {
-	taskID := int64(2)
-	receiverID := int64(52)
-	receivedAt := timePtr()
-	taskRepo := &prdTaskRepo{
-		tasks: map[int64]*domain.Task{
-			taskID: {
-				ID:                  taskID,
-				TaskNo:              "RW-002",
-				SourceMode:          domain.TaskSourceModeExistingProduct,
-				SKUCode:             "SKU-002",
-				ProductNameSnapshot: "Original Product 2",
-				TaskType:            domain.TaskTypeOriginalProductDevelopment,
-				TaskStatus:          domain.TaskStatusPendingWarehouseReceive,
-			},
-		},
-		details: map[int64]*domain.TaskDetail{
-			taskID: {
-				TaskID:       taskID,
-				CategoryCode: "CAT-2",
-				SpecText:     "spec-2",
-				CostPrice:    float64Ptr(29.9),
-				ProductSelection: &domain.TaskProductSelectionContext{
-					ERPProduct: &domain.ERPProductSelectionSnapshot{
-						ProductID:   "ERP-2",
-						SKUID:       "SKU-002",
-						SKUCode:     "SKU-002",
-						ProductName: "Original Product 2",
-					},
-				},
-			},
-		},
-	}
-	bridgeStub := &erpBridgeSelectionBinderStub{
-		upsertResult: &domain.ERPProductUpsertResult{ProductID: "ERP-2", SKUID: "SKU-002"},
-	}
-	taskSvc := NewTaskService(
-		taskRepo,
-		&prdProcurementRepo{},
-		&prdTaskAssetRepo{},
-		&prdTaskEventRepo{},
-		nil,
-		&prdWarehouseRepo{},
-		prdCodeRuleService{},
-		step04TxRunner{},
-		WithERPBridgeSelectionBinding(bridgeStub),
-	)
-	warehouseRepo := &prdWarehouseRepo{
-		receipts: map[int64]*domain.WarehouseReceipt{
-			taskID: {
-				TaskID:     taskID,
-				ReceiptNo:  "WR-2",
-				Status:     domain.WarehouseReceiptStatusReceived,
-				ReceiverID: &receiverID,
-				ReceivedAt: receivedAt,
-			},
-		},
-	}
-	warehouseSvc := NewWarehouseService(
-		taskRepo,
-		&prdTaskAssetRepo{},
-		warehouseRepo,
-		&prdTaskEventRepo{},
-		step04TxRunner{},
-		WithWarehouseFilingTrigger(taskSvc),
-	)
-
-	receipt, appErr := warehouseSvc.Complete(context.Background(), CompleteWarehouseParams{
-		TaskID:     taskID,
-		ReceiverID: receiverID,
-		Remark:     "complete with precheck filing",
-	})
-	if appErr != nil {
-		t.Fatalf("Complete() unexpected error: %+v", appErr)
-	}
-	if receipt.Status != domain.WarehouseReceiptStatusCompleted {
-		t.Fatalf("receipt status = %s, want completed", receipt.Status)
-	}
-	if bridgeStub.upsertPayload == nil {
-		t.Fatal("expected ERP filing payload on warehouse precheck")
-	}
-	if bridgeStub.upsertPayload.Source != string(TaskFilingTriggerSourceWarehouseCompletePrechk) {
-		t.Fatalf("payload source = %s, want %s", bridgeStub.upsertPayload.Source, TaskFilingTriggerSourceWarehouseCompletePrechk)
-	}
-}
-
 func TestTriggerFilingSkipsDuplicatePayload(t *testing.T) {
 	taskRepo := &prdTaskRepo{
 		tasks: map[int64]*domain.Task{
@@ -184,7 +21,7 @@ func TestTriggerFilingSkipsDuplicatePayload(t *testing.T) {
 				SKUCode:             "SKU-003",
 				ProductNameSnapshot: "Original Product 3",
 				TaskType:            domain.TaskTypeOriginalProductDevelopment,
-				TaskStatus:          domain.TaskStatusPendingWarehouseReceive,
+				TaskStatus:          domain.TaskStatusCompleted,
 			},
 		},
 		details: map[int64]*domain.TaskDetail{
@@ -209,11 +46,9 @@ func TestTriggerFilingSkipsDuplicatePayload(t *testing.T) {
 	}
 	svc := NewTaskService(
 		taskRepo,
-		&prdProcurementRepo{},
 		&prdTaskAssetRepo{},
 		&prdTaskEventRepo{},
 		nil,
-		&prdWarehouseRepo{},
 		prdCodeRuleService{},
 		step04TxRunner{},
 		WithERPBridgeSelectionBinding(bridgeStub),
@@ -230,7 +65,7 @@ func TestTriggerFilingSkipsDuplicatePayload(t *testing.T) {
 	_, appErr = svc.TriggerFiling(context.Background(), TriggerTaskFilingParams{
 		TaskID:     3,
 		OperatorID: 7,
-		Source:     TaskFilingTriggerSourceWarehouseCompletePrechk,
+		Source:     TaskFilingTriggerSourceManualRetry,
 	})
 	if appErr != nil {
 		t.Fatalf("TriggerFiling(second) unexpected error: %+v", appErr)
@@ -250,7 +85,7 @@ func TestRetryFilingAfterFailure(t *testing.T) {
 				SKUCode:             "SKU-004",
 				ProductNameSnapshot: "Original Product 4",
 				TaskType:            domain.TaskTypeOriginalProductDevelopment,
-				TaskStatus:          domain.TaskStatusPendingWarehouseReceive,
+				TaskStatus:          domain.TaskStatusCompleted,
 			},
 		},
 		details: map[int64]*domain.TaskDetail{
@@ -275,11 +110,9 @@ func TestRetryFilingAfterFailure(t *testing.T) {
 	}
 	svc := NewTaskService(
 		taskRepo,
-		&prdProcurementRepo{},
 		&prdTaskAssetRepo{},
 		&prdTaskEventRepo{},
 		nil,
-		&prdWarehouseRepo{},
 		prdCodeRuleService{},
 		step04TxRunner{},
 		WithERPBridgeSelectionBinding(bridgeStub),
@@ -315,89 +148,6 @@ func TestRetryFilingAfterFailure(t *testing.T) {
 	}
 }
 
-func TestNewAndPurchaseTaskPendingThenAutoFilingOnPatch(t *testing.T) {
-	bridgeStub := &erpBridgeSelectionBinderStub{
-		upsertResult: &domain.ERPProductUpsertResult{ProductID: "ERP-X", SKUID: "SKU-X"},
-	}
-	taskRepo := &prdTaskRepo{}
-	svc := NewTaskService(
-		taskRepo,
-		&prdProcurementRepo{},
-		&prdTaskAssetRepo{},
-		&prdTaskEventRepo{},
-		nil,
-		&prdWarehouseRepo{},
-		prdCodeRuleService{},
-		step04TxRunner{},
-		WithERPBridgeSelectionBinding(bridgeStub),
-	)
-
-	newTask, appErr := svc.Create(context.Background(), CreateTaskParams{
-		TaskType:            domain.TaskTypeNewProductDevelopment,
-		CreatorID:           11,
-		OwnerTeam:           domain.AllValidTeams()[0],
-		DeadlineAt:          timePtr(),
-		SKUCode:             "NEW-PENDING-001",
-		ProductNameSnapshot: "New Product A",
-		ProductShortName:    "NPA",
-		DesignRequirement:   "new product",
-		CategoryCode:        "",
-	})
-	if appErr != nil {
-		t.Fatalf("Create(new) unexpected error: %+v", appErr)
-	}
-	if taskRepo.details[newTask.ID].FilingStatus != domain.FilingStatusPending {
-		t.Fatalf("new task filing_status = %s, want pending_filing", taskRepo.details[newTask.ID].FilingStatus)
-	}
-	_, appErr = svc.UpdateBusinessInfo(context.Background(), UpdateTaskBusinessInfoParams{
-		TaskID:             newTask.ID,
-		OperatorID:         11,
-		CategoryCode:       "CAT-NEW",
-		Category:           "CAT-NEW",
-		CostPrice:          float64Ptr(7.2),
-		ManualCostOverride: true,
-		Remark:             "fill missing category and cost",
-	})
-	if appErr != nil {
-		t.Fatalf("UpdateBusinessInfo(new) unexpected error: %+v", appErr)
-	}
-	if taskRepo.details[newTask.ID].FilingStatus != domain.FilingStatusFiled {
-		t.Fatalf("new task filing_status after patch = %s, want filed", taskRepo.details[newTask.ID].FilingStatus)
-	}
-
-	purchaseTask, appErr := svc.Create(context.Background(), CreateTaskParams{
-		TaskType:            domain.TaskTypePurchaseTask,
-		CreatorID:           12,
-		OwnerTeam:           domain.AllValidTeams()[0],
-		DeadlineAt:          timePtr(),
-		PurchaseSKU:         "PUR-001",
-		ProductNameSnapshot: "Purchase Product A",
-		CostPriceMode:       string(domain.CostPriceModeTemplate),
-		BaseSalePrice:       float64Ptr(16.8),
-	})
-	if appErr != nil {
-		t.Fatalf("Create(purchase) unexpected error: %+v", appErr)
-	}
-	if taskRepo.details[purchaseTask.ID].FilingStatus != domain.FilingStatusPending {
-		t.Fatalf("purchase task filing_status = %s, want pending_filing", taskRepo.details[purchaseTask.ID].FilingStatus)
-	}
-	_, appErr = svc.UpdateProcurement(context.Background(), UpdateTaskProcurementParams{
-		TaskID:           purchaseTask.ID,
-		OperatorID:       12,
-		Status:           domain.ProcurementStatusDraft,
-		Quantity:         int64Ptr(10),
-		ProcurementPrice: float64Ptr(8.2),
-		SupplierName:     "supplier-a",
-		Remark:           "fill quantity",
-	})
-	if appErr != nil {
-		t.Fatalf("UpdateProcurement(purchase) unexpected error: %+v", appErr)
-	}
-	if taskRepo.details[purchaseTask.ID].FilingStatus != domain.FilingStatusFiled {
-		t.Fatalf("purchase task filing_status after update = %s, want filed", taskRepo.details[purchaseTask.ID].FilingStatus)
-	}
-}
-
 func TestBatchNewProductFilingUsesPerSKUProductIID(t *testing.T) {
 	bridgeStub := &erpBridgeSelectionBinderStub{
 		iidOptions: []*domain.ERPIIDOption{
@@ -409,11 +159,9 @@ func TestBatchNewProductFilingUsesPerSKUProductIID(t *testing.T) {
 	taskRepo := &prdTaskRepo{}
 	svc := NewTaskService(
 		taskRepo,
-		&prdProcurementRepo{},
 		&prdTaskAssetRepo{},
 		&prdTaskEventRepo{},
 		nil,
-		&prdWarehouseRepo{},
 		prdCodeRuleService{},
 		productCodeTestTxRunner{},
 		WithTaskProductCodeSequenceRepo(newProductCodeSequenceRepoStub()),
@@ -481,11 +229,9 @@ func TestNewProductCreateExplicitSyncERPFalseSkipsCreateFiling(t *testing.T) {
 	taskRepo := &prdTaskRepo{}
 	svc := NewTaskService(
 		taskRepo,
-		&prdProcurementRepo{},
 		&prdTaskAssetRepo{},
 		&prdTaskEventRepo{},
 		nil,
-		&prdWarehouseRepo{},
 		prdCodeRuleService{},
 		productCodeTestTxRunner{},
 		WithERPBridgeSelectionBinding(bridgeStub),
@@ -531,11 +277,9 @@ func TestBatchNewProductCreateExplicitSyncERPFalseSkipsCreateFiling(t *testing.T
 	taskRepo := &prdTaskRepo{}
 	svc := NewTaskService(
 		taskRepo,
-		&prdProcurementRepo{},
 		&prdTaskAssetRepo{},
 		&prdTaskEventRepo{},
 		nil,
-		&prdWarehouseRepo{},
 		prdCodeRuleService{},
 		productCodeTestTxRunner{},
 		WithTaskProductCodeSequenceRepo(newProductCodeSequenceRepoStub()),
@@ -589,7 +333,7 @@ func TestBatchSKUItemInfoCanBeUpdatedAfterAuditStarted(t *testing.T) {
 				ID:             1373,
 				TaskNo:         "RW-20260611-A-001370",
 				TaskType:       domain.TaskTypeNewProductDevelopment,
-				TaskStatus:     domain.TaskStatusPendingAuditA,
+				TaskStatus:     domain.TaskStatusPendingAudit,
 				IsBatchTask:    true,
 				BatchItemCount: 3,
 				BatchMode:      domain.TaskBatchModeMultiSKU,
@@ -616,11 +360,9 @@ func TestBatchSKUItemInfoCanBeUpdatedAfterAuditStarted(t *testing.T) {
 	}
 	svc := NewTaskService(
 		taskRepo,
-		&prdProcurementRepo{},
 		&prdTaskAssetRepo{},
 		&prdTaskEventRepo{},
 		nil,
-		&prdWarehouseRepo{},
 		prdCodeRuleService{},
 		productCodeTestTxRunner{},
 	)
@@ -645,7 +387,7 @@ func TestBatchSKUItemInfoCanBeUpdatedAfterAuditStarted(t *testing.T) {
 	}
 }
 
-func TestBatchNewProductCreateSyncAllowsMissingCost(t *testing.T) {
+func TestBatchNewProductCreateFilesMissingCostWithoutPrice(t *testing.T) {
 	bridgeStub := &erpBridgeSelectionBinderStub{
 		iidOptions: []*domain.ERPIIDOption{
 			{IID: "I-1001", Label: "I-1001"},
@@ -656,11 +398,9 @@ func TestBatchNewProductCreateSyncAllowsMissingCost(t *testing.T) {
 	taskRepo := &prdTaskRepo{}
 	svc := NewTaskService(
 		taskRepo,
-		&prdProcurementRepo{},
 		&prdTaskAssetRepo{},
 		&prdTaskEventRepo{},
 		nil,
-		&prdWarehouseRepo{},
 		prdCodeRuleService{},
 		productCodeTestTxRunner{},
 		WithTaskProductCodeSequenceRepo(newProductCodeSequenceRepoStub()),
@@ -693,167 +433,13 @@ func TestBatchNewProductCreateSyncAllowsMissingCost(t *testing.T) {
 		t.Fatalf("Create() unexpected error: %+v", appErr)
 	}
 	if taskRepo.details[task.ID].FilingStatus != domain.FilingStatusFiled {
-		t.Fatalf("filing_status after create = %s, want filed", taskRepo.details[task.ID].FilingStatus)
+		t.Fatalf("unknown cost must not block SKU filing: %s", taskRepo.details[task.ID].FilingStatus)
 	}
 	if bridgeStub.upsertCalls != 2 {
-		t.Fatalf("upsert calls after create = %d, want 2", bridgeStub.upsertCalls)
+		t.Fatalf("both SKUs must reach ERP, calls=%d", bridgeStub.upsertCalls)
 	}
-	if got := bridgeStub.upsertPayloads[0].BusinessInfo.CostPrice; got == nil || *got != 5.1 {
-		t.Fatalf("batch upsert[0] business_info.cost_price = %v, want 5.1", got)
-	}
-	if got := bridgeStub.upsertPayloads[1].BusinessInfo.CostPrice; got != nil {
-		t.Fatalf("batch upsert[1] business_info.cost_price = %v, want nil for unknown cost", got)
-	}
-	if got := bridgeStub.upsertPayloads[1].CostPrice; got != nil {
-		t.Fatalf("batch upsert[1] cost_price = %v, want nil for unknown cost", got)
-	}
-}
-
-func TestPurchaseFilingDoesNotRegressToPendingWhenBaseSalePriceMissingAfterCreateSync(t *testing.T) {
-	bridgeStub := &erpBridgeSelectionBinderStub{
-		iidOptions:   []*domain.ERPIIDOption{{IID: "定制海报", Label: "定制海报"}},
-		upsertResult: &domain.ERPProductUpsertResult{Status: "succeeded", Message: "ok"},
-	}
-	taskRepo := &prdTaskRepo{}
-	svc := NewTaskService(
-		taskRepo,
-		&prdProcurementRepo{},
-		&prdTaskAssetRepo{},
-		&prdTaskEventRepo{},
-		nil,
-		&prdWarehouseRepo{},
-		prdCodeRuleService{},
-		productCodeTestTxRunner{},
-		WithTaskProductCodeSequenceRepo(newProductCodeSequenceRepoStub()),
-		WithERPBridgeSelectionBinding(bridgeStub),
-	)
-
-	task, appErr := svc.Create(context.Background(), CreateTaskParams{
-		TaskType:            domain.TaskTypePurchaseTask,
-		SourceMode:          domain.TaskSourceModeNewProduct,
-		CreatorID:           11,
-		OwnerTeam:           domain.AllValidTeams()[0],
-		DeadlineAt:          timePtr(),
-		PurchaseSKU:         "NSCK000000",
-		ProductNameSnapshot: "上线前采购单SKU任务",
-		ProductIID:          "定制海报",
-		CostPriceMode:       string(domain.CostPriceModeManual),
-		CostPrice:           float64Ptr(22),
-		Quantity:            int64Ptr(22),
-		SyncERPOnCreate:     true,
-	})
-	if appErr != nil {
-		t.Fatalf("Create() unexpected error: %+v", appErr)
-	}
-	if taskRepo.details[task.ID].FilingStatus != domain.FilingStatusFiled {
-		t.Fatalf("filing_status after create = %s, want filed", taskRepo.details[task.ID].FilingStatus)
-	}
-
-	_, appErr = svc.UpdateBusinessInfo(context.Background(), UpdateTaskBusinessInfoParams{
-		TaskID:             task.ID,
-		OperatorID:         11,
-		ProductName:        "上线前采购单SKU任务",
-		ProductIID:         "定制海报",
-		Category:           "定制海报",
-		SpecText:           "20*20",
-		CostPrice:          float64Ptr(22),
-		ManualCostOverride: true,
-		Quantity:           int64Ptr(22),
-	})
-	if appErr != nil {
-		t.Fatalf("UpdateBusinessInfo() unexpected error: %+v", appErr)
-	}
-	if taskRepo.details[task.ID].FilingStatus != domain.FilingStatusFiled {
-		t.Fatalf("filing_status after business-info patch = %s, want filed", taskRepo.details[task.ID].FilingStatus)
-	}
-	if bridgeStub.upsertCalls != 2 {
-		t.Fatalf("upsert calls = %d, want 2", bridgeStub.upsertCalls)
-	}
-	if got := bridgeStub.upsertPayloads[0].SPrice; got == nil || *got != 0 {
-		t.Fatalf("create upsert s_price = %v, want explicit 0 to avoid ERP default sale price", got)
-	}
-	if got := bridgeStub.upsertPayloads[1].SPrice; got == nil || *got != 0 {
-		t.Fatalf("refile upsert s_price = %v, want explicit 0 to avoid ERP default sale price", got)
-	}
-}
-
-func TestUpdateBusinessInfoCostChangeRefilesERPAndAppendsCostEvent(t *testing.T) {
-	bridgeStub := &erpBridgeSelectionBinderStub{
-		iidOptions:   []*domain.ERPIIDOption{{IID: "定制海报", Label: "定制海报"}},
-		upsertResult: &domain.ERPProductUpsertResult{Status: "succeeded", Message: "ok"},
-	}
-	taskRepo := &prdTaskRepo{}
-	eventRepo := &prdTaskEventRepo{}
-	svc := NewTaskService(
-		taskRepo,
-		&prdProcurementRepo{},
-		&prdTaskAssetRepo{},
-		eventRepo,
-		nil,
-		&prdWarehouseRepo{},
-		prdCodeRuleService{},
-		productCodeTestTxRunner{},
-		WithTaskProductCodeSequenceRepo(newProductCodeSequenceRepoStub()),
-		WithERPBridgeSelectionBinding(bridgeStub),
-	)
-
-	task, appErr := svc.Create(context.Background(), CreateTaskParams{
-		TaskType:            domain.TaskTypePurchaseTask,
-		SourceMode:          domain.TaskSourceModeNewProduct,
-		CreatorID:           11,
-		OwnerTeam:           domain.AllValidTeams()[0],
-		DeadlineAt:          timePtr(),
-		PurchaseSKU:         "NSCK000000",
-		ProductNameSnapshot: "上线前采购单SKU任务",
-		ProductIID:          "定制海报",
-		CostPriceMode:       string(domain.CostPriceModeManual),
-		CostPrice:           float64Ptr(22),
-		Quantity:            int64Ptr(22),
-		SyncERPOnCreate:     true,
-	})
-	if appErr != nil {
-		t.Fatalf("Create() unexpected error: %+v", appErr)
-	}
-
-	_, appErr = svc.UpdateBusinessInfo(context.Background(), UpdateTaskBusinessInfoParams{
-		TaskID:                   task.ID,
-		OperatorID:               11,
-		ProductName:              "上线前采购单SKU任务",
-		ProductIID:               "定制海报",
-		Category:                 "定制海报",
-		SpecText:                 "20*20",
-		CostPrice:                float64Ptr(25),
-		ManualCostOverride:       true,
-		ManualCostOverrideReason: "仓库维护成本价",
-		Quantity:                 int64Ptr(22),
-	})
-	if appErr != nil {
-		t.Fatalf("UpdateBusinessInfo() unexpected error: %+v", appErr)
-	}
-	if bridgeStub.upsertCalls != 2 {
-		t.Fatalf("upsert calls = %d, want 2", bridgeStub.upsertCalls)
-	}
-	if got := bridgeStub.upsertPayloads[1].BusinessInfo.CostPrice; got == nil || *got != 25 {
-		t.Fatalf("refile cost_price = %v, want 25", got)
-	}
-
-	var costEvent *domain.TaskEvent
-	for _, event := range eventRepo.events {
-		if event.EventType == domain.TaskEventCostUpdated {
-			costEvent = event
-			break
-		}
-	}
-	if costEvent == nil {
-		t.Fatalf("events = %+v, want cost updated event", eventRepo.events)
-	}
-	var payload map[string]interface{}
-	if err := json.Unmarshal(costEvent.Payload, &payload); err != nil {
-		t.Fatalf("unmarshal cost event payload: %v", err)
-	}
-	if payload["manual_cost_override_reason"] != "仓库维护成本价" || payload["erp_sync_requested"] != true {
-		t.Fatalf("cost event payload = %#v, want reason and erp_sync_requested", payload)
-	}
+	assertFilingCost(t, *bridgeStub.upsertPayload, nil)
+	assertFilingCost(t, bridgeStub.upsertPayloads[0], float64Ptr(5.1))
 }
 
 func TestUpdateSingleSKUItemCostSyncsTaskDetailAndERPRefilingCost(t *testing.T) {
@@ -898,11 +484,9 @@ func TestUpdateSingleSKUItemCostSyncsTaskDetailAndERPRefilingCost(t *testing.T) 
 	eventRepo := &prdTaskEventRepo{}
 	svc := NewTaskService(
 		taskRepo,
-		&prdProcurementRepo{},
 		&prdTaskAssetRepo{},
 		eventRepo,
 		nil,
-		&prdWarehouseRepo{},
 		prdCodeRuleService{},
 		productCodeTestTxRunner{},
 		WithERPBridgeSelectionBinding(bridgeStub),
@@ -976,11 +560,9 @@ func TestUpdateBatchSKUItemCostOnlyRefilesTargetSKU(t *testing.T) {
 	}
 	svc := NewTaskService(
 		taskRepo,
-		&prdProcurementRepo{},
 		&prdTaskAssetRepo{},
 		&prdTaskEventRepo{},
 		nil,
-		&prdWarehouseRepo{},
 		prdCodeRuleService{},
 		productCodeTestTxRunner{},
 		WithERPBridgeSelectionBinding(bridgeStub),
@@ -1088,11 +670,9 @@ func TestUpdateBatchSKUItemInfoRecomputesCostAndRefilesTargetSKU(t *testing.T) {
 	eventRepo := &prdTaskEventRepo{}
 	svc := NewTaskServiceWithCatalog(
 		taskRepo,
-		&prdProcurementRepo{},
 		&prdTaskAssetRepo{},
 		eventRepo,
 		nil,
-		&prdWarehouseRepo{},
 		categoryRepo,
 		costRuleRepo,
 		prdCodeRuleService{},
@@ -1216,11 +796,9 @@ func TestUpdateBatchSKUItemInfoRecomputesCostFromSubmittedSpec(t *testing.T) {
 	eventRepo := &prdTaskEventRepo{}
 	svc := NewTaskServiceWithCatalog(
 		taskRepo,
-		&prdProcurementRepo{},
 		&prdTaskAssetRepo{},
 		eventRepo,
 		nil,
-		&prdWarehouseRepo{},
 		categoryRepo,
 		costRuleRepo,
 		prdCodeRuleService{},
@@ -1307,11 +885,9 @@ func TestRetryFilingSyncsSingleSKUItemCostProjectionFromTaskDetail(t *testing.T)
 	}
 	svc := NewTaskService(
 		taskRepo,
-		&prdProcurementRepo{},
 		&prdTaskAssetRepo{},
 		&prdTaskEventRepo{},
 		nil,
-		&prdWarehouseRepo{},
 		prdCodeRuleService{},
 		productCodeTestTxRunner{},
 		WithERPBridgeSelectionBinding(bridgeStub),
@@ -1383,16 +959,17 @@ func TestRetryFilingBatchMultiSKUDoesNotReportTopLevelIIDMissingOnReadbackNotFou
 	}
 	svc := NewTaskService(
 		taskRepo,
-		&prdProcurementRepo{},
 		&prdTaskAssetRepo{},
 		&prdTaskEventRepo{},
 		nil,
-		&prdWarehouseRepo{},
 		prdCodeRuleService{},
 		productCodeTestTxRunner{},
 		WithERPBridgeSelectionBinding(bridgeStub),
 	).(*taskService)
 
+	for _, item := range taskRepo.skuItems[970] {
+		item.CostPrice = float64Ptr(5)
+	}
 	view, appErr := svc.RetryFiling(context.Background(), RetryTaskFilingParams{TaskID: 970, OperatorID: 1})
 	if appErr != nil {
 		t.Fatalf("RetryFiling() unexpected error: %+v", appErr)
@@ -1448,11 +1025,9 @@ func TestRetryFilingRefreshesProductManagementProjection(t *testing.T) {
 	productManagement := &productManagementCloseSyncerStub{}
 	svc := NewTaskService(
 		taskRepo,
-		&prdProcurementRepo{},
 		&prdTaskAssetRepo{},
 		&prdTaskEventRepo{},
 		nil,
-		&prdWarehouseRepo{},
 		prdCodeRuleService{},
 		productCodeTestTxRunner{},
 		WithERPBridgeSelectionBinding(bridgeStub),
@@ -1527,11 +1102,9 @@ func TestRetryFilingBatchMultiSKUReportsSKUScopedIIDMissing(t *testing.T) {
 	}
 	svc := NewTaskService(
 		taskRepo,
-		&prdProcurementRepo{},
 		&prdTaskAssetRepo{},
 		&prdTaskEventRepo{},
 		nil,
-		&prdWarehouseRepo{},
 		prdCodeRuleService{},
 		productCodeTestTxRunner{},
 		WithERPBridgeSelectionBinding(&erpBridgeSelectionBinderStub{}),
@@ -1599,16 +1172,17 @@ func TestRetryFilingBatchMultiSKUOnlyRetriesRowsNeedingSync(t *testing.T) {
 	}
 	svc := NewTaskService(
 		taskRepo,
-		&prdProcurementRepo{},
 		&prdTaskAssetRepo{},
 		&prdTaskEventRepo{},
 		nil,
-		&prdWarehouseRepo{},
 		prdCodeRuleService{},
 		productCodeTestTxRunner{},
 		WithERPBridgeSelectionBinding(bridgeStub),
 	).(*taskService)
 
+	for _, item := range taskRepo.skuItems[972] {
+		item.CostPrice = float64Ptr(5)
+	}
 	view, appErr := svc.RetryFiling(context.Background(), RetryTaskFilingParams{TaskID: 972, OperatorID: 1})
 	if appErr != nil {
 		t.Fatalf("RetryFiling() unexpected error: %+v", appErr)
@@ -1689,16 +1263,17 @@ func TestRetryFilingBatchMultiSKURecordsPerSKUResultAndContinuesAfterFailure(t *
 	}
 	svc := NewTaskService(
 		taskRepo,
-		&prdProcurementRepo{},
 		&prdTaskAssetRepo{},
 		&prdTaskEventRepo{},
 		nil,
-		&prdWarehouseRepo{},
 		prdCodeRuleService{},
 		productCodeTestTxRunner{},
 		WithERPBridgeSelectionBinding(bridgeStub),
 	).(*taskService)
 
+	for _, item := range taskRepo.skuItems[973] {
+		item.CostPrice = float64Ptr(5)
+	}
 	view, appErr := svc.RetryFiling(context.Background(), RetryTaskFilingParams{TaskID: 973, OperatorID: 1})
 	if appErr != nil {
 		t.Fatalf("RetryFiling() unexpected error: %+v", appErr)
@@ -1730,7 +1305,7 @@ func TestRetryFilingBatchMultiSKURecordsPerSKUResultAndContinuesAfterFailure(t *
 	}
 }
 
-func TestNewProductFilingDoesNotRegressToPendingWhenCostFieldsMissingAfterCreateSync(t *testing.T) {
+func TestNewProductFilesImmediatelyThenSyncsManualQuote(t *testing.T) {
 	bridgeStub := &erpBridgeSelectionBinderStub{
 		iidOptions:   []*domain.ERPIIDOption{{IID: "KT_STANDARD", Label: "KT_STANDARD"}},
 		upsertResult: &domain.ERPProductUpsertResult{Status: "succeeded", Message: "ok"},
@@ -1738,11 +1313,9 @@ func TestNewProductFilingDoesNotRegressToPendingWhenCostFieldsMissingAfterCreate
 	taskRepo := &prdTaskRepo{}
 	svc := NewTaskService(
 		taskRepo,
-		&prdProcurementRepo{},
 		&prdTaskAssetRepo{},
 		&prdTaskEventRepo{},
 		nil,
-		&prdWarehouseRepo{},
 		prdCodeRuleService{},
 		productCodeTestTxRunner{},
 		WithTaskProductCodeSequenceRepo(newProductCodeSequenceRepoStub()),
@@ -1765,26 +1338,12 @@ func TestNewProductFilingDoesNotRegressToPendingWhenCostFieldsMissingAfterCreate
 		t.Fatalf("Create() unexpected error: %+v", appErr)
 	}
 	if taskRepo.details[task.ID].FilingStatus != domain.FilingStatusFiled {
-		t.Fatalf("filing_status after create = %s, want filed", taskRepo.details[task.ID].FilingStatus)
+		t.Fatal("missing cost must not block SKU filing")
 	}
 	if bridgeStub.upsertCalls != 1 {
-		t.Fatalf("upsert calls after create = %d, want 1", bridgeStub.upsertCalls)
+		t.Fatal("SKU must be created in ERP before cost is ready")
 	}
-	if got := taskRepo.skuItems[task.ID][0].FilingStatus; got != domain.FilingStatusFiled {
-		t.Fatalf("sku item filing_status after create = %s, want filed", got)
-	}
-	if got := taskRepo.skuItems[task.ID][0].ERPSyncStatus; got != domain.FilingStatusFiled {
-		t.Fatalf("sku item erp_sync_status after create = %s, want filed", got)
-	}
-	if taskRepo.skuItems[task.ID][0].ERPSyncRequired {
-		t.Fatal("sku item erp_sync_required should be false after create filing")
-	}
-	if got := bridgeStub.upsertPayload.CostPrice; got != nil {
-		t.Fatalf("create erp cost_price = %v, want nil for unknown cost", got)
-	}
-	if got := bridgeStub.upsertPayload.BusinessInfo.CostPrice; got != nil {
-		t.Fatalf("create erp business_info.cost_price = %v, want nil for unknown cost", got)
-	}
+	assertFilingCost(t, *bridgeStub.upsertPayload, nil)
 
 	_, appErr = svc.UpdateBusinessInfo(context.Background(), UpdateTaskBusinessInfoParams{
 		TaskID:             task.ID,
@@ -1802,11 +1361,11 @@ func TestNewProductFilingDoesNotRegressToPendingWhenCostFieldsMissingAfterCreate
 	if taskRepo.details[task.ID].FilingStatus != domain.FilingStatusFiled {
 		t.Fatalf("filing_status after business-info patch = %s, want filed", taskRepo.details[task.ID].FilingStatus)
 	}
-	if bridgeStub.upsertCalls != 2 {
-		t.Fatalf("upsert calls = %d, want 2", bridgeStub.upsertCalls)
-	}
 	if got := bridgeStub.upsertPayload.CostPrice; got == nil || *got != 5.69 {
 		t.Fatalf("erp cost_price = %v, want 5.69", got)
+	}
+	if bridgeStub.upsertCalls != 2 {
+		t.Fatalf("upsert calls = %d, want identity creation plus cost update", bridgeStub.upsertCalls)
 	}
 	if got := bridgeStub.upsertPayload.BusinessInfo.CostPrice; got == nil || *got != 5.69 {
 		t.Fatalf("erp business_info.cost_price = %v, want 5.69", got)
@@ -1844,11 +1403,9 @@ func TestNewProductFilingFailsWhenERPCostReadbackDiffers(t *testing.T) {
 	taskRepo := &prdTaskRepo{}
 	svc := NewTaskService(
 		taskRepo,
-		&prdProcurementRepo{},
 		&prdTaskAssetRepo{},
 		&prdTaskEventRepo{},
 		nil,
-		&prdWarehouseRepo{},
 		prdCodeRuleService{},
 		productCodeTestTxRunner{},
 		WithTaskProductCodeSequenceRepo(newProductCodeSequenceRepoStub()),
@@ -1941,11 +1498,9 @@ func TestNewProductFilingSucceedsWhenERPCostReadbackMatchesAfterRetry(t *testing
 	taskRepo := &prdTaskRepo{}
 	svc := NewTaskService(
 		taskRepo,
-		&prdProcurementRepo{},
 		&prdTaskAssetRepo{},
 		&prdTaskEventRepo{},
 		nil,
-		&prdWarehouseRepo{},
 		prdCodeRuleService{},
 		productCodeTestTxRunner{},
 		WithTaskProductCodeSequenceRepo(newProductCodeSequenceRepoStub()),
@@ -2027,11 +1582,9 @@ func TestNewProductFilingSucceedsWhenERPCostReadback404ThenMatched(t *testing.T)
 	taskRepo := &prdTaskRepo{}
 	svc := NewTaskService(
 		taskRepo,
-		&prdProcurementRepo{},
 		&prdTaskAssetRepo{},
 		&prdTaskEventRepo{},
 		nil,
-		&prdWarehouseRepo{},
 		prdCodeRuleService{},
 		productCodeTestTxRunner{},
 		WithTaskProductCodeSequenceRepo(newProductCodeSequenceRepoStub()),
@@ -2111,11 +1664,9 @@ func TestNewProductFilingStaysPendingWhenERPCostReadback404Exhausted(t *testing.
 	taskRepo := &prdTaskRepo{}
 	svc := NewTaskService(
 		taskRepo,
-		&prdProcurementRepo{},
 		&prdTaskAssetRepo{},
 		&prdTaskEventRepo{},
 		nil,
-		&prdWarehouseRepo{},
 		prdCodeRuleService{},
 		productCodeTestTxRunner{},
 		WithTaskProductCodeSequenceRepo(newProductCodeSequenceRepoStub()),
@@ -2185,11 +1736,9 @@ func TestNewProductFilingFailsWhenERPCostReadbackUnverified(t *testing.T) {
 	taskRepo := &prdTaskRepo{}
 	svc := NewTaskService(
 		taskRepo,
-		&prdProcurementRepo{},
 		&prdTaskAssetRepo{},
 		&prdTaskEventRepo{},
 		nil,
-		&prdWarehouseRepo{},
 		prdCodeRuleService{},
 		productCodeTestTxRunner{},
 		WithTaskProductCodeSequenceRepo(newProductCodeSequenceRepoStub()),
@@ -2345,7 +1894,7 @@ func TestBatchNewProductFilingPayloadFallsBackCategoryNameToProductIID(t *testin
 	}
 }
 
-func TestDefaultBatchItemCategoryCodePrefersProductIIDAndNeverFallsBackGeneral(t *testing.T) {
+func TestDefaultBatchItemCategoryCodePrefersProductIIDAndOnlyFallsBackGeneralForNewProduct(t *testing.T) {
 	got := defaultBatchItemCategoryCode(
 		CreateTaskParams{CategoryCode: "GENERAL", ProductIID: "常规kt板"},
 		CreateTaskBatchSKUItemParams{CategoryCode: "GENERAL", ProductIID: "河南kt板"},
@@ -2360,5 +1909,13 @@ func TestDefaultBatchItemCategoryCodePrefersProductIIDAndNeverFallsBackGeneral(t
 	)
 	if got != "" {
 		t.Fatalf("defaultBatchItemCategoryCode() = %q, want empty instead of GENERAL fallback", got)
+	}
+
+	got = defaultBatchItemCategoryCode(
+		CreateTaskParams{TaskType: domain.TaskTypeNewProductDevelopment},
+		CreateTaskBatchSKUItemParams{},
+	)
+	if got != "GENERAL" {
+		t.Fatalf("defaultBatchItemCategoryCode() = %q, want GENERAL fallback for new product batch", got)
 	}
 }

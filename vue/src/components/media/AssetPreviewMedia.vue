@@ -1,6 +1,7 @@
 <template>
   <div ref="rootEl" class="apm" :class="imgClass">
-    <template v-if="phase === 'loading'">
+    <div v-if="quietLoading && (phase === 'loading' || phase === 'deferred')" class="apm-skeleton" aria-hidden="true" />
+    <template v-else-if="phase === 'loading'">
       <div class="apm-placeholder apm-loading" role="status" aria-live="polite">加载预览…</div>
     </template>
     <template v-else-if="phase === 'deferred'">
@@ -14,22 +15,20 @@
     <template v-else-if="phase === 'unavailable'">
       <div class="apm-empty apm-empty--stack" aria-label="当前不可预览，仅可下载">
         <img :src="placeholderSrc" alt="" class="apm-placeholder-img" />
-        <button type="button" class="apm-retry apm-retry--below" @click.stop="reload">重试</button>
+        <button v-if="showRecoveryActions" type="button" class="apm-retry apm-retry--below" @click.stop="reload">重试</button>
       </div>
     </template>
     <template v-else-if="phase === 'preparing'">
       <div class="apm-placeholder apm-loading" role="status" aria-live="polite">
-        <span>正在准备预览…</span>
-        <button type="button" class="apm-retry apm-retry--below" @click.stop="reload">刷新</button>
+        <span>{{ errorHint }}</span>
+        <button v-if="showRecoveryActions" type="button" class="apm-retry apm-retry--below" @click.stop="reload">刷新</button>
       </div>
     </template>
     <template v-else-if="phase === 'error'">
       <div class="apm-empty apm-empty--stack" role="alert">
         <img :src="placeholderSrc" alt="" class="apm-placeholder-img" />
         <div class="apm-empty-caption">{{ errorHint }}</div>
-        <button v-if="fallbackSrc" type="button" class="apm-retry" @click.stop="useFallbackOnly">
-          使用缓存图
-        </button>
+        <button v-if="showRecoveryActions" type="button" class="apm-retry" @click.stop="reload">重新获取预览</button>
       </div>
     </template>
     <template v-else-if="displaySrc">
@@ -40,8 +39,11 @@
         :class="innerImgClass"
         loading="lazy"
         decoding="async"
-        @click.stop="onOpenFull"
+        @click="onImageClick"
+        @error="onImageError"
       />
+      <span v-if="detailNotice" role="status">{{ detailNotice }}</span>
+      <small v-if="previewNote" class="apm-media-note">{{ previewNote }}</small>
     </template>
     <template v-else>
       <div class="apm-empty" role="img" aria-label="无预览">
@@ -54,7 +56,7 @@
 <script setup lang="ts">
 import { ref, watch, computed, onBeforeUnmount, onMounted, nextTick } from 'vue'
 import assetPreviewPlaceholder from '@/assets/default.png'
-import { fetchAssetPreviewMeta } from '@/domain/asset-access'
+import { fetchAssetPreviewMeta, fetchTaskAssetPreviewMeta, invalidateAssetAccessCache, invalidateTaskAssetAccessCache } from '@/domain/asset-access'
 import {
   materializePreviewImageUrl,
   normalizePreviewAssetId,
@@ -68,6 +70,8 @@ const props = withDefaults(
   defineProps<{
     /** 资产根 id；缺省时仅用 fallbackSrc */
     assetId?: string | null
+    /** 不可变 task_assets 行 id；资源组历史与当前快照优先使用此受控入口 */
+    taskAssetId?: string | null
     /** 兼容某些后端实现以版本 id 作为 preview 路径参数 */
     fallbackAssetId?: string | null
     fallbackSrc?: string | null
@@ -85,14 +89,24 @@ const props = withDefaults(
      * 为 true 时仅在根节点进入视口（含 margin）后再发起预览请求，用于缩略图网格等。
      */
     deferUntilVisible?: boolean
+    quietLoading?: boolean
+    /** Navigation cards expose a single hit target; recovery is available on the detail page. */
+    showRecoveryActions?: boolean
+    rendition?: 'thumbnail' | 'preview'
+    /** 卡片导航场景交由父级处理点击，不请求详情预览。 */
+    openFullOnClick?: boolean
   }>(),
   {
     assetId: null,
+    taskAssetId: null,
     fallbackAssetId: null,
     fallbackSrc: null,
     resolvedPreviewUrl: null,
     alt: '',
-    deferUntilVisible: false,
+    deferUntilVisible: true,
+    rendition: 'thumbnail',
+    openFullOnClick: true,
+    showRecoveryActions: true,
   },
 )
 
@@ -113,14 +127,23 @@ type Phase = 'idle' | 'deferred' | 'loading' | 'ready' | 'preparing' | 'not_foun
 const phase = ref<Phase>('idle')
 const displaySrc = ref('')
 const errorHint = ref('加载失败')
+const detailNotice = ref('')
 const rootEl = ref<HTMLElement | null>(null)
 
 const innerImgClass = computed(() => props.innerImgClass)
+const previewNote = computed(() => {
+  if (/\.pdf$/i.test(props.alt)) return '仅首页预览'
+  if (/\.(tiff?|gif)$/i.test(props.alt)) return '仅首画面（静态）'
+  if (/\.ps[db]$/i.test(props.alt)) return '合成画面预览'
+  return ''
+})
 
 let seq = 0
 let materializedImage: MaterializedPreviewImage | null = null
 let io: IntersectionObserver | null = null
 let prepareRetryTimer: number | null = null
+let prepareStartedAt = 0
+let prepareAttempt = 0
 /** 已满足「进入视区」条件，或无需 defer */
 const viewportGateOpen = ref(!props.deferUntilVisible)
 
@@ -150,10 +173,22 @@ function clearPrepareRetryTimer() {
 
 function schedulePrepareRetry() {
   clearPrepareRetryTimer()
+  if (!prepareStartedAt) prepareStartedAt = Date.now()
+  if (Date.now() - prepareStartedAt >= 120_000) {
+    errorHint.value = '后台仍在处理，可稍后手动刷新'
+    return
+  }
+  if (document.hidden) return
+  const delay = [5_000, 10_000, 20_000, 30_000][Math.min(prepareAttempt++, 3)]!
   prepareRetryTimer = window.setTimeout(() => {
     prepareRetryTimer = null
-    void runLoad()
-  }, 12_000)
+    if (!document.hidden) void runLoad()
+  }, delay)
+}
+
+function onVisibilityChange() {
+  if (document.hidden) clearPrepareRetryTimer()
+  else if (phase.value === 'preparing') schedulePrepareRetry()
 }
 
 function bindDeferIo() {
@@ -182,9 +217,14 @@ function bindDeferIo() {
   io.observe(el)
 }
 
-async function materializeDisplaySrc(url: string): Promise<string | undefined> {
-  const image = await materializePreviewImageUrl(url)
+async function materializeDisplaySrc(url: string, assetId?: string): Promise<string | undefined> {
+  const expected = seq
+  const image = await materializePreviewImageUrl(url, assetId)
   if (!image) return undefined
+  if (expected !== seq) {
+    revokeMaterializedPreviewImage(image)
+    return undefined
+  }
   clearObjectUrl()
   materializedImage = image
   return image.displaySrc
@@ -198,12 +238,17 @@ async function runLoad() {
     return
   }
 
+  const primaryId = normalizePreviewAssetId(props.assetId)
+  const taskAssetId = normalizePreviewAssetId(props.taskAssetId)
+  const secondaryId = normalizePreviewAssetId(props.fallbackAssetId)
+  const previewCacheAssetId = taskAssetId || primaryId || secondaryId
+
   const resolved = (props.resolvedPreviewUrl ?? '').trim()
   if (resolved) {
     phase.value = 'loading'
     clearObjectUrl()
     displaySrc.value = ''
-    const renderable = await materializeDisplaySrc(resolved)
+    const renderable = await materializeDisplaySrc(resolved, previewCacheAssetId)
     if (my !== seq) return
     if (renderable) {
       displaySrc.value = renderable
@@ -215,11 +260,16 @@ async function runLoad() {
     return
   }
 
-  const primaryId = normalizePreviewAssetId(props.assetId)
-  const secondaryId = normalizePreviewAssetId(props.fallbackAssetId)
-  if (!primaryId && !secondaryId) {
+  if (!taskAssetId && !primaryId && !secondaryId) {
     clearObjectUrl()
-    const fallback = await materializeDisplaySrc((props.fallbackSrc ?? '').trim())
+    const unbound = (props.fallbackSrc ?? '').trim()
+    if (unbound && !/^(blob:|data:image\/|\/v1\/public\/erp-product-images\/)/.test(unbound)) {
+      displaySrc.value = ''
+      phase.value = 'unavailable'
+      return
+    }
+    const fallback = await materializeDisplaySrc((props.fallbackSrc ?? '').trim(), previewCacheAssetId)
+    if (my !== seq) return
     displaySrc.value = fallback ?? ''
     phase.value = displaySrc.value ? 'ready' : 'idle'
     return
@@ -227,18 +277,12 @@ async function runLoad() {
   phase.value = 'loading'
   clearObjectUrl()
   displaySrc.value = ''
-  let res = await fetchAssetPreviewMeta(primaryId || secondaryId)
-  const canTrySecondary =
-    Boolean(primaryId) &&
-    Boolean(secondaryId) &&
-    secondaryId !== primaryId &&
-    (res.status === 'not_found' || res.status === 'error')
-  if (canTrySecondary) {
-    res = await fetchAssetPreviewMeta(secondaryId)
-  }
+  const res = taskAssetId
+    ? await fetchTaskAssetPreviewMeta(taskAssetId, undefined, props.rendition)
+    : await fetchAssetPreviewMeta(primaryId || secondaryId, undefined, props.rendition)
   if (my !== seq) return
   if (res.status === 'ok' && res.displayUrl) {
-    const renderable = await materializeDisplaySrc(res.displayUrl)
+    const renderable = await materializeDisplaySrc(res.displayUrl, previewCacheAssetId)
     if (my !== seq) return
     if (renderable) {
       displaySrc.value = renderable
@@ -251,18 +295,7 @@ async function runLoad() {
     return
   }
   if (res.status === 'unavailable') {
-    if (props.fallbackSrc?.trim()) {
-      const fallback = await materializeDisplaySrc(props.fallbackSrc.trim())
-      if (my !== seq) return
-      if (fallback) {
-        displaySrc.value = fallback
-        phase.value = 'ready'
-      } else {
-        phase.value = 'unavailable'
-      }
-    } else {
-      phase.value = 'unavailable'
-    }
+    phase.value = 'unavailable'
     return
   }
   if (res.status === 'preparing') {
@@ -273,33 +306,29 @@ async function runLoad() {
   }
   errorHint.value = res.message ?? '加载失败'
   phase.value = 'error'
-  if (props.fallbackSrc?.trim()) {
-    const fallback = await materializeDisplaySrc(props.fallbackSrc.trim())
-    if (my !== seq) return
-    if (fallback) {
-      displaySrc.value = fallback
-      phase.value = 'ready'
-    }
-  }
 }
 
 function reload() {
+  if (props.taskAssetId) invalidateTaskAssetAccessCache(String(props.taskAssetId))
+  else if (props.assetId || props.fallbackAssetId) invalidateAssetAccessCache(String(props.assetId || props.fallbackAssetId))
+  prepareStartedAt = 0
+  prepareAttempt = 0
   void runLoad()
 }
 
-function useFallbackOnly() {
-  void (async () => {
-    if (props.fallbackSrc?.trim()) {
-      const fallback = await materializeDisplaySrc(props.fallbackSrc.trim())
-      if (fallback) {
-        displaySrc.value = fallback
-        phase.value = 'ready'
-      }
-    }
-  })()
+function onImageError() {
+  clearPrepareRetryTimer()
+  clearObjectUrl()
+  displaySrc.value = ''
+  errorHint.value = '预览加载失败，可重新获取预览或明确下载原件'
+  phase.value = 'error'
 }
 
 function scheduleAfterPropChange() {
+  seq += 1
+  prepareStartedAt = 0
+  prepareAttempt = 0
+  clearPrepareRetryTimer()
   if (props.deferUntilVisible) {
     viewportGateOpen.value = false
     phase.value = 'deferred'
@@ -314,10 +343,12 @@ watch(
   () =>
     [
       props.assetId,
+      props.taskAssetId,
       props.fallbackAssetId,
       props.fallbackSrc,
       props.resolvedPreviewUrl,
       props.deferUntilVisible,
+      props.rendition,
     ] as const,
   () => {
     scheduleAfterPropChange()
@@ -326,20 +357,41 @@ watch(
 )
 
 onMounted(() => {
+  document.addEventListener('visibilitychange', onVisibilityChange)
   if (props.deferUntilVisible) {
     void nextTick(() => bindDeferIo())
   }
 })
 
 onBeforeUnmount(() => {
+  seq += 1
+  document.removeEventListener('visibilitychange', onVisibilityChange)
   disconnectDeferIo()
   clearPrepareRetryTimer()
   clearObjectUrl()
 })
 
-function onOpenFull() {
-  const u = displaySrc.value.trim()
+function onImageClick(event: MouseEvent) {
+  if (!props.openFullOnClick) return
+  event.stopPropagation()
+  void onOpenFull()
+}
+
+async function onOpenFull() {
+  let u = displaySrc.value.trim()
   if (!u) return
+  if (!props.resolvedPreviewUrl && props.rendition === 'thumbnail') {
+    const taskId = normalizePreviewAssetId(props.taskAssetId)
+    const id = normalizePreviewAssetId(props.assetId) || normalizePreviewAssetId(props.fallbackAssetId)
+    if (taskId || id) {
+      const current = seq
+      const info = taskId ? await fetchTaskAssetPreviewMeta(taskId, undefined, 'preview') : await fetchAssetPreviewMeta(id, undefined, 'preview')
+      if (current !== seq) return
+      if (info.status !== 'ok' || !info.displayUrl) { detailNotice.value = info.message || '详情预览正在准备中，请稍后再试'; return }
+      u = info.displayUrl
+      detailNotice.value = ''
+    }
+  }
   emit('open-full', u, {
     assetId: props.assetId?.trim() || undefined,
     fallbackAssetId: props.fallbackAssetId?.trim() || undefined,
@@ -366,13 +418,14 @@ function onOpenFull() {
   object-fit: contain;
   cursor: zoom-in;
 }
+.apm-media-note { position: absolute; right: .25rem; bottom: .25rem; padding: .15rem .3rem; border-radius: .25rem; font-size: .625rem; color: rgb(var(--yb-text)); background: rgb(var(--yb-surface) / .94); }
 .apm-placeholder {
   width: 100%;
   min-height: 2.5rem;
   border-radius: 0.5rem;
-  border: 1px dashed #cbd5e1;
-  background: #f8fafc;
-  color: #475569;
+  border: 1px dashed rgb(var(--yb-text-disabled));
+  background: rgb(var(--yb-surface-subtle));
+  color: rgb(var(--yb-text-soft));
   font-size: 0.75rem;
   line-height: 1.35;
   display: flex;
@@ -384,37 +437,37 @@ function onOpenFull() {
   padding: 0.5rem;
 }
 .apm-loading {
-  color: #334155;
+  color: rgb(var(--yb-text-slate));
 }
 .apm-muted {
-  color: #64748b;
+  color: rgb(var(--yb-text-muted-strong));
 }
 .apm-bad {
-  border-color: #fecaca;
-  background: #fef2f2;
-  color: #b91c1c;
+  border-color: rgb(var(--yb-danger-border));
+  background: rgb(var(--yb-danger-soft));
+  color: rgb(var(--yb-danger-text));
 }
 .apm-warn {
-  border-color: #fde68a;
-  background: #fffbeb;
-  color: #92400e;
+  border-color: rgb(var(--yb-warning-border-soft));
+  background: rgb(var(--yb-warning-soft));
+  color: rgb(var(--yb-warning-dark));
 }
 .apm-subhint {
   font-size: 0.6875rem;
-  color: #a16207;
+  color: rgb(var(--yb-warning-badge-text));
 }
 .apm-retry {
-  border: 1px solid #cbd5e1;
+  border: 1px solid rgb(var(--yb-text-disabled));
   border-radius: 999px;
-  background: #fff;
-  color: #0f172a;
+  background: rgb(var(--yb-surface));
+  color: rgb(var(--yb-text-navy));
   font-size: 0.6875rem;
   line-height: 1;
   padding: 0.25rem 0.5rem;
   cursor: pointer;
 }
 .apm-retry:hover {
-  background: #f8fafc;
+  background: rgb(var(--yb-surface-subtle));
 }
 .apm-retry--below {
   flex-shrink: 0;
@@ -448,9 +501,18 @@ function onOpenFull() {
 }
 .apm-empty-caption {
   font-size: 0.6875rem;
-  color: #b91c1c;
+  color: rgb(var(--yb-danger-text));
   text-align: center;
   line-height: 1.35;
   max-width: 100%;
 }
+  .apm-skeleton {
+    width: 100%;
+    height: 100%;
+    background: linear-gradient(100deg, rgb(var(--yb-surface-muted)) 25%, rgb(var(--yb-surface)) 45%, rgb(var(--yb-surface-muted)) 65%);
+    background-size: 240% 100%;
+    animation: apm-shimmer 1.6s ease-in-out infinite;
+  }
+  @keyframes apm-shimmer { to { background-position: -180% 0; } }
+  @media (prefers-reduced-motion: reduce) { .apm-skeleton { animation: none; } }
 </style>

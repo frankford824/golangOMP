@@ -9,7 +9,9 @@ import (
 )
 
 const (
-	ossIMGPreviewWidth = 1600
+	ossIMGPreviewWidth          = 1600
+	ossIMGThumbnailWidth        = 480
+	ossIMGDefaultMaxSourceBytes = int64(20 * 1024 * 1024)
 )
 
 var ossIMGDirectSourceExtensions = map[string]struct{}{
@@ -29,21 +31,8 @@ var ossIMGAlphaPreserveExtensions = map[string]struct{}{
 	".webp": {},
 }
 
-var ossIMGTransformRequiredExtensions = map[string]struct{}{
-	".tiff": {},
-	".heic": {},
-	".avif": {},
-}
-
 func isOSSIMGDirectPreviewSupportedSourceVersion(version *domain.DesignAssetVersion) bool {
 	if version == nil || !version.IsSourceFile {
-		return false
-	}
-	return isOSSIMGDirectPreviewSupported(version.OriginalFilename, version.MimeType)
-}
-
-func isOSSIMGDirectPreviewSupportedVersion(version *domain.DesignAssetVersion) bool {
-	if version == nil {
 		return false
 	}
 	return isOSSIMGDirectPreviewSupported(version.OriginalFilename, version.MimeType)
@@ -55,29 +44,55 @@ func isOSSIMGDirectPreviewSupported(filename, mimeType string) bool {
 	return ok
 }
 
-func buildOSSIMGPreviewProcessForSource(version *domain.DesignAssetVersion) (string, bool) {
-	if !isOSSIMGDirectPreviewSupportedSourceVersion(version) {
-		return "", false
-	}
-	ext := sourceAssetFormatExtension(version.OriginalFilename, version.MimeType)
-	return buildOSSIMGPreviewProcessByExtension(ext), true
-}
-
 func buildOSSIMGPreviewProcessForVersion(version *domain.DesignAssetVersion) (string, bool) {
 	if version == nil {
 		return "", false
 	}
-	if version.IsSourceFile {
-		return buildOSSIMGPreviewProcessForSource(version)
+	fileSize := int64(0)
+	if version.FileSize != nil {
+		fileSize = *version.FileSize
 	}
-	ext := sourceAssetFormatExtension(version.OriginalFilename, version.MimeType)
-	if _, ok := ossIMGTransformRequiredExtensions[ext]; !ok {
+	return OSSIMGPreviewProcessForSize(version.OriginalFilename, version.MimeType, fileSize)
+}
+
+// OSSIMGPreviewProcess returns the bounded OSS IMG transform used by every
+// browser preview of a directly processable raster image. Original downloads
+// never call this helper and therefore retain their exact bytes.
+func OSSIMGPreviewProcess(filename, mimeType string) (string, bool) {
+	return OSSIMGPreviewProcessForSize(filename, mimeType, 0)
+}
+
+// Oversized inputs require persisted derivatives. An empty transform must never
+// be interpreted as permission to silently display an original in the browser.
+func OSSIMGPreviewProcessForSize(filename, mimeType string, fileSize int64) (string, bool) {
+	ext := sourceAssetFormatExtension(filename, mimeType)
+	if _, ok := ossIMGDirectSourceExtensions[ext]; !ok {
 		return "", false
 	}
-	if !isOSSIMGDirectPreviewSupportedVersion(version) {
+	if fileSize > ossIMGDefaultMaxSourceBytes {
 		return "", false
 	}
 	return buildOSSIMGPreviewProcessByExtension(ext), true
+}
+
+// OSSIMGThumbnailProcessForSize returns a low-bandwidth gallery rendition.
+// Oversized originals wait for the asynchronous derivative.
+func OSSIMGThumbnailProcessForSize(filename, mimeType string, fileSize int64) (string, bool) {
+	ext := sourceAssetFormatExtension(filename, mimeType)
+	if _, ok := ossIMGDirectSourceExtensions[ext]; !ok {
+		return "", false
+	}
+	if fileSize > ossIMGDefaultMaxSourceBytes {
+		return "", false
+	}
+	steps := []string{
+		"image/auto-orient,1",
+		"resize,w_" + intToString(ossIMGThumbnailWidth) + ",m_lfit",
+	}
+	if ext != ".gif" {
+		steps = append(steps, "format,webp", "quality,Q_75")
+	}
+	return strings.Join(steps, "/"), true
 }
 
 func buildOSSIMGPreviewProcessByExtension(ext string) string {
@@ -86,7 +101,7 @@ func buildOSSIMGPreviewProcessByExtension(ext string) string {
 		"resize,w_" + intToString(ossIMGPreviewWidth) + ",m_lfit",
 	}
 	if _, keep := ossIMGAlphaPreserveExtensions[ext]; !keep {
-		steps = append(steps, "quality,Q_85", "format,jpg")
+		steps = append(steps, "quality,Q_82", "format,jpg")
 	}
 	return strings.Join(steps, "/")
 }

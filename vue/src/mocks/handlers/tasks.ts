@@ -4,11 +4,48 @@ import { mockTasks, upsertTask, type MockTask, type MockTaskStatus } from '../db
 import { listTaskModules, mockTaskModules, type MockModuleState } from '../db/taskModules'
 import { removeTaskDraft } from '../db/taskDrafts'
 import type { MockHandler, MockHttpResponse } from './types'
-import { getBeijingDateCompactString, nowISO } from '@/utils/date'
+import { addMillisecondsToNowISO, getBeijingDateCompactString, nowISO } from '@/utils/date'
 
 const MOCK_ACTOR = 'ops_demo'
 const MOCK_ACTOR_ID = 1
 const MOCK_ACTOR_TEAM = 'ungrouped'
+const MOCK_REFERENCE_PREVIEW = 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="320" height="220" viewBox="0 0 320 220"%3E%3Crect width="320" height="220" rx="20" fill="%23eef3fb"/%3E%3Cpath d="M72 161l56-58 39 37 31-29 50 50H72z" fill="%2394a9c8"/%3E%3Ccircle cx="220" cy="70" r="24" fill="%23f6c66d"/%3E%3Ctext x="160" y="194" text-anchor="middle" font-family="sans-serif" font-size="15" fill="%23435b7d"%3E%E8%BF%90%E8%90%A5%E5%8F%82%E8%80%83%E5%9B%BE%3C/text%3E%3C/svg%3E'
+const LARGE_SURFACE_AUDIT_TOTAL = Number(import.meta.env.VITE_LARGE_SURFACE_TOTAL ?? 5000)
+const LARGE_SURFACE_AUDIT_PAGE_SIZE = Number(import.meta.env.VITE_LARGE_SURFACE_PAGE_SIZE ?? 100)
+
+function isLargeSurfaceAuditEnabled(): boolean {
+  return import.meta.env.VITE_LARGE_SURFACE_AUDIT === 'true'
+}
+
+function largeSurfacePageSize(raw: unknown): number {
+  const fallback = Number.isFinite(LARGE_SURFACE_AUDIT_PAGE_SIZE) ? LARGE_SURFACE_AUDIT_PAGE_SIZE : 100
+  const candidate = Math.max(fallback, Number(raw ?? fallback))
+  return Math.min(150, Math.max(80, Math.floor(candidate)))
+}
+
+function largeSurfaceTasks(q: Record<string, unknown>): { items: MockTask[]; total: number; page: number; page_size: number } {
+  const page = Math.max(1, Number(q.page ?? 1))
+  const pageSize = largeSurfacePageSize(q.page_size)
+  const total = Number.isFinite(LARGE_SURFACE_AUDIT_TOTAL) ? LARGE_SURFACE_AUDIT_TOTAL : 5000
+  const statuses: MockTaskStatus[] = ['pending_claim', 'in_progress', 'submitted', 'approved', 'completed']
+  const priorities: MockTask['priority'][] = ['normal', 'high', 'drawing']
+  const start = (page - 1) * pageSize
+  const items = Array.from({ length: pageSize }, (_, index) => {
+    const seq = start + index + 1
+    return {
+      id: String(900000 + seq),
+      task_no: `LT-${String(seq).padStart(5, '0')}`,
+      task_type: seq % 6 === 0 ? 'customer_customization' : 'original_product_development',
+      title: `长列表承载审计任务 ${String(seq).padStart(5, '0')}`,
+      priority: priorities[seq % priorities.length],
+      status: statuses[seq % statuses.length],
+      created_by: seq % 3 === 0 ? 'design_ops' : MOCK_ACTOR,
+      created_at: addMillisecondsToNowISO(-seq * 60_000),
+      updated_at: addMillisecondsToNowISO(-seq * 30_000),
+    }
+  })
+  return { items, total, page, page_size: pageSize }
+}
 
 function withMockEventPayload(payload: unknown): Record<string, unknown> {
   const base =
@@ -28,6 +65,31 @@ function parseTaskIdFromRoot(path: string): string | null {
   return match?.[1] ?? null
 }
 
+function v8NumericTaskContract(task: MockTask, taskId: string) {
+  const isRetouchTask = task.task_type === 'retouch_task'
+  const ended = ['completed', 'closed', 'cancelled'].includes(task.status)
+  return {
+    ...task,
+    id: Number(taskId),
+    task_status: task.status === 'cancelled' ? 'Cancelled' : ended ? 'Completed' : isRetouchTask ? 'InProgress' : 'PendingAudit',
+    workflow_revision: 3,
+    workflow_contract_version: 2,
+    business_lane: task.task_type === 'customer_customization' ? 'customization' : 'normal',
+    allowed_actions: ended ? [] : [
+      ...(isRetouchTask ? ['task.design.submit', 'task.assign'] : ['task.audit.approve', 'task.audit.return_to_design', 'task.audit.handover', 'task.assign']),
+      ...(task.created_by === MOCK_ACTOR ? ['task.terminate'] : []),
+    ],
+    product_name_snapshot: task.title,
+    primary_sku_code: 'SKU-MOCK-1002',
+    current_handler_name: isRetouchTask ? '修图演示' : '审核演示',
+    owner_department: '设计部',
+    owner_org_team: '主图组',
+    requirement_description: '完成主图设计并核对套装顺序。',
+    operation_note: '请在审核通过前检查全部最终成品。',
+    reference_file_refs: [{ id: 1, file_name: '参考图.png', download_url: '/mock-assets/reference.png' }],
+  }
+}
+
 function filterTasks(
   q: Record<string, unknown>,
 ): { items: MockTask[]; total: number; page: number; page_size: number } {
@@ -44,7 +106,7 @@ function filterTasks(
   const filterMine = filter === 'mine'
   const filterPool = filter === 'pool' || filter === 'module_pool'
   const actorTeam = String(q.pool_team_code ?? MOCK_ACTOR_TEAM).trim()
-  const workflowLane = String(q.workflow_lane ?? '')
+  const businessLane = String(q.business_lane ?? '')
   const dateFrom = String(q.date_from ?? '').trim()
   const dateTo = String(q.date_to ?? '').trim()
   const sort = String(q.sort ?? '-updated_at').trim()
@@ -60,11 +122,11 @@ function filterTasks(
     const poolTaskIds = new Set(poolRows(actorTeam).map((row) => row.id))
     items = items.filter((t) => poolTaskIds.has(t.id))
   }
-  if (workflowLane === 'normal') {
+  if (businessLane === 'normal') {
     items = items.filter(
       (t) => t.task_type !== 'customer_customization' && t.task_type !== 'regular_customization',
     )
-  } else if (workflowLane === 'customization') {
+  } else if (businessLane === 'customization') {
     items = items.filter(
       (t) => t.task_type === 'customer_customization' || t.task_type === 'regular_customization',
     )
@@ -129,8 +191,6 @@ function modulePoolTeamCode(moduleKey: string): string {
   if (moduleKey === 'design' || moduleKey === 'retouch') return 'design_standard'
   if (moduleKey === 'audit') return 'audit_standard'
   if (moduleKey === 'customization') return 'customization_art'
-  if (moduleKey === 'procurement') return 'procurement_standard'
-  if (moduleKey === 'warehouse') return 'warehouse_standard'
   return 'ops_standard'
 }
 
@@ -148,12 +208,6 @@ function poolRows(actorTeam: string = MOCK_ACTOR_TEAM): Array<MockTask & { modul
     }
   }
   return rows
-}
-
-function retouchWorkflowCodeFromModuleState(state: string | undefined): string {
-  const s = String(state ?? 'pending_claim').toLowerCase().replace(/-/g, '_')
-  if (s === 'closed') return 'completed'
-  return s
 }
 
 function applyDesignerAssignToMockTask(
@@ -237,33 +291,127 @@ function getTaskOr404(taskId: string): MockTask | null {
 }
 
 export const tasksHandler: MockHandler = (request) => {
-  if (request.method === 'GET' && request.path === '/v1/tasks') {
+  if (request.method === 'GET' && request.path === '/v1/task-board/design-department') {
+    const now = nowISO()
+    const people = [
+      ['228', '王亚琳', 42, 36, 126, 84.5, 92.1, 18.2],
+      ['257', '余谭圣', 35, 31, 98, 88.6, 90.3, 16.4],
+      ['263', '李晓雨', 29, 24, 87, 82.8, 87.5, 21.1],
+    ].map(([id, name, tasks, completed, files, completion, firstPass, hours]) => ({
+      user_id: Number(id), display_name: name, username: name, team_name: '默认组', status: 'active',
+      task_count: tasks, completed_task_count: completed, active_task_count: Number(tasks) - Number(completed), overdue_task_count: name === '王亚琳' ? 2 : 0,
+      design_file_count: files, source_file_count: Math.round(Number(files) * .4), final_file_count: Math.round(Number(files) * .6), sku_count: tasks,
+      design_submission_count: tasks, rejected_task_count: name === '李晓雨' ? 3 : 2, audit_reject_event_count: name === '李晓雨' ? 3 : 2,
+      completion_rate: completion, first_pass_rate: firstPass, on_time_rate: 91.2, average_turnaround_hours: hours,
+      workload_share: Math.round(Number(tasks) / 106 * 1000) / 10, task_types: [],
+    }))
+    const breakdown = (key: string, label: string, count: number, files: number) => ({ key, label, task_count: count, design_file_count: files, sku_count: count, share: Math.round(count / 106 * 1000) / 10 })
+    return { status: 200, data: { data: {
+      generated_at: now, time_zone: 'Asia/Shanghai', department_id: 14, department_name: '视觉研创部', period_start: '2026-08-19T16:00:00Z', period_end: now, date_basis: request.query?.date_basis || 'created', granularity: request.query?.granularity || 'day',
+      summary: { task_count: 106, completed_task_count: 91, active_task_count: 15, overdue_task_count: 2, due_soon_task_count: 4, design_submission_count: 112, source_file_count: 128, final_file_count: 183, design_file_count: 311, sku_count: 124, resource_unit_count: 124, member_count: 16, contributing_member_count: 13, completion_rate: 85.8, first_pass_rate: 90.1, on_time_rate: 91.2, average_turnaround_hours: 18.6, median_turnaround_hours: 13.7, p90_turnaround_hours: 39.2, average_files_per_task: 2.9, turnaround_sample_count: 91, deadline_sample_count: 68, rejected_task_count: 9, audit_reject_event_count: 11 },
+      trend: Array.from({ length: 14 }, (_, index) => ({ period: `09-${String(index + 1).padStart(2, '0')}`, task_count: 4 + index % 6, completed_count: 3 + index % 5, design_file_count: 12 + index * 2, sku_count: 5 + index % 7 })),
+      people, task_types: [breakdown('new_product_development', '新品开发', 72, 218), breakdown('original_product_development', '原品开发', 21, 63), breakdown('retouch_task', '修图任务', 13, 30)],
+      statuses: [breakdown('Completed', '已完成', 91, 267), breakdown('InProgress', '处理中', 9, 26), breakdown('PendingAudit', '待审核', 6, 18)],
+      priorities: [breakdown('normal', '普通', 76, 225), breakdown('high', '高', 22, 65), breakdown('drawing', '画图优先', 8, 21)],
+      business_lanes: [breakdown('normal', '常规', 92, 274), breakdown('customization', '定制', 14, 37)],
+      file_types: [{ key: 'source', label: '设计源文件', task_count: 128, design_file_count: 0, sku_count: 0, share: 0 }, { key: 'delivery', label: '最终成品文件', task_count: 183, design_file_count: 0, sku_count: 0, share: 0 }, { key: 'sku', label: 'SKU 数量', task_count: 124, design_file_count: 0, sku_count: 0, share: 0 }, { key: 'resource_unit', label: '资源单元', task_count: 124, design_file_count: 0, sku_count: 0, share: 0 }],
+      recent_tasks: [{ task_id: 1, task_no: 'RW-MOCK-DESIGN-001', product_name: '中秋设计任务', designer_id: 228, designer_name: '王亚琳', task_type: 'new_product_development', task_status: 'InProgress', priority: 'high', created_at: now, deadline_at: now, source_file_count: 1, final_file_count: 2, sku_count: 1, audit_reject_count: 0, overdue: true }],
+      options: { members: people, task_types: ['new_product_development', 'original_product_development', 'retouch_task'], statuses: ['Completed', 'InProgress', 'PendingAudit'], priorities: ['normal', 'high', 'drawing'], teams: [{ id: '31', label: '默认组' }], date_bases: ['created', 'completed', 'deadline'], granularities: ['day', 'week', 'month'] },
+      definitions: { task_count: '筛选范围内分配给本部门设计人员的去重任务数。', design_file_count: '有效源文件与成品文件，不含自动预览图。', first_pass_rate: '完成任务中没有审核打回事件的占比。', turnaround: '任务创建到结单的小时数。', on_time_rate: '在截止时间前完成的任务占比。' },
+    } } }
+  }
+  if (request.method === 'GET' && request.path === '/v1/task-board/overview') {
+    const now = nowISO()
     return {
       status: 200,
       data: {
-        ...filterTasks(request.query as Record<string, unknown>),
+        data: {
+          generated_at: now,
+          time_zone: 'Asia/Shanghai',
+          period_start: now,
+          period_end: now,
+          health_status: 'ok',
+          counts: {
+            total_tasks: 24,
+            active_tasks: 12,
+            design_pending: 7,
+            pending_audit: 2,
+            handover: 1,
+            customization_in_progress: 2,
+            overdue: 1,
+            due_today: 4,
+            today_created: 5,
+            today_completed: 3,
+          },
+          kpis: {
+            week_created: 18,
+            week_created_completed: 10,
+            week_completion_rate: 55.6,
+            week_audit_decisions: 12,
+            week_audit_rejected: 1,
+            week_reject_rate: 8.3,
+            week_completed: 11,
+            average_processing_hours: 16.8,
+            average_processing_sample_count: 11,
+            exact_completion_sample_count: 11,
+            fallback_completion_sample_count: 0,
+            completion_event_coverage_rate: 100,
+          },
+          trend: [
+            ['2026-07-07', 2, 1, 3],
+            ['2026-07-08', 3, 2, 4],
+            ['2026-07-09', 2, 1, 2],
+            ['2026-07-10', 4, 3, 3],
+            ['2026-07-11', 1, 1, 2],
+            ['2026-07-12', 3, 2, 3],
+            ['2026-07-13', 5, 3, 4],
+          ].map(([date, created, completed, due]) => ({ date, created, completed, due })),
+          status_distribution: [
+            { key: 'design_ops', name: '设计/运营待推进', count: 7 },
+            { key: 'audit', name: '待审核', count: 2 },
+            { key: 'customization', name: '定制协同', count: 2 },
+			{ key: 'blocked', name: '异常待处理', count: 2 },
+            { key: 'completed', name: '已完成/终止', count: 11 },
+          ],
+          recent_tasks: [
+            {
+              task_id: 1,
+              task_no: 'RW-MOCK-001',
+              product_name: '演示新品任务',
+              owner_name: '演示账号',
+              task_status: 'InProgress',
+              deadline_at: now,
+            },
+          ],
+          recent_events: [
+            {
+              id: 'mock-dashboard-event-1',
+              event_type: 'task.closed',
+              title: '任务结单',
+              task_id: 1,
+              task_no: 'RW-MOCK-001',
+              actor_name: '演示账号',
+              created_at: now,
+            },
+          ],
+        },
       },
     }
   }
 
-  if (request.method === 'GET' && request.path === '/v1/tasks/pool') {
-    const page = Math.max(1, Number(request.query.page ?? 1))
-    const pageSize = Math.min(100, Math.max(1, Number(request.query.page_size ?? 20)))
-    const actorTeam = String(request.query.pool_team_code ?? MOCK_ACTOR_TEAM).trim()
-    let items = poolRows(actorTeam)
-    const moduleKey = String(request.query.module_key ?? '')
-    if (moduleKey && moduleKey !== 'any') {
-      items = items.filter((item) => item.module_key === moduleKey)
+  if (request.method === 'GET' && request.path === '/v1/tasks') {
+    if (isLargeSurfaceAuditEnabled()) {
+      return {
+        status: 200,
+        data: {
+          ...largeSurfaceTasks(request.query as Record<string, unknown>),
+        },
+      }
     }
-    const total = items.length
-    const start = (page - 1) * pageSize
     return {
       status: 200,
       data: {
-        items: items.slice(start, start + pageSize),
-        total,
-        page,
-        page_size: pageSize,
+        ...filterTasks(request.query as Record<string, unknown>),
       },
     }
   }
@@ -278,9 +426,10 @@ export const tasksHandler: MockHandler = (request) => {
 
   if (request.method === 'GET' && request.path.match(/^\/v1\/tasks\/[^/]+\/detail$/)) {
     const taskId = request.path.split('/')[3] ?? ''
-    const task = mockTasks.find((item) => item.id === taskId)
-    if (!task) return { status: 404, data: { message: 'task not found' } }
-    const modules = listTaskModules(taskId).map((m) => ({
+    const storedTask = mockTasks.find((item) => item.id === taskId || item.id === `task_${taskId}`)
+    if (!storedTask) return { status: 404, data: { message: 'task not found' } }
+    const task = /^\d+$/.test(taskId) ? v8NumericTaskContract(storedTask, taskId) : storedTask
+    const modules = listTaskModules(storedTask.id).map((m) => ({
       module_key: m.module_key,
       state: m.state,
       scope: {
@@ -290,32 +439,16 @@ export const tasksHandler: MockHandler = (request) => {
       },
       allowed_actions: { actions: m.allowed_actions ?? [] },
     }))
-    const retouchMod = listTaskModules(taskId).find((m) => m.module_key === 'retouch')
-    const rtCode =
-      task.task_type === 'retouch_task'
-        ? retouchWorkflowCodeFromModuleState(retouchMod?.state)
-        : null
-    const workflow =
-      task.task_type === 'retouch_task'
-        ? {
-            main_status: 'created',
-            sub_status: {
-              design: { code: rtCode, label: 'Retouch', source: 'retouch_module' },
-              retouch: { code: rtCode, label: 'Retouch', source: 'module' },
-              audit: { code: 'not_triggered', label: 'Not triggered', source: 'task_type' },
-              procurement: { code: 'not_triggered', label: 'Not triggered', source: 'task_type' },
-              warehouse: { code: 'not_triggered', label: 'Not triggered', source: 'task_status' },
-              customization: { code: 'not_triggered', label: 'Not triggered', source: 'task_type' },
-              outsource: { code: 'not_triggered', label: 'Not triggered', source: 'task_type' },
-              production: { code: 'reserved', label: 'Reserved', source: 'reserved' },
-            },
-          }
-        : undefined
     return {
       status: 200,
       data: {
         task,
-        ...(workflow ? { workflow } : {}),
+        design_sub_status:
+          storedTask.status === 'completed'
+            ? 'finalized'
+            : storedTask.status === 'submitted'
+              ? 'pending_audit'
+              : 'in_progress',
         task_detail: {
           category_code: 'mock_category',
           design_requirement: 'mock 设计需求',
@@ -327,9 +460,23 @@ export const tasksHandler: MockHandler = (request) => {
           {
             filename: 'mock-ref.png',
             mime_type: 'image/png',
-            download_url: '/v1/assets/files/mock/ref.png',
+            download_url: MOCK_REFERENCE_PREVIEW,
           },
         ],
+        sku_items: [{
+          id: Number(taskId) * 10 + 1,
+          sequence_no: 1,
+          sku_code: `SKU-MOCK-${taskId}`,
+          product_name_snapshot: storedTask.title,
+          design_requirement: '按参考图制作',
+          reference_file_refs: [{
+            ref_id: `sku-reference-${taskId}`,
+            filename: 'SKU对应参考图.png',
+            mime_type: 'image/png',
+            preview_url: MOCK_REFERENCE_PREVIEW,
+            download_url: MOCK_REFERENCE_PREVIEW,
+          }],
+        }],
         modules,
       },
     }
@@ -338,8 +485,11 @@ export const tasksHandler: MockHandler = (request) => {
   if (request.method === 'GET') {
     const taskId = parseTaskIdFromRoot(request.path)
     if (taskId) {
-      const task = mockTasks.find((item) => item.id === taskId)
+      const task = mockTasks.find((item) => item.id === taskId || item.id === `task_${taskId}`)
       if (!task) return { status: 404, data: { message: 'task not found' } }
+      if (/^\d+$/.test(taskId)) {
+        return { status: 200, data: v8NumericTaskContract(task, taskId) }
+      }
       return { status: 200, data: task }
     }
   }
@@ -458,99 +608,22 @@ export const tasksHandler: MockHandler = (request) => {
     return { status: 200, data: { data: task } }
   }
 
-  if (request.method === 'POST' && request.path.match(/^\/v1\/tasks\/[^/]+\/audit\/approve$/)) {
+  if (request.method === 'POST' && request.path.match(/^\/v1\/tasks\/[^/]+\/audit\/decision$/)) {
     const taskId = request.path.split('/')[3] ?? ''
     const task = getTaskOr404(taskId)
     if (!task) return { status: 404, data: { message: 'task not found' } }
-    task.status = 'approved'
+    const action = String(request.body?.action ?? '')
+    if (action !== 'approve' && action !== 'return_to_design') {
+      return { status: 400, data: { code: 'INVALID_REQUEST', message: 'invalid audit action' } }
+    }
+    task.status = action === 'approve' ? 'completed' : 'in_progress'
     task.updated_at = nowISO()
-    updateModuleState(taskId, 'audit', 'approved')
-    updateModuleState(taskId, 'warehouse', 'pending')
+    updateModuleState(taskId, 'audit', action === 'approve' ? 'closed' : 'pending_claim')
+    if (action === 'return_to_design') updateModuleState(taskId, 'design', 'in_progress')
     pushTaskEvent({
       task_id: taskId,
       module_key: 'audit',
-      event_type: 'approved',
-      payload: withMockEventPayload(request.body),
-    })
-    return { status: 200, data: { id: task.id, status: task.status } }
-  }
-
-  if (request.method === 'POST' && request.path.match(/^\/v1\/tasks\/[^/]+\/audit\/reject$/)) {
-    const taskId = request.path.split('/')[3] ?? ''
-    const task = getTaskOr404(taskId)
-    if (!task) return { status: 404, data: { message: 'task not found' } }
-    task.status = 'rejected'
-    task.updated_at = nowISO()
-    updateModuleState(taskId, 'audit', 'rejected')
-    updateModuleState(taskId, task.task_type === 'regular_customization' || task.task_type === 'customer_customization' ? 'customization' : 'design', 'pending_claim')
-    pushTaskEvent({
-      task_id: taskId,
-      module_key: 'audit',
-      event_type: 'rejected',
-      payload: withMockEventPayload(request.body),
-    })
-    return { status: 200, data: { id: task.id, status: task.status } }
-  }
-
-  if (request.method === 'POST' && request.path.match(/^\/v1\/tasks\/[^/]+\/warehouse\/receive$/)) {
-    const taskId = request.path.split('/')[3] ?? ''
-    const task = getTaskOr404(taskId)
-    if (!task) return { status: 404, data: { message: 'task not found' } }
-    task.status = 'in_progress'
-    task.updated_at = nowISO()
-    updateModuleState(taskId, 'warehouse', 'in_progress')
-    pushTaskEvent({
-      task_id: taskId,
-      module_key: 'warehouse',
-      event_type: 'received',
-      payload: withMockEventPayload(request.body),
-    })
-    return { status: 200, data: { id: task.id, status: task.status, warehouse_status: 'received' } }
-  }
-
-  if (request.method === 'POST' && request.path.match(/^\/v1\/tasks\/[^/]+\/warehouse\/complete$/)) {
-    const taskId = request.path.split('/')[3] ?? ''
-    const task = getTaskOr404(taskId)
-    if (!task) return { status: 404, data: { message: 'task not found' } }
-    task.status = 'completed'
-    task.updated_at = nowISO()
-    updateModuleState(taskId, 'warehouse', 'closed')
-    pushTaskEvent({
-      task_id: taskId,
-      module_key: 'warehouse',
-      event_type: 'archived',
-      payload: withMockEventPayload(request.body),
-    })
-    return { status: 200, data: { id: task.id, status: task.status } }
-  }
-
-  if (request.method === 'POST' && request.path.match(/^\/v1\/tasks\/[^/]+\/warehouse\/reject$/)) {
-    const taskId = request.path.split('/')[3] ?? ''
-    const task = getTaskOr404(taskId)
-    if (!task) return { status: 404, data: { message: 'task not found' } }
-    task.status = 'rejected'
-    task.updated_at = nowISO()
-    updateModuleState(taskId, 'warehouse', 'rejected')
-    pushTaskEvent({
-      task_id: taskId,
-      module_key: 'warehouse',
-      event_type: 'rejected',
-      payload: withMockEventPayload(request.body),
-    })
-    return { status: 200, data: { id: task.id, status: task.status } }
-  }
-
-  if (request.method === 'POST' && request.path.match(/^\/v1\/tasks\/[^/]+\/close$/)) {
-    const taskId = request.path.split('/')[3] ?? ''
-    const task = getTaskOr404(taskId)
-    if (!task) return { status: 404, data: { message: 'task not found' } }
-    task.status = 'closed'
-    task.updated_at = nowISO()
-    updateModuleState(taskId, 'warehouse', 'closed')
-    pushTaskEvent({
-      task_id: taskId,
-      module_key: 'warehouse',
-      event_type: 'close_task',
+      event_type: action === 'approve' ? 'task.closed' : 'task.audit.returned_to_design',
       payload: withMockEventPayload(request.body),
     })
     return { status: 200, data: { id: task.id, status: task.status } }
@@ -558,35 +631,30 @@ export const tasksHandler: MockHandler = (request) => {
 
   if (request.method === 'POST' && request.path.match(/^\/v1\/tasks\/[^/]+\/cancel$/)) {
     const taskId = request.path.split('/')[3] ?? ''
-    const task = mockTasks.find((item) => item.id === taskId)
+    const task = mockTasks.find(item => item.id === taskId || item.id === 'task_' + taskId)
     if (!task) return { status: 404, data: { message: 'task not found' } }
-    const force = Boolean(request.body?.force)
-    if (!force) {
-      const hasClaimedModule = listTaskModules(taskId).some((module) => Boolean(module.claimed_by))
-      if (hasClaimedModule) {
-        return {
-          status: 409,
-          data: {
-            code: 'task_already_claimed',
-            message: 'task already claimed by another actor',
-          },
-        }
-      }
+    const contract = v8NumericTaskContract(task, taskId.replace(/^task_/, ''))
+    const body = request.body
+    if (body?.force || task.created_by !== MOCK_ACTOR) return { status: 403, data: { code: 'PERMISSION_DENIED' } }
+    if (!String(body?.reason ?? '').trim()) return { status: 400, data: { code: 'REASON_REQUIRED' } }
+    if (!contract.allowed_actions.includes('task.terminate')) return { status: 409, data: { code: 'INVALID_STATE_TRANSITION' } }
+    if (!body?.confirm_started) return { status: 409, data: { code: 'task_creator_confirmation_required' } }
+    if (body.expected_status !== contract.task_status || body.expected_workflow_revision !== contract.workflow_revision || body.expected_handler_id !== 0) {
+      return { status: 409, data: { code: 'INVALID_STATE_TRANSITION' } }
     }
-    const nextStatus: MockTaskStatus = force ? 'closed' : 'cancelled'
-    task.status = nextStatus
+    task.status = 'cancelled'
     task.updated_at = nowISO()
-    for (const m of mockTaskModules.filter((x) => x.task_id === taskId)) {
+    for (const m of mockTaskModules.filter((x) => x.task_id === task.id)) {
       m.state = 'closed'
       m.updated_at = task.updated_at
     }
     pushTaskEvent({
-      task_id: taskId,
+      task_id: task.id,
       module_key: 'basic_info',
-      event_type: force ? 'forcibly_closed' : 'task_cancelled',
+      event_type: 'task.cancelled',
       payload: withMockEventPayload({ reason: String(request.body?.reason ?? '') }),
     })
-    return { status: 200, data: { id: task.id, status: task.status } }
+    return { status: 202, data: { data: { task_id: contract.id, cancelled: true, force: false } } }
   }
 
   return null

@@ -46,6 +46,16 @@ func (r *designAssetRepo) GetByID(ctx context.Context, id int64) (*domain.Design
 	return scanDesignAsset(row)
 }
 
+// GetByIDForUpdate returns one resource root while holding its row lock.
+func (r *designAssetRepo) GetByIDForUpdate(ctx context.Context, tx repo.Tx, id int64) (*domain.DesignAsset, error) {
+	row := Unwrap(tx).QueryRowContext(ctx, `
+		SELECT `+designAssetSelectCols+`
+		FROM design_assets
+		WHERE id = ?
+		FOR UPDATE`, id)
+	return scanDesignAsset(row)
+}
+
 func (r *designAssetRepo) List(ctx context.Context, filter repo.DesignAssetListFilter) ([]*domain.DesignAsset, error) {
 	whereParts := []string{"1=1"}
 	args := make([]interface{}, 0, 4)
@@ -92,14 +102,28 @@ func (r *designAssetRepo) ListByTaskID(ctx context.Context, taskID int64) ([]*do
 
 func (r *designAssetRepo) NextAssetNo(ctx context.Context, tx repo.Tx, taskID int64) (string, error) {
 	sqlTx := Unwrap(tx)
-	var count int64
+	// All allocators, including task-reference formalization, must serialize
+	// on the parent before locking the asset range. Otherwise inserting a
+	// task_assets row can wait on its task FK while completion holds that task
+	// and waits on this range (InnoDB 1213).
+	var lockedTaskID int64
 	if err := sqlTx.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM design_assets WHERE task_id = ? FOR UPDATE`,
+		`SELECT id FROM tasks WHERE id = ? FOR UPDATE`, taskID,
+	).Scan(&lockedTaskID); err != nil {
+		return "", fmt.Errorf("design_asset lock task before next asset_no: %w", err)
+	}
+	var maxSequence int64
+	if err := sqlTx.QueryRowContext(ctx,
+		`SELECT COALESCE(MAX(CASE
+			WHEN asset_no REGEXP '^AST-[0-9]+$' THEN CAST(SUBSTRING(asset_no, 5) AS UNSIGNED)
+			ELSE 0
+		END), 0)
+		FROM design_assets WHERE task_id = ? FOR UPDATE`,
 		taskID,
-	).Scan(&count); err != nil {
+	).Scan(&maxSequence); err != nil {
 		return "", fmt.Errorf("design_asset next asset_no: %w", err)
 	}
-	return fmt.Sprintf("AST-%04d", count+1), nil
+	return fmt.Sprintf("AST-%04d", maxSequence+1), nil
 }
 
 func (r *designAssetRepo) UpdateCurrentVersionID(ctx context.Context, tx repo.Tx, id int64, currentVersionID *int64) error {
@@ -121,7 +145,38 @@ func (r *designAssetRepo) UpdateCurrentVersionID(ctx context.Context, tx repo.Tx
 	if rowsAffected == 0 {
 		return sql.ErrNoRows
 	}
+	if err := reindexAssetSearchDocument(ctx, sqlTx, id); err != nil {
+		return err
+	}
 	return nil
+}
+
+// UpdateCurrentVersionIDCAS prevents two replacement sessions that observed
+// the same current version from silently overwriting one another.
+func (r *designAssetRepo) UpdateCurrentVersionIDCAS(ctx context.Context, tx repo.Tx, id int64, expectedCurrentVersionID, currentVersionID *int64) (bool, error) {
+	sqlTx := Unwrap(tx)
+	res, err := sqlTx.ExecContext(ctx, `
+		UPDATE design_assets
+		SET current_version_id = ?, updated_at = CURRENT_TIMESTAMP
+		WHERE id = ? AND current_version_id <=> ?`,
+		toNullInt64(currentVersionID),
+		id,
+		toNullInt64(expectedCurrentVersionID),
+	)
+	if err != nil {
+		return false, fmt.Errorf("compare-and-swap design_asset current version: %w", err)
+	}
+	rowsAffected, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("compare-and-swap design_asset current version rows affected: %w", err)
+	}
+	if rowsAffected == 0 {
+		return false, nil
+	}
+	if err := reindexAssetSearchDocument(ctx, sqlTx, id); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func scanDesignAsset(scanner interface {

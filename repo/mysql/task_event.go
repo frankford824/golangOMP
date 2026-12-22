@@ -14,9 +14,19 @@ import (
 	"workflow/repo"
 )
 
-type taskEventRepo struct{ db *DB }
+type taskEventRepo struct {
+	db         *DB
+	appendOnly bool
+}
 
 func NewTaskEventRepo(db *DB) repo.TaskEventRepo { return &taskEventRepo{db: db} }
+
+// NewAppendOnlyTaskEventRepo uses a shared locking read of the existing history.
+// The sequence row still serializes appends. MySQL 8.0.22+ needs no write
+// privileges on the historical log for this shared read.
+func NewAppendOnlyTaskEventRepo(db *DB) repo.TaskEventRepo {
+	return &taskEventRepo{db: db, appendOnly: true}
+}
 
 // Append generates the next per-task sequence number, then inserts a task_event_logs row.
 // MUST be called inside an active transaction (same pattern as V6 EventRepo.Append).
@@ -30,7 +40,7 @@ func (r *taskEventRepo) Append(
 ) (*domain.TaskEvent, error) {
 	sqlTx := Unwrap(tx)
 
-	seq, err := nextTaskEventSequence(ctx, sqlTx, taskID)
+	seq, err := nextTaskEventSequence(ctx, sqlTx, taskID, r.appendOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -41,7 +51,10 @@ func (r *taskEventRepo) Append(
 	}
 
 	id := uuid.New().String()
-	now := time.Now()
+	// task_event_logs historically mixed the host's local wall clock with UTC
+	// timestamps from task assets and module events. Persist UTC so new events
+	// can be ordered against those records without an implicit timezone offset.
+	now := time.Now().UTC()
 
 	_, err = sqlTx.ExecContext(ctx, `
 		INSERT INTO task_event_logs (id, task_id, sequence, event_type, operator_id, payload, created_at)
@@ -161,30 +174,44 @@ func prefixedTaskEventWhere(where []string, alias string) []string {
 }
 
 // nextTaskEventSequence atomically returns the next sequence number for a task.
-// Uses task_event_sequences counter table with SELECT FOR UPDATE.
+// The counter row serializes compliant writers, while the locked MAX(sequence)
+// read self-heals counters that lag behind directly inserted repair events.
 // MUST be called inside an active transaction.
-func nextTaskEventSequence(ctx context.Context, sqlTx *sql.Tx, taskID int64) (int64, error) {
+func nextTaskEventSequence(ctx context.Context, sqlTx *sql.Tx, taskID int64, appendOnly bool) (int64, error) {
+	if _, err := sqlTx.ExecContext(ctx, `
+		INSERT INTO task_event_sequences (task_id, last_sequence)
+		VALUES (?, 0)
+		ON DUPLICATE KEY UPDATE task_id = VALUES(task_id)`, taskID); err != nil {
+		return 0, fmt.Errorf("task_event nextSequence initialize: %w", err)
+	}
+
 	var current int64
-	err := sqlTx.QueryRowContext(ctx,
+	if err := sqlTx.QueryRowContext(ctx,
 		`SELECT last_sequence FROM task_event_sequences WHERE task_id = ? FOR UPDATE`,
 		taskID,
-	).Scan(&current)
-
-	if err == sql.ErrNoRows {
-		if _, err = sqlTx.ExecContext(ctx,
-			`INSERT INTO task_event_sequences (task_id, last_sequence) VALUES (?, 1)`,
-			taskID,
-		); err != nil {
-			return 0, fmt.Errorf("task_event nextSequence insert: %w", err)
-		}
-		return 1, nil
-	}
-	if err != nil {
+	).Scan(&current); err != nil {
 		return 0, fmt.Errorf("task_event nextSequence select: %w", err)
 	}
 
-	next := current + 1
-	if _, err = sqlTx.ExecContext(ctx,
+	lockClause := "FOR UPDATE"
+	if appendOnly {
+		lockClause = "FOR SHARE"
+	}
+	var loggedMax int64
+	if err := sqlTx.QueryRowContext(ctx, `
+		SELECT COALESCE(MAX(sequence), 0)
+		FROM task_event_logs
+		WHERE task_id = ?
+		`+lockClause, taskID).Scan(&loggedMax); err != nil {
+		return 0, fmt.Errorf("task_event nextSequence reconcile: %w", err)
+	}
+
+	baseline := current
+	if loggedMax > baseline {
+		baseline = loggedMax
+	}
+	next := baseline + 1
+	if _, err := sqlTx.ExecContext(ctx,
 		`UPDATE task_event_sequences SET last_sequence = ? WHERE task_id = ?`,
 		next, taskID,
 	); err != nil {

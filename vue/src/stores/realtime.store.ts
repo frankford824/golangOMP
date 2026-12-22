@@ -2,8 +2,10 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { formatNotification } from '@/domain/notification-text'
 import { authApi } from '@/services/api/authApi'
+import { oaCookieSessionEnabled } from '@/services/oaSession'
 import { V1SocketClient, type V1WsEventDetail } from '@/services/ws/v1Socket'
 import { useNotificationsStore, type NotificationItem } from '@/stores/notifications.store'
+import { useWebPushStore } from '@/stores/webPush.store'
 
 export const useRealtimeStore = defineStore('realtime', () => {
   const started = ref(false)
@@ -19,7 +21,8 @@ export const useRealtimeStore = defineStore('realtime', () => {
       onMessage: (event) => void handleMessage(event),
       onFallbackPoll: () => void notificationsStore.load(),
     })
-    void authApi.refreshAssetCookie()
+    if (oaCookieSessionEnabled) client.connect()
+    else void authApi.refreshAssetCookie()
       .catch(() => undefined)
       .finally(() => client?.connect())
     started.value = true
@@ -45,7 +48,7 @@ export const useRealtimeStore = defineStore('realtime', () => {
   }
 
   async function handleMessage(event: V1WsEventDetail): Promise<void> {
-    if (event.type !== 'notification_arrived') return
+    if (!isMainOpsNotificationArrival(event)) return
     const notificationsStore = useNotificationsStore()
     notificationsStore.applyUnreadCount(event.payload.unread_count)
     const notificationID = Number(event.payload.notification_id)
@@ -57,6 +60,7 @@ export const useRealtimeStore = defineStore('realtime', () => {
 
   function showBrowserNotification(item: NotificationItem): void {
     if (typeof window === 'undefined' || !('Notification' in window)) return
+    if (useWebPushStore().active) return
     browserPermission.value = Notification.permission
     if (browserPermission.value !== 'granted') return
     if (document.visibilityState === 'visible') return
@@ -83,3 +87,12 @@ export const useRealtimeStore = defineStore('realtime', () => {
     requestBrowserPermission,
   }
 })
+
+export function isMainOpsNotificationArrival(event: V1WsEventDetail): boolean {
+  if (event.type !== 'notification_arrived') return false
+  const rawScope = event.payload.scope
+  if (rawScope === undefined || rawScope === null) return true
+  if (typeof rawScope !== 'string') return false
+  const scope = rawScope.trim()
+  return scope === '' || scope === 'main_ops'
+}
