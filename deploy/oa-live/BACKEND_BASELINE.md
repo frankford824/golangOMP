@@ -12,7 +12,7 @@ bash deploy/oa-live/build-backend.sh /tmp/yongbo-oa-backend
 ./oa check office  # 修改 IM 或交稿时用 ./oa check im
 ```
 
-构建使用本分支的 Go 模块和 go.sum，可在仅有源码及 Go 模块依赖的检出中完成。该入口只生成三个 Linux amd64 文件和校验清单。日常提交、线上发布与回滚从[分支首页](../../README.md)进入。旧网页构建和发布脚本保存在 `codex/oa-live` 分支。
+构建使用本分支的 Go 模块和 go.sum，可在仅有源码及 Go 模块依赖的检出中完成。该入口只生成三个 Linux amd64 文件和校验清单。日常提交、线上发布与回滚从[分支首页](../../README.md)进入。旧版 OA 网页的[构建脚本](https://github.com/frankford824/golangOMP/blob/a3291c647a9a8614848af1782d10135cb2b388ce/vue/scripts/build-oa.sh)和[发布脚本](https://github.com/frankford824/golangOMP/tree/a3291c647a9a8614848af1782d10135cb2b388ce/deploy/oa-live)保存在提交 `a3291c64` 中。
 
 | 程序 | 源码入口 | 正式职责 |
 |---|---|---|

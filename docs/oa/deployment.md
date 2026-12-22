@@ -1,8 +1,8 @@
 # OA 网页历史发布流程
 
-以下为旧网页分支 `codex/oa-live` 的流程。当前 `oaback` 分支维护原生客户端后端，日常发布见[分支首页](../../README.md)。
+本文记录[旧版 OA 网页提交 `a3291c64`](https://github.com/frankford824/golangOMP/tree/a3291c647a9a8614848af1782d10135cb2b388ce) 的历史发布流程。下文的路径和命令均以该快照为准。当前原生客户端后端由 `oaback` 维护，日常发布见[分支首页](../../README.md)。
 
-OA 使用现有 main-ops 的 `index.html`、AppShell、路由、登录组件及权限 store。`bash scripts/build-oa.sh` 为该入口打开新版功能并输出独立静态产物。`npm run build:prod` 继续生成当前主站版本。两者调用同一套正式 `/v1/*` 服务；资产工作台继续使用自己的地址、业务线和原发布目录。
+OA 使用现有 main-ops 的 `index.html`、AppShell、路由、登录组件及权限 store。在 `vue/` 下运行 `bash scripts/build-oa.sh` 可为该入口打开新版功能并输出独立静态产物。`npm run build:prod` 继续生成当前主站版本。两者调用同一套正式 `/v1/*` 服务；资产工作台继续使用自己的地址、业务线和原发布目录。
 
 ## 数据与权限
 
@@ -14,7 +14,7 @@ OA 使用现有 main-ops 的 `index.html`、AppShell、路由、登录组件及�
 
 ## 发布和切换
 
-1. 在主站最新集成分支审查变更，执行 Go 门禁、前端测试、`build:prod` 及 `build:oa`。从 WSL 运行 `bash deploy/oa-live/package.sh /tmp/oa-main-ops.tgz`。该包只有主站新版前端和 OA 扩展服务，不包含另一份 cmd/server、Redis 或核心业务库。
+1. 在该快照的仓库根目录执行 Go 检查，在 `vue/` 下执行前端测试和 `npm run build:prod`。回到 WSL 仓库根目录运行 `bash deploy/oa-live/package.sh /tmp/oa-main-ops.tgz`，打包脚本会调用 `vue/scripts/build-oa.sh` 构建 OA 网页。该包只有主站新版前端和 OA 扩展服务，不包含另一份 cmd/server、Redis 或核心业务库。
 2. 确认正式库迁移台账及同名表，按现有 `deploy/run-pending-migrations.sh` 执行获准的 OA 迁移 152、154、155 的正向部分。不要执行回滚段。按范围为新服务配置正式库账号：加载主站 DB 管理环境，传入订单只读凭据到 `deploy/oa-live/provision.py` 的 stdin；秘密不进入命令参数、Git 或终端输出。
 3. OA 域证书由 Certbot HTTP-01 续期。把审核后的包传到 ECS，执行 `bash install.sh <包> <SHA256>`。只切换 `/srv/yongbo-oa-live/current`、OA 虚拟主机和 `yongbo-oa-live.service`；原 8080 服务、主站静态目录和资产站均不切换。OA 虚拟主机沿用在线主站的 API、限流、上传、文件和 WebSocket 路由，另将 `/oa-api/` 送往 127.0.0.1:18095。
 4. 通过 `/oa-release.json` 核实版本，检查三站 HTTPS、正式 API 的同源公开数据、无凭证拒绝以及 ClickHouse 水位。生产验收不进行演示入职、离职、改价、报销、付款或结算。需要端到端写验证时使用本地 fixture。所有者认可后另行决定是否把主站默认前端切换到新版；OA 发布不会自动切换主站。

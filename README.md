@@ -1,6 +1,6 @@
 # 永箔 OA 后端 · oaback
 
-本分支为永箔 OA 原生客户端提供专属后端。网页源码保存在原网页分支 `codex/oa-live`。开发和发布在 Linux / WSL 下进行，Go 版本见 `go.mod`（当前 1.24.0）。发布机需要能用 `ssh jst_ecs` 免交互登录并管理现有 OA systemd 服务。
+本分支为永箔 OA 原生客户端提供专属后端。旧版 OA 网页源码见[历史快照 `a3291c64`](https://github.com/frankford824/golangOMP/tree/a3291c647a9a8614848af1782d10135cb2b388ce/vue)。开发和发布在 Linux / WSL 下进行，Go 版本见 `go.mod`（当前 1.24.0）。发布机需要能用 `ssh jst_ecs` 免交互登录并管理现有 OA systemd 服务。
 
 | 改什么 | 发布单元 | 主要代码 |
 |---|---|---|
