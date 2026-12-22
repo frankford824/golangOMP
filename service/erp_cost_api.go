@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"workflow/domain"
@@ -42,6 +43,9 @@ type erpCostAPIService struct {
 	repo            repo.ERPCostReadRepo
 	historyProvider JSTHistoryCostProvider
 	cursorSecret    []byte
+
+	deletedMu    sync.Mutex
+	deletedUntil map[string]time.Time
 }
 
 func NewERPCostAPIService(readRepo repo.ERPCostReadRepo, historyProvider JSTHistoryCostProvider, cursorSecret string) ERPCostAPIService {
@@ -204,24 +208,14 @@ func (s *erpCostAPIService) History(ctx context.Context, rawSKUIDs []string, asO
 		if end > len(skuIDs) {
 			end = len(skuIDs)
 		}
-		response, err := s.historyProvider.QueryHistoryCosts(ctx, domain.JSTHistoryCostQuery{
-			SKUIDs: skuIDs[start:end],
-			// JST synthesizes current-price periods when wms_co_ids is supplied,
-			// even with IsUseItemSKUCostPrice=false. Read actual history across
-			// companies and apply the requested company scope locally.
-			WMSCoIDs:              nil,
-			GetWay:                "all",
-			IsUseItemSKUCostPrice: false, // Never synthesize history from today's SKU price.
-		})
+		batch, err := s.historyBatch(ctx, skuIDs[start:end])
 		if err != nil {
 			return nil, domain.NewAppError("erp_upstream_failure", "JST history cost upstream failed", map[string]interface{}{
 				"failure_class": classifyERPRemoteErr(err),
 				"retryable":     isERPCostUpstreamRetryable(err),
 			})
 		}
-		if response != nil {
-			periods = append(periods, response.Periods...)
-		}
+		periods = append(periods, batch...)
 	}
 	if len(wmsCoIDs) > 0 {
 		allowed := make(map[string]struct{}, len(wmsCoIDs))
@@ -268,6 +262,67 @@ func (s *erpCostAPIService) History(ctx context.Context, rawSKUIDs []string, asO
 		MissingSKUIDs:   missing,
 		SnapshotVersion: snapshotVersionForValue("jst_history_cost", items),
 	}, nil
+}
+
+// JST returns all dates and companies in one query. Only a single-SKU
+// deletion response is evidence for that SKU. Never cache ordinary misses,
+// transient failures or prices, and allow a restored SKU to be retried.
+func (s *erpCostAPIService) historyBatch(ctx context.Context, ids []string) ([]domain.JSTHistoryCostPeriod, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	active := make([]string, 0, len(ids))
+	s.deletedMu.Lock()
+	for _, id := range ids {
+		if !now.Before(s.deletedUntil[id]) {
+			active = append(active, id)
+		}
+	}
+	s.deletedMu.Unlock()
+	if len(active) == 0 {
+		return nil, nil
+	}
+
+	response, err := s.historyProvider.QueryHistoryCosts(ctx, domain.JSTHistoryCostQuery{
+		SKUIDs: active,
+		// Supplying wms_co_ids makes JST synthesize current prices even with
+		// IsUseItemSKUCostPrice=false. Apply warehouse scope locally instead.
+		WMSCoIDs: nil, GetWay: "all", IsUseItemSKUCostPrice: false,
+	})
+	if err == nil {
+		if response == nil {
+			return nil, nil
+		}
+		return response.Periods, nil
+	}
+	var upstream *erpBridgeOpenWebError
+	if !errors.As(err, &upstream) || upstream.Code != 10015 || upstream.Retryable ||
+		!strings.HasPrefix(strings.TrimSpace(upstream.Message), "该商品已经被删除") {
+		return nil, err
+	}
+	if len(active) == 1 {
+		s.deletedMu.Lock()
+		if s.deletedUntil == nil || len(s.deletedUntil) >= erpCostBatchMaxItems {
+			s.deletedUntil = make(map[string]time.Time)
+		}
+		s.deletedUntil[active[0]] = time.Now().Add(5 * time.Minute)
+		s.deletedMu.Unlock()
+		return nil, nil
+	}
+
+	// The batch error doesn't identify the deleted SKU. Split sequentially
+	// through the same rate limiter and fail the whole read on other errors.
+	mid := len(active) / 2
+	left, err := s.historyBatch(ctx, active[:mid])
+	if err != nil {
+		return nil, err
+	}
+	right, err := s.historyBatch(ctx, active[mid:])
+	if err != nil {
+		return nil, err
+	}
+	return append(left, right...), nil
 }
 
 func (s *erpCostAPIService) Changes(ctx context.Context, sinceRaw, cursorRaw string, limit int) (*domain.ERPCostChangesResult, *domain.AppError) {

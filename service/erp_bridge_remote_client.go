@@ -851,6 +851,9 @@ func (c *remoteERPBridgeClient) doRequestWithRetry(ctx context.Context, method, 
 		if err == nil {
 			return respBody, nil
 		}
+		if operation == "jst_history_cost_query" && c.authMode == "openweb" {
+			c.deferThrottledHistoryCost(err, attempt)
+		}
 		lastErr = err
 		if !isRetryableERPBridgeError(err) || attempt >= attempts {
 			break
@@ -1091,25 +1094,47 @@ func (c *remoteERPBridgeClient) doOpenWebRequest(ctx context.Context, method, re
 	return respBody, nil
 }
 
-// waitForHistoryCostRateLimit smooths concurrent public history requests before
-// they reach JST OpenWeb. Production evidence shows the upstream rejects short
-// bursts with business codes 199/200 even when the long-term request average is
-// low, so pacing must happen before every attempt, including retries.
-func (c *remoteERPBridgeClient) waitForHistoryCostRateLimit(ctx context.Context) error {
+// Cool down the entire history client, including queued calls and the next
+// caller after retries are exhausted. The regular per-attempt sleep overlaps
+// this deadline; the two delays are not added together.
+func (c *remoteERPBridgeClient) deferThrottledHistoryCost(err error, attempt int) {
+	var business *erpBridgeOpenWebError
+	var status *erpBridgeHTTPError
+	if !(errors.As(err, &business) && business.Retryable) &&
+		!(errors.As(err, &status) && status.StatusCode == http.StatusTooManyRequests) {
+		return
+	}
+	until := time.Now().Add(time.Second << min(attempt-1, 3))
 	c.historyCostRateMu.Lock()
-	defer c.historyCostRateMu.Unlock()
+	if until.After(c.historyCostNextRequest) {
+		c.historyCostNextRequest = until
+	}
+	c.historyCostRateMu.Unlock()
+}
 
-	if wait := time.Until(c.historyCostNextRequest); wait > 0 {
+// Recheck the deadline after waking so an in-flight 199/200 or HTTP 429
+// can postpone already waiting requests. Never hold the lock while sleeping.
+func (c *remoteERPBridgeClient) waitForHistoryCostRateLimit(ctx context.Context) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		c.historyCostRateMu.Lock()
+		wait := time.Until(c.historyCostNextRequest)
+		if wait <= 0 {
+			c.historyCostNextRequest = time.Now().Add(erpHistoryCostMinInterval)
+			c.historyCostRateMu.Unlock()
+			return nil
+		}
+		c.historyCostRateMu.Unlock()
 		timer := time.NewTimer(wait)
-		defer timer.Stop()
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return ctx.Err()
 		case <-timer.C:
 		}
 	}
-	c.historyCostNextRequest = time.Now().Add(erpHistoryCostMinInterval)
-	return nil
 }
 
 func (c *remoteERPBridgeClient) applyAuthHeaders(ctx context.Context, req *http.Request, method string, body []byte, requestPath string) error {
