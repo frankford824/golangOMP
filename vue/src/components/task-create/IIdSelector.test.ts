@@ -31,6 +31,34 @@ describe('IIdSelector', () => {
     wrapper.unmount()
   })
 
+  it('shows only the exact style code before and after a category search', async () => {
+    const code = 'KT(覆膜)'
+    const category = '海报分类'
+    vi.mocked(erpApi.getIids).mockResolvedValue({
+      data: { data: [{ i_id: code, category_name: category }, { i_id: 'HZS', category: '其他分类' }] },
+    } as never)
+    const wrapper = mount(IIdSelector, { props: { modelValue: code }, global: { stubs: { teleport: true } } })
+    try {
+      await flushPromises()
+      const trigger = wrapper.get('[aria-haspopup="listbox"]')
+      expect(trigger.text()).toContain(code)
+      expect(trigger.text()).not.toContain(category)
+      await trigger.trigger('click')
+      const labels = () => wrapper.findAll('[role="listbox"] button').map(option => option.text())
+      expect(labels()).toEqual([code, 'HZS'])
+      await wrapper.get('input[type="search"]').setValue(category)
+      await vi.advanceTimersByTimeAsync(300)
+      await flushPromises()
+      expect(erpApi.getIids).toHaveBeenLastCalledWith({ q: category, page: 1, page_size: 160 }, expect.any(AbortSignal))
+      expect(labels()).toEqual([code, 'HZS'])
+      await wrapper.get('[role="listbox"] button').trigger('click')
+      expect(wrapper.emitted('update:modelValue')).toEqual([[code]])
+      expect(trigger.text()).not.toContain(category)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('separates query failure from an empty result and exposes a working retry', async () => {
     vi.mocked(erpApi.getIids).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ data: { data: [] } } as never)
     const wrapper = mount(IIdSelector, { props: { modelValue: '定制喷绘布' }, attachTo: document.body })
