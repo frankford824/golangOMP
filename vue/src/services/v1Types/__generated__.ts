@@ -4461,6 +4461,82 @@ export interface paths {
         };
         trace?: never;
     };
+    "/v1/public/erp-product-images/{version_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read a signed ERP image for a published asset version */
+        get: {
+            parameters: {
+                query: {
+                    exp: number;
+                    sig: string;
+                    /** @description Use small for a 480px display. Existing links default to a 1200px display. Both fit the longest side without upscaling. */
+                    size?: "small";
+                };
+                header?: never;
+                path: {
+                    version_id: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Redirect to the ERP display image. Tiny images, unsupported sources or unavailable renders may use the signed source. */
+                302: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Invalid identifier, size or unsupported image type. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Invalid or expired image signature. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Image object identity not found. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The object identity could not be read. */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Image proxy is unavailable. */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/public/erp-product-images/oss/{object_id}": {
         parameters: {
             query?: never;
@@ -4474,6 +4550,8 @@ export interface paths {
                 query: {
                     exp: number;
                     sig: string;
+                    /** @description Use small for a 480px display. Existing links default to a 1200px display. Both fit the longest side without upscaling. */
+                    size?: "small";
                 };
                 header?: never;
                 path: {
@@ -4483,14 +4561,14 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Redirect to a short-lived URL for the stored image object. */
+                /** @description Redirect to the ERP display image. Tiny images, unsupported sources or unavailable renders may use the signed source. */
                 302: {
                     headers: {
                         [name: string]: unknown;
                     };
                     content?: never;
                 };
-                /** @description Invalid object identifier. */
+                /** @description Invalid identifier or size. */
                 400: {
                     headers: {
                         [name: string]: unknown;
