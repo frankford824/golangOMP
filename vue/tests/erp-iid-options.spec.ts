@@ -96,6 +96,23 @@ describe('ERP IID authority shared by selection and submission', () => {
     expect(state.total.value).toBe(4080)
   })
 
+  it('recovers from a rate limit with one first-page retry and no background paging', async () => {
+    const firstPage = Array.from({ length: 160 }, (_, i) => 'KT' + i)
+    vi.mocked(erpApi.getIids)
+      .mockRejectedValueOnce({ response: { status: 429 } })
+      .mockResolvedValueOnce(result(firstPage, 1, 4080, 160))
+    const state = useErpIidOptions()
+    await state.loadIids()
+    expect(state.error.value).toContain('查询失败')
+    expect(state.total.value).toBe(0)
+    expect(erpApi.getIids).toHaveBeenCalledTimes(1)
+    await state.loadIids()
+    expect(state.error.value).toBe('')
+    expect(state.total.value).toBe(4080)
+    expect(state.items.value).toHaveLength(160)
+    expect(vi.mocked(erpApi.getIids).mock.calls.map(([params]) => params?.page)).toEqual([1, 1])
+  })
+
   it('requests one visible page per search and checks the full code independently', async () => {
     const firstPage = Array.from({ length: 160 }, (_, i) => 'KT' + i)
     vi.mocked(erpApi.getIids)
