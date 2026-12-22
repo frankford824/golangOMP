@@ -165,6 +165,7 @@ const props = withDefaults(
     maxDisplayedOptions?: number
     /** Server search may match SKU or product names absent from the option label. */
     remoteFilter?: boolean
+    remoteTotal?: number
     emptyText?: string
     /** Preserve a value while remote results change without making it selectable. */
     valueLabel?: string
@@ -228,7 +229,7 @@ const displayedOptions = computed(() => {
 })
 
 const hiddenOptionCount = computed(() =>
-  props.filterable ? Math.max(0, filteredOptions.value.length - displayedOptions.value.length) : 0,
+  props.filterable ? Math.max(0, (props.remoteTotal ?? filteredOptions.value.length) - displayedOptions.value.length) : 0,
 )
 
 const selectedLabel = computed(() => {

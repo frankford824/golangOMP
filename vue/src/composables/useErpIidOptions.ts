@@ -5,6 +5,7 @@ import { fetchErpIidOptions } from '@/services/erpIidCatalog'
 export function useErpIidOptions() {
   const loading = ref(false)
   const items = ref<ErpIidOption[]>([])
+  const total = ref(0)
   const error = ref('')
   const hasLoaded = ref(false)
   let seq = 0
@@ -15,6 +16,7 @@ export function useErpIidOptions() {
     activeAbort?.abort()
     activeAbort = null
     items.value = []
+    total.value = 0
     error.value = ''
     hasLoaded.value = false
     loading.value = false
@@ -29,7 +31,8 @@ export function useErpIidOptions() {
     try {
       const options = await fetchErpIidOptions(keyword, controller.signal)
       if (controller.signal.aborted || requestSeq !== seq) return
-      items.value = options
+      items.value = options.items
+      total.value = options.total
       hasLoaded.value = true
     } catch {
       if (controller.signal.aborted || requestSeq !== seq) return
@@ -48,5 +51,5 @@ export function useErpIidOptions() {
       ? `${item.i_id}（ERP 分类：${item.category_name}）` : item.i_id,
   })))
 
-  return { loading, items, error, hasLoaded, selectOptions, loadIids, reset }
+  return { loading, items, total, error, hasLoaded, selectOptions, loadIids, reset }
 }

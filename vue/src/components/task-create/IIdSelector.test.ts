@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { isValidErpIid } from '@/services/erpIidCatalog'
 import IIdSelector from './IIdSelector.vue'
 import { erpApi } from '@/services/api/erpApi'
 
@@ -21,7 +22,7 @@ describe('IIdSelector', () => {
     input.dispatchEvent(new Event('input', { bubbles: true }))
     await vi.advanceTimersByTimeAsync(300)
     await flushPromises()
-    expect(erpApi.getIids).toHaveBeenLastCalledWith({ q: 'HQT13217', page: 1, page_size: 200 }, expect.any(AbortSignal))
+    expect(erpApi.getIids).toHaveBeenLastCalledWith({ q: 'HQT13217', page: 1, page_size: 160 }, expect.any(AbortSignal))
     const option = document.querySelector('[role="listbox"] button') as HTMLButtonElement
     expect(option.textContent).toContain('定制喷绘布')
     option.click()
@@ -47,5 +48,40 @@ describe('IIdSelector', () => {
     expect(document.querySelector('[role="listbox"]')).not.toBeNull()
     expect(wrapper.emitted('update:modelValue')).toBeUndefined()
     wrapper.unmount()
+  })
+
+  it('renders the visible catalog once and can search, select and validate a rare style', async () => {
+    const catalog = Array.from({ length: 4080 }, (_, i) => ({ i_id: 'KT' + i }))
+    const requests = vi.mocked(erpApi.getIids).mockImplementation(async (params) => {
+      const size = params!.page_size!
+      const matches = params!.q ? catalog.filter(row => row.i_id === params!.q) : catalog
+      return { data: { data: matches.slice(0, size), pagination: { page: 1, page_size: size, total: matches.length } } } as never
+    })
+    const wrapper = mount(IIdSelector, { props: { modelValue: 'KT4000' }, global: { stubs: { teleport: true } } })
+    try {
+      await flushPromises()
+      const trigger = wrapper.get('[aria-haspopup="listbox"]')
+      expect(trigger.text()).toContain('KT4000')
+      await trigger.trigger('click')
+      expect(wrapper.findAll('[role="listbox"] button')).toHaveLength(160)
+      expect(wrapper.text()).toContain('还有 3920 项')
+      expect(requests).toHaveBeenCalledTimes(1)
+
+      const input = wrapper.get('input[type="search"]')
+      await input.setValue('KT4')
+      await input.setValue('KT4001')
+      await vi.advanceTimersByTimeAsync(300)
+      await flushPromises()
+      expect(requests).toHaveBeenCalledTimes(2)
+      expect(wrapper.text()).not.toContain('还有 3920 项')
+      const option = wrapper.get('[role="listbox"] button')
+      expect(option.text()).toBe('KT4001')
+      await option.trigger('click')
+      expect(wrapper.emitted('update:modelValue')).toEqual([['KT4001']])
+      expect(await isValidErpIid('KT4001')).toBe(true)
+      expect(requests).toHaveBeenCalledTimes(3)
+    } finally {
+      wrapper.unmount()
+    }
   })
 })

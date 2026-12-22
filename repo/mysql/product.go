@@ -96,11 +96,12 @@ func (r *productRepo) Search(ctx context.Context, filter repo.ProductSearchFilte
 }
 
 func (r *productRepo) ListIIDs(ctx context.Context, filter repo.ProductIIDListFilter) ([]*domain.ERPIIDOption, int64, error) {
+	filter = filter.Normalized()
 	iidExpr := productIIDSearchExpr(ctx, r.db.db, "")
 	categoryNameExpr := productCategoryNameSearchExpr("")
 	where := []string{fmt.Sprintf("%s IS NOT NULL", iidExpr)}
 	args := []interface{}{}
-	if q := strings.TrimSpace(filter.Q); q != "" {
+	if q := filter.Q; q != "" {
 		kw := normalizeSearchKeyword(q)
 		if kw.IsCode {
 			where = append(where, fmt.Sprintf("(%s = ? OR %s LIKE ? OR sku_code = ? OR sku_code LIKE ? OR category LIKE ? OR %s LIKE ? OR product_name LIKE ?)", iidExpr, iidExpr, categoryNameExpr))
@@ -123,9 +124,16 @@ func (r *productRepo) ListIIDs(ctx context.Context, filter repo.ProductIIDListFi
 		return nil, 0, fmt.Errorf("count product i_id options: %w", err)
 	}
 
-	page, pageSize := normalizePage(filter.Page, filter.PageSize)
+	page, pageSize := filter.Page, filter.PageSize
 	offset := (page - 1) * pageSize
 	queryArgs := append([]interface{}{}, args...)
+	orderBy := "product_count DESC, i_id ASC"
+	// A rare exact identifier must precede popular fuzzy matches, even
+	// when a task or spreadsheet validator requests just the first page.
+	if filter.Q != "" {
+		orderBy = "(i_id = ?) DESC, " + orderBy
+		queryArgs = append(queryArgs, filter.Q)
+	}
 	queryArgs = append(queryArgs, pageSize, offset)
 	query := fmt.Sprintf(`
 		SELECT
@@ -136,8 +144,8 @@ func (r *productRepo) ListIIDs(ctx context.Context, filter repo.ProductIIDListFi
 		FROM products
 		WHERE %s
 		GROUP BY i_id
-		ORDER BY product_count DESC, i_id ASC
-		LIMIT ? OFFSET ?`, iidExpr, categoryNameExpr, whereSQL)
+		ORDER BY %s
+		LIMIT ? OFFSET ?`, iidExpr, categoryNameExpr, whereSQL, orderBy)
 	queryCtx, cancelQuery := mysqlReadQueryContext(ctx)
 	rows, err := r.db.db.QueryContext(queryCtx, query, queryArgs...)
 	if err != nil {

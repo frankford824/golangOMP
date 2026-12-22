@@ -4710,6 +4710,8 @@ export interface paths {
         /**
          * List ERP product i_id options
          * @description Returns distinct Jushuitan product style/family `i_id` values from the local ERP sync replica for frontend selection.
+         *     An exact i_id match for q (or keyword) comes first, followed by product_count descending and i_id ascending.
+         *     Page sizes through 200 are honored in both the returned rows and pagination metadata.
          *     New task creation should use this endpoint to select `i_id`; `category_code` is backend-owned compatibility metadata and should not be a required frontend input.
          *     Browser callers may use any one of `catalog.view`, `task.create`, or `planning_sku.create`, so task creation does not depend on a separate catalog permission.
          */

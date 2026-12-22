@@ -17,7 +17,7 @@ describe('ERP IID authority shared by selection and submission', () => {
     const { loadIids, items } = useErpIidOptions()
     expect(items.value).toEqual([])
     await loadIids('')
-    expect(erpApi.getIids).toHaveBeenCalledWith({ q: '', page: 1, page_size: 200 }, expect.any(AbortSignal))
+    expect(erpApi.getIids).toHaveBeenCalledWith({ q: '', page: 1, page_size: 160 }, expect.any(AbortSignal))
     expect(items.value.map((item) => item.i_id)).toEqual(['常规喷绘布'])
   })
 
@@ -86,16 +86,44 @@ describe('ERP IID authority shared by selection and submission', () => {
     expect(state.loading.value).toBe(false)
   })
 
-  it('reads later pages for both the dropdown and exact validator', async () => {
+  it('never walks a 204-page catalog, even if an old server returns just 20 rows', async () => {
     vi.mocked(erpApi.getIids).mockImplementation(async (params) =>
-      params?.page === 1 ? result(['别的款式'], 1, 2, 1) : result(['定制喷绘布'], 2, 2, 1))
-    expect((await fetchErpIidOptions()).map((item) => item.i_id)).toEqual(['别的款式', '定制喷绘布'])
-    expect(await isValidErpIid('定制喷绘布')).toBe(true)
-    expect(erpApi.getIids).toHaveBeenLastCalledWith({ q: '定制喷绘布', page: 2, page_size: 200 }, undefined)
+      result(Array.from({ length: 20 }, (_, i) => 'KT' + i), params?.page, 4080, 20))
+    const state = useErpIidOptions()
+    await state.loadIids()
+    expect(erpApi.getIids).toHaveBeenCalledTimes(1)
+    expect(state.items.value).toHaveLength(20)
+    expect(state.total.value).toBe(4080)
   })
 
-  it('does not turn a broken later page into an invalid code', async () => {
-    vi.mocked(erpApi.getIids).mockResolvedValueOnce(result(['别的款式'], 1, 2, 1)).mockRejectedValueOnce(new Error('offline'))
+  it('requests one visible page per search and checks the full code independently', async () => {
+    const firstPage = Array.from({ length: 160 }, (_, i) => 'KT' + i)
+    vi.mocked(erpApi.getIids)
+      .mockResolvedValueOnce(result(firstPage, 1, 4080, 160))
+      .mockResolvedValueOnce(result(['KT4000', ...firstPage.slice(1)], 1, 300, 160))
+      .mockResolvedValueOnce(result(['KT4000'], 1, 300, 1))
+      .mockResolvedValueOnce(result(['KT4000'], 1, 300, 1))
+    const state = useErpIidOptions()
+    await state.loadIids()
+    expect(state.items.value).toHaveLength(160)
+    expect(state.total.value).toBe(4080)
+    await state.loadIids('  KT4000 ')
+    expect(state.items.value[0]?.i_id).toBe('KT4000')
+    expect(state.total.value).toBe(300)
+    expect(await isValidErpIid('KT4000')).toBe(true)
+    expect(await isValidErpIid('KT40')).toBe(false)
+    expect(vi.mocked(erpApi.getIids).mock.calls.map(([query]) => query)).toEqual([
+      { q: '', page: 1, page_size: 160 },
+      { q: 'KT4000', page: 1, page_size: 160 },
+      { q: 'KT4000', page: 1, page_size: 1 },
+      { q: 'KT40', page: 1, page_size: 1 },
+    ])
+    state.reset()
+    expect(state.total.value).toBe(0)
+  })
+
+  it('does not turn a failed exact lookup into an invalid code', async () => {
+    vi.mocked(erpApi.getIids).mockRejectedValueOnce(new Error('offline'))
     await expect(isValidErpIid('定制喷绘布')).rejects.toThrow('offline')
   })
 

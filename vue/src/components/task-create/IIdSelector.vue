@@ -7,6 +7,8 @@
       :options="selectOptions"
       :filterable="true"
       :remote-filter="true"
+      :remote-total="total"
+      :max-displayed-options="ERP_IID_DISPLAY_LIMIT"
       :empty-text="emptyText"
       :value-label="modelValue"
       filter-placeholder="搜索款式编码"
@@ -27,6 +29,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import BaseSelect from '@/components/base/BaseSelect.vue'
+import { ERP_IID_DISPLAY_LIMIT } from '@/services/erpIidCatalog'
 import { useErpIidOptions } from '@/composables/useErpIidOptions'
 
 withDefaults(
@@ -47,7 +50,7 @@ const emit = defineEmits<{
   'update:modelValue': [string | undefined]
 }>()
 
-const { loading, selectOptions, error, hasLoaded, loadIids, reset } = useErpIidOptions()
+const { loading, selectOptions, total, error, hasLoaded, loadIids, reset } = useErpIidOptions()
 const keyword = ref('')
 const searchPending = ref(false)
 let searchTimer: ReturnType<typeof setTimeout> | undefined
