@@ -2,6 +2,7 @@ package domain
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -59,6 +60,20 @@ type ERPIIDListFilter struct {
 	Q        string `json:"q,omitempty"`
 	Page     int    `json:"page"`
 	PageSize int    `json:"page_size"`
+}
+
+// Normalized keeps the ERP catalog's 200-row limit independent of the
+// generic 100-row list policy. SQL and response metadata must agree.
+func (f ERPIIDListFilter) Normalized() ERPIIDListFilter {
+	f.Q = strings.TrimSpace(f.Q)
+	if f.Page < 1 {
+		f.Page = 1
+	}
+	if f.PageSize < 1 {
+		f.PageSize = 50
+	}
+	f.PageSize = min(f.PageSize, 200)
+	return f
 }
 
 type ERPIIDOption struct {

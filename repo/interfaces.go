@@ -761,11 +761,7 @@ type ProductSearchFilter struct {
 	PageSize     int
 }
 
-type ProductIIDListFilter struct {
-	Q        string
-	Page     int
-	PageSize int
-}
+type ProductIIDListFilter = domain.ERPIIDListFilter
 
 type CategoryListFilter struct {
 	Keyword      string
