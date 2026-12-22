@@ -1,134 +1,94 @@
-# Yongbo Workflow Backend
+# 永箔工作流 · Yongbo Workflow
 
-Go backend for the Yongbo workflow system. The service exposes V1 workflow,
-task, asset, ERP, notification, search, report, identity, and admin APIs.
+这个仓库包含运营主站、资产工作台及两者共用的 Go 后端。主站负责商品开发、任务流转、审核、成本和 ERP 对接。资产工作台负责素材交付、质检、计件和结算。两套前端独立构建、独立发布。
 
-## Current Authority
+## 先选分支和入口
 
-For shared APIs, check the mounts and their enabling conditions in
-`transport/http.go` and `cmd/server`, the fields in [OpenAPI](docs/api/openapi.yaml)
-and the [architecture index](docs/V1_BACKEND_SOURCE_OF_TRUTH.md).
-The OA extension uses `cmd/oa-extension`, `NewOAExtensionRouter` and the modules
-under `internal/oa/`. Its [OA contract](docs/api/oa-openapi.yaml) covers `/oa-api/*`.
-Native `/v1/*` calls from OA follow the shared contract.
+| 分支 | 用途 | 从哪里开始 |
+| --- | --- | --- |
+| `main` | 经验证的稳定代码基线 | 查看本指南及[架构索引](docs/V1_BACKEND_SOURCE_OF_TRUTH.md) |
+| `dev/external-developer` | 共享后端、主站和资产工作台的日常开发与集成 | 后端看 `cmd/server/`，前端看 [Vue 开发约定](vue/AGENTS.md) |
+| `oaback` | OA 原生客户端后端，包含人事、审批、订单、供应链、IM 及专属工作流 | 使用 [OA 后端指南](https://github.com/frankford824/golangOMP/blob/oaback/README.md) 和该分支的契约 |
 
-Generated frontend API notes live under `docs/frontend/` and are downstream of
-OpenAPI. Historical material under `docs/archive/`, `docs/iterations/`, and
-`prompts/` is evidence only unless restated in the V1 authority files.
+OA 客户端调用的通用任务、资产等 `/v1/*` 接口仍由共享后端提供。本分支保留旧 OA 网页及扩展代码。修改 OA 专属服务时，请先切换到 `oaback`，避免把改动写到旧实现。
 
-## Tech Stack
+## 本地开发
 
-- Go `1.24`
-- Gin HTTP router
-- MySQL
-- Redis
-- OpenAPI 3 validation with `kin-openapi`
-- Zap structured logging
+Linux 和 WSL 下从仓库根目录开始。Go 版本以 [go.mod](go.mod) 为准，当前为 1.24.0。前端使用 Node.js 22 和 npm。仅开发前端时，可以先用测试模式查看主站。
 
-## Repository Layout
+### 共享后端
 
-```text
-cmd/server/            Canonical production MAIN entrypoint
-cmd/api/               Deprecated compatibility entrypoint
-cmd/tools/             Maintenance and validation tools
-config/                Runtime configuration loaders and JSON config files
-db/                    Database migration files
-domain/                Domain models, errors, and shared contract types
-repo/mysql/            MySQL repository layer
-service/               Business services and workflow orchestration
-transport/             HTTP router, handlers, middleware, and WebSocket code
-workers/               Background workers
-docs/api/openapi.yaml  API contract
-docs/frontend/         Generated frontend-facing API docs
-tools/contract_audit/  Route/OpenAPI drift audit tool
-scripts/agent-check.sh Consolidated verification gate
-deploy/                Deployment environment templates
-```
+1. 准备独立的 MySQL 开发库和 Redis。确认库表及基础数据与当前版本匹配。
+2. 参考 [MAIN 配置模板](deploy/main.env.example) 设置环境变量。至少核对 `MYSQL_DSN`、`REDIS_ADDR`、`REDIS_PASSWORD`、`REDIS_DB`。按需设置 `ERP_BRIDGE_BASE_URL`、`UPLOAD_SERVICE_*` 等外部服务地址，避免本地请求写入正式业务。
+3. 参考 [身份配置示例](config/auth_identity.example.json) 准备本地身份配置，用 `AUTH_SETTINGS_FILE` 指定路径。首次创建配置管理员需要设置密码，已有管理员可省略密码以保留现有密码哈希。前端访问配置默认读取 [config/frontend_access.json](config/frontend_access.json)。
 
-## Configuration
-
-The server reads configuration from environment variables. Start from the
-templates in `deploy/` and keep real secrets out of git:
-
-- `deploy/main.env.example`
-- `deploy/bridge.env.example`
-- `deploy/deploy.env.example`
-
-Core variables include:
-
-- `SERVER_PORT`
-- `MYSQL_DSN`
-- `REDIS_ADDR`
-- `REDIS_PASSWORD`
-- `REDIS_DB`
-- `AUTH_SETTINGS_FILE`
-- `AUTH_ALLOW_INSECURE_BOOTSTRAP_CREDENTIALS` (keep `false` outside isolated local bootstrap/test runs)
-- `FRONTEND_ACCESS_SETTINGS_FILE`
-- `AGENT_API_TOKEN` (required by `/v1/agent/*` machine clients via `X-Agent-Token` or `Authorization: Bearer`)
-- `ASSET_SYNC_API_TOKEN` (required by the read-only finalized manifest/download-ticket machine APIs via `X-Asset-Sync-Token` or `Authorization: Bearer`; unset fails closed)
-- `WS_ALLOWED_ORIGINS` (only needed for cross-origin WebSocket clients; same host is allowed by default)
-- `ERP_BRIDGE_BASE_URL`
-- `UPLOAD_SERVICE_*`
-
-`config/auth_identity.json` is allowed to omit `password` for existing
-config-managed administrators. In that mode startup synchronizes organization,
-role, and status metadata without resetting the existing password hash. A real
-password is still required when bootstrapping a brand-new config-managed
-administrator.
-
-## Run Locally
-
-Install Go `1.24`, MySQL, and Redis. Then export the required environment
-variables and run the canonical server entrypoint:
+配置就绪后在仓库根目录启动服务。
 
 ```bash
 go run ./cmd/server
 ```
 
-The compatibility entrypoint remains available but should not be used for new
-production work:
+MAIN 默认监听 8080。ERP Bridge 使用同一入口，在独立进程按 [Bridge 模板](deploy/bridge.env.example) 配置 8081。只读成本接口 `/api/cost/*` 仅在此模式挂载，使用独立的 `ERP_BRIDGE_COST_API_TOKEN`。同步服务 8082 单独维护。
+
+### Vue 前端
 
 ```bash
-go run ./cmd/api
+cd vue
+npm ci
 ```
 
-## Validation
+在 `vue/` 中按任务选择命令，启动开发服务后以终端显示的地址为准。
 
-Start with the tests that exercise the change. See [AGENTS.md](AGENTS.md)
-for when to broaden coverage. The full backend check runs Go vet, build and
-tests, a static migration check, then shared OpenAPI and drift checks.
+| 用途 | 命令 | 入口或产物 |
+| --- | --- | --- |
+| 主站联调 | `VITE_DEV_API_PROXY_TARGET=http://127.0.0.1:8080 npm run dev` | `src/main.ts`，将 `/v1` 代理到本地服务 |
+| 主站测试数据 | `npm run dev -- --mode test` | 仅用于本地界面验证 |
+| 资产工作台开发 | `npm run dev:asset` | `src/asset-workbench/main.ts`，访问 `/asset.html` |
+| 主站构建 | `npm run build:prod` | `vue/dist/index.html` |
+| 资产工作台构建 | `npm run build:asset` | `vue/dist-asset/asset.html` |
+
+不要将真实口令、密钥、生产令牌或本地环境文件提交到 Git。前端构建变量会进入浏览器，请勿用它们保存服务端凭据。
+
+## 查找代码和接口
+
+| 问题 | 依据 |
+| --- | --- |
+| 接口在哪里挂载、什么条件下生效 | [路由入口](transport/http.go)、[服务初始化](cmd/server/main.go)及所调用的注册函数 |
+| 请求、响应及分页字段 | [共享 OpenAPI](docs/api/openapi.yaml) 和[前端接口索引](docs/frontend/INDEX.md) |
+| 任务状态、组织权限、资源版本、定制和 SKU 策划 | [V8 架构与业务约束](docs/V1_BACKEND_SOURCE_OF_TRUTH.md) |
+| 业务在哪一层实现 | `transport/handler/` 处理 HTTP，`service/` 编排业务，`domain/` 定义模型，`repo/mysql/` 负责持久化，`workers/` 处理后台工作 |
+| OA 专属请求 | [oaback 的 OA OpenAPI](https://github.com/frankford824/golangOMP/blob/oaback/docs/api/oa-openapi.yaml) 及该分支的实际路由 |
+
+查询历史任务时可使用历史类型筛选。新增策划任务使用 `sku_planning`。处理资源时按工作版本和定稿版本指针读取，权限由服务端按能力和组织范围判定。
+
+## 验证改动
+
+日常迭代先跑与改动相关的测试，按 [AGENTS.md](AGENTS.md) 扩大检查范围。以下命令均从仓库根目录执行。
 
 ```bash
+# 后端完整检查，包含 vet、构建、测试、迁移静态检查及主契约校验
 ./scripts/agent-check.sh
+
+# 前端单元测试、双入口构建和静态检查
+(cd vue && npm run test:unit && npm run build:prod && npm run build:asset)
+(cd vue && npm run design:audit && npm run asset:audit)
+
+# 浏览器检查。首次运行前安装 Playwright 所需的 Chromium 及系统依赖
+(cd vue && npx playwright install chromium)
+(cd vue && npm run a11y:audit && npm run asset:a11y && npm run load:audit)
 ```
 
-For a quick check of the shared contract and route coverage:
-
-```bash
-go run ./cmd/tools/openapi-validate docs/api/openapi.yaml
-go run ./tools/contract_audit \
-  --transport transport/http.go \
-  --handlers transport/handler \
-  --domain domain \
-  --openapi docs/api/openapi.yaml \
-  --output tmp/agent_check_audit.json \
-  --fail-on-drift true
-```
-
-## Frontend API Docs
-
-When the shared OpenAPI changes, regenerate the frontend notes and TypeScript
-types together. From the repository root run
+主 OpenAPI 变更时，在同一逻辑改动中同步接口实现、文档和 TypeScript 类型。生成后检查差异。
 
 ```bash
 python3 scripts/docs/generate_frontend_docs.py
 (cd vue && npm run gen:api-types && npm run gen:api-types:check)
+git diff -- docs/frontend vue/src/services/v1Types/__generated__.ts
 ```
 
-## Development Rules
+## 合并与发布
 
-- Keep route changes and OpenAPI contract changes in the same logical change.
-- Do not edit `db/migrations/**` without an explicit migration decision.
-- Do not commit real credentials, production tokens, or local `.env` files.
-- Prefer one logical change per commit.
-- Use `AGENTS.md` for the full agent and governance workflow.
+- 功能在开发分支集成。更新 `main` 前核对合并范围和检查结果，保留开发分支的提交历史。实际线上版本按组件的发布记录、Git 标签、二进制或静态产物清单核实。
+- [共享后端发布](deploy/DEPLOYMENT_WORKFLOW.md)与[主站静态发布](deploy/FRONTEND_DIST_PUBLISH_SOP.md)分别执行。前端依赖新接口时先确认后端已提供该接口。
+- 主站发布目录为仓库根的 `dist/front/`，按手册从 `vue/dist/` 准备。资产工作台使用[独立发布脚本](deploy/publish-asset-front.sh)读取 `vue/dist-asset/`。发布前核对 `static-artifact-manifest.json` 中的应用、入口和目标域名。
+- 合并、发布与数据库迁移是独立操作。执行迁移前按完整文件名核对目标库台账和所属服务，不能按最大编号推断执行状态。生产变更需明确授权。
