@@ -1,28 +1,8 @@
-# 资产工作台前端维护边界
+# 资产工作台
 
-这个目录是 `assets.yongbo.cloud` 独立 App 的唯一前端边界，面向长期高频的资产交付、计件报表和结算流程。
+在 [Vue 约定](../../AGENTS.md) 基础上，保持工作台独立构建和样式隔离。
 
-## 目录模型
-
-- `app/`: 应用启动、Provider、全局状态接线。
-- `pages/`: 路由页，只组合 widgets/features，不沉业务细节。
-- `widgets/`: 页面级复合区块，如导航、数据网格外壳、批量上传面板。
-- `features/`: 用户动作闭环，如上传提交、质检、生成批次、导出。
-- `entities/`: 领域实体模型、API adapter、展示组件。
-- `shared/`: 工作台内部通用 UI、hooks、utils、tokens。
-- `styles/`: 工作台专属 CSS 模型，必须通过 `.aw-root`、`--aw-*`、`aw-` 前缀隔离。
-
-## 禁止依赖
-
-- 禁止 import 主站 `AppShell`、主站 router、`src/views/*`、`src/assets/main.css`。
-- 禁止直接复用主站资产预览接口契约。`AssetPreviewMedia` 只能通过 `resolvedPreviewUrl` 注入使用。
-- 禁止在组件内散落硬编码颜色、`!important`、`@apply`、大段 scoped style。
-
-## 允许复用
-
-- `src/services/http.ts`
-- 登录态、权限 store 的基础能力
-- `src/components/media/AssetPreviewMedia.vue`（仅 resolvedPreviewUrl 模式）
-- 导出、下载、格式化等稳定工具
-
-新增页面或组件时，同步运行 `npm run asset:audit`，让维护规则先卡住结构漂移。
+- `app/` 负责接线，`pages/` 编排页面，`features/` 承载业务操作，`shared/` 复用工作台内部能力。复杂列表优先用现有 WorkbenchDataGrid。
+- 可复用通用 HTTP、登录与权限基础能力及下载、导出、格式化工具。禁止引入主站 AppShell、路由、views 或 main.css。复用 AssetPreviewMedia 时只传已解析的 `resolvedPreviewUrl`，不走主站 assetId 预览契约。
+- 样式限定在 `.aw-root`，使用 `aw-` 类名和 `--aw-*` 变量，复用 `styles/tokens.css` 和 `styles/recipes.css`。需要填写原因时用页面内表单。
+- 新增页面、组件或调整依赖、样式边界时，在 `vue/` 运行 `npm run asset:audit`。具体检查见[架构审计脚本](../../scripts/asset-workbench-architecture-audit.mjs)。

@@ -5,11 +5,12 @@ task, asset, ERP, notification, search, report, identity, and admin APIs.
 
 ## Current Authority
 
-Use these files as the current source of truth:
-
-1. `transport/http.go` decides which routes are mounted at runtime.
-2. `docs/api/openapi.yaml` defines request and response contracts.
-3. `docs/V1_BACKEND_SOURCE_OF_TRUTH.md` indexes the current V1 authority files.
+For shared APIs, check the mounts and their enabling conditions in
+`transport/http.go` and `cmd/server`, the fields in [OpenAPI](docs/api/openapi.yaml)
+and the [architecture index](docs/V1_BACKEND_SOURCE_OF_TRUTH.md).
+The OA extension uses `cmd/oa-extension`, `NewOAExtensionRouter` and the modules
+under `internal/oa/`. Its [OA contract](docs/api/oa-openapi.yaml) covers `/oa-api/*`.
+Native `/v1/*` calls from OA follow the shared contract.
 
 Generated frontend API notes live under `docs/frontend/` and are downstream of
 OpenAPI. Historical material under `docs/archive/`, `docs/iterations/`, and
@@ -93,22 +94,15 @@ go run ./cmd/api
 
 ## Validation
 
-Run the full repository gate before claiming a contract, handler, service, or
-domain change is complete:
+Start with the tests that exercise the change. See [AGENTS.md](AGENTS.md)
+for when to broaden coverage. The full backend check runs Go vet, build and
+tests, a static migration check, then shared OpenAPI and drift checks.
 
 ```bash
 ./scripts/agent-check.sh
 ```
 
-The gate runs:
-
-1. `go vet ./...`
-2. `go build ./...`
-3. `go test ./... -count=1`
-4. `go run ./cmd/tools/openapi-validate docs/api/openapi.yaml`
-5. `go run ./tools/contract_audit ... --fail-on-drift true`
-
-For a quick contract-only validation:
+For a quick check of the shared contract and route coverage:
 
 ```bash
 go run ./cmd/tools/openapi-validate docs/api/openapi.yaml
@@ -123,11 +117,12 @@ go run ./tools/contract_audit \
 
 ## Frontend API Docs
 
-If `docs/api/openapi.yaml` changes, regenerate frontend docs in the same
-logical change:
+When the shared OpenAPI changes, regenerate the frontend notes and TypeScript
+types together. From the repository root run
 
 ```bash
-python scripts/docs/generate_frontend_docs.py
+python3 scripts/docs/generate_frontend_docs.py
+(cd vue && npm run gen:api-types && npm run gen:api-types:check)
 ```
 
 ## Development Rules
