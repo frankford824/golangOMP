@@ -56,6 +56,9 @@ async function findingsFor(file, patterns) {
   const text = await readFile(file, 'utf8')
   const findings = []
   for (const [index, line] of text.split(/\r?\n/).entries()) {
+    // listTasksV8 and node counts can filter historical records. Creation is still retired.
+    if (file === path.join(vueRoot, 'src/domain/task-list-status-filter.ts') &&
+        line.trim() === "{ label: '历史采购任务', value: 'purchase_task' },") continue
     if (patterns.some((pattern) => pattern.test(line))) findings.push(`${path.relative(repoRoot, file)}:${index + 1}: ${line.trim()}`)
   }
   return findings

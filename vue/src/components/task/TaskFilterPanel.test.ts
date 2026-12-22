@@ -94,6 +94,17 @@ describe('TaskFilterPanel', () => {
     expect(wrapper.emitted('close')).toHaveLength(1)
   })
 
+  it('preserves the historical purchase type when applying a list filter', async () => {
+    const wrapper = mount(TaskFilterPanel, { props: { filters: filters() } })
+    const select = wrapper.findAllComponents(NSelect).find(s => s.attributes('aria-label') === '任务类型')!
+    expect(select.props('options')).toContainEqual({ label: '历史采购任务', value: 'purchase_task' })
+    select.vm.$emit('update:value', 'purchase_task')
+    await wrapper.vm.$nextTick()
+    await buttonByText(wrapper, '应用筛选').trigger('click')
+    expect(wrapper.emitted('apply')?.[0]?.[0]).toMatchObject({ taskType: 'purchase_task' })
+    wrapper.unmount()
+  })
+
   it('offers searchable action groups and preserves previously selected roles', async () => {
     const wrapper = mount(TaskFilterPanel, { props: { filters: { ...filters(), personId: '7', personRole: 'post_close' } } })
     const scope = wrapper.findAllComponents(NSelect).find(s => s.attributes('aria-label') === '参与方式')!
