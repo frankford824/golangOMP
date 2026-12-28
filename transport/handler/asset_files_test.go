@@ -723,6 +723,9 @@ func TestERPDisplayHistoricalRedirectsAndOriginal(t *testing.T) {
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, httptest.NewRequest("GET", raw, nil))
 		u, _ := url.Parse(rec.Header().Get("Location"))
+		if status >= 400 && !strings.Contains(rec.Header().Get("Cache-Control"), "no-store") {
+			t.Fatal("cacheable ERP image error")
+		}
 		if rec.Code != status || u.Path != path {
 			t.Fatalf("redirect=%q status=%d want %q %d", u.Path, rec.Code, path, status)
 		}

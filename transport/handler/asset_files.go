@@ -394,6 +394,7 @@ func (h *AssetFilesHandler) SetERPImageLegacyRepo(r erpImageLegacyRepository) {
 }
 
 func (h *AssetFilesHandler) ServeLegacyERPProductImage(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
 	if h.erpImageLegacyRepo == nil || h.erpImageSigner == nil || h.ossPresigner == nil {
 		c.Status(http.StatusServiceUnavailable)
 		return
@@ -420,6 +421,7 @@ func (h *AssetFilesHandler) ServeLegacyERPProductImage(c *gin.Context) {
 }
 
 func (h *AssetFilesHandler) ServeERPProductImage(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
 	if h == nil || h.erpImageAssetRepo == nil || h.erpImageSigner == nil || h.ossPresigner == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "erp image proxy is not configured"})
 		return
