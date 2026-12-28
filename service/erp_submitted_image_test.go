@@ -55,7 +55,7 @@ func TestSubmittedERPImageLifecycle(t *testing.T) {
 	s, r, b, writes := submittedFixture(t)
 	ctx := context.Background()
 	job := repo.TaskERPOutboxItem{TaskID: 5, TaskStatus: domain.TaskStatusPendingAudit, JobType: "task_image_sync", Payload: []byte(`{"stage":"submitted","task_id":5,"group_id":10,"revision_id":12}`)}
-	processor := NewTaskERPOutboxProcessor(nil, nil, nil, nil, nil, s)
+	processor := NewTaskERPOutboxProcessor(nil, nil, nil, s)
 	for i := 0; i < 2; i++ {
 		if err := processor.ProcessTaskERPOutbox(ctx, job); err != nil {
 			t.Fatal(err)
@@ -160,7 +160,7 @@ func TestSubmittedERPImageLateChangeAndThrottle(t *testing.T) {
 
 func TestSubmittedERPImageStaleAndMismatchedOutbox(t *testing.T) {
 	s, r, _, w := submittedFixture(t)
-	processor := NewTaskERPOutboxProcessor(nil, nil, nil, nil, nil, s)
+	processor := NewTaskERPOutboxProcessor(nil, nil, nil, s)
 	j := repo.TaskERPOutboxItem{TaskID: 5, TaskStatus: domain.TaskStatusPendingAudit, JobType: "task_image_sync", Payload: []byte(`{"stage":"submitted","task_id":6,"group_id":10,"revision_id":12}`)}
 	if err := processor.ProcessTaskERPOutbox(context.Background(), j); err == nil {
 		t.Fatal("cross-task payload accepted")

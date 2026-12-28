@@ -767,6 +767,11 @@ func isPublicERPImageURL(value string) bool {
 	if err != nil {
 		return false
 	}
+	// Download tokens expire independently of the lifetime of an ERP SKU.
+	q := parsed.Query()
+	if q.Has("OSSAccessKeyId") || q.Has("x-oss-signature") || q.Has("Signature") && q.Has("Expires") {
+		return false
+	}
 	return (parsed.Scheme == "http" || parsed.Scheme == "https") && strings.TrimSpace(parsed.Host) != ""
 }
 

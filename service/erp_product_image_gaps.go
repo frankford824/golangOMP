@@ -82,10 +82,17 @@ func (s *ERPProductImages) discoverImageGaps(ctx context.Context, batch ERPImage
 			}
 		}
 	}
-	detected := 0
+	detected, renewals := 0, 0
 	for _, sku := range skus {
 		product := bySKU[sku]
-		if product == nil || !hasSingleImageGap(product.ImageFields) {
+		if product == nil || product.ImageFields == nil {
+			continue
+		}
+		if !hasSingleImageGap(product.ImageFields) {
+			if s.renewalDue(scanCtx, sku, *product.ImageFields) {
+				sweep.pending = append(sweep.pending, sku)
+				renewals++
+			}
 			continue
 		}
 		detected++
@@ -96,12 +103,58 @@ func (s *ERPProductImages) discoverImageGaps(ctx context.Context, batch ERPImage
 			sweep.pending = append(sweep.pending, sku)
 		}
 	}
-	if detected > 0 {
+	if detected+renewals > 0 {
 		logger.Info("erp_product_image_gap_scan", zap.Int("scanned", len(skus)),
 			zap.Int("single_side_gaps", detected), zap.Int("queued", len(sweep.pending)),
-			zap.Int("held", detected-len(sweep.pending)))
+			zap.Int("signature_renewals", renewals), zap.Int("held", detected+renewals-len(sweep.pending)))
 	}
 	return nil
+}
+
+// Full slots can still fail when their signature expires or its signing
+// key rotates. The batch reader is advisory. Never publish from its snapshot.
+func (s *ERPProductImages) renewalDue(ctx context.Context, sku string, fields domain.ERPProductImageFields) bool {
+	if !s.signer.Enabled() {
+		return false
+	}
+	now := s.signer.now()
+	rotating := len(s.signer.previousSigningSecret) > 0 && now.Before(s.signer.previousValidUntil)
+	for _, raw := range []string{fields.Pic, fields.PicBig} {
+		u, e := url.Parse(strings.TrimSpace(raw))
+		if e != nil || !s.allowedURL(u) {
+			continue
+		}
+		q := u.Query()
+		alias, legacy := s.explicitLegacyImageID(u)
+		ref, asset := s.proxyReference(raw)
+		if !legacy && !asset {
+			continue
+		}
+		exp, err := strconv.ParseInt(q.Get("exp"), 10, 64)
+		if err != nil || q.Get("sig") == "" {
+			continue
+		}
+		if time.Unix(exp, 0).Sub(now) <= min(erpImageRenewLead, s.signer.tokenTTL/2) {
+			return true
+		}
+		if !rotating {
+			continue
+		}
+		// Only look up object identities during a rotation, and only for the
+		// two controlled URL families. Normal catalogue sweeps stay batched.
+		if legacy {
+			key, err := s.repo.LegacyObjectKeyForSKU(ctx, alias, sku)
+			if err == nil && s.signer.VerifyLegacyImage(alias, key, q.Get("exp"), q.Get("sig")) && !s.signer.matchesCurrent(alias, "legacy-oss:"+key, q.Get("exp"), q.Get("sig")) {
+				return true
+			}
+		} else {
+			a, err := s.repo.ActiveAsset(ctx, ref.VersionID)
+			if err == nil && a != nil && s.signer.Verify(a, q.Get("exp"), q.Get("sig")) && !s.signer.verifiesCurrentKey(a, q.Get("exp"), q.Get("sig")) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *ERPProductImages) mayConfirmSmallImage(sku, pic string) bool {
@@ -206,7 +259,7 @@ func (s *ERPProductImages) fillBlankLargeImage(ctx context.Context, sku, token s
 	}
 	// Publish probes the same URL and sends only the missing slot. It compares
 	// both image fields and the existing master data after the ERP write.
-	if err := s.publish(ctx, sku, token, current, domain.ERPProductImageFields{Pic: pic, PicBig: s.signer.displayPair(pic).PicBig}); err != nil {
+	if err := s.publishCheckedPair(ctx, sku, token, current, domain.ERPProductImageFields{Pic: pic, PicBig: s.signer.displayPair(pic).PicBig}); err != nil {
 		return fmt.Errorf("ERP 单边缺图暂缓：%w", err)
 	}
 	return nil

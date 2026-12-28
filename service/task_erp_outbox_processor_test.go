@@ -70,7 +70,7 @@ func (s *taskERPOutboxERPStub) UpsertProduct(_ context.Context, payload domain.E
 func TestTaskERPOutboxProcessorDispatchesFinalizedTaskJobs(t *testing.T) {
 	filing := &taskERPOutboxFilingStub{view: &domain.TaskFilingStatusView{FilingStatus: domain.FilingStatusFiled}}
 	images := &taskERPOutboxImageStub{}
-	processor := NewTaskERPOutboxProcessor(filing, images, nil, nil, nil)
+	processor := NewTaskERPOutboxProcessor(filing, images, nil, nil)
 
 	if err := processor.ProcessTaskERPOutbox(context.Background(), repo.TaskERPOutboxItem{ID: 1, TaskID: 42, JobType: "task_filing"}); err != nil {
 		t.Fatalf("ProcessTaskERPOutbox(task_filing) error = %v", err)
@@ -88,7 +88,7 @@ func TestTaskERPOutboxProcessorDispatchesFinalizedTaskJobs(t *testing.T) {
 
 func TestTaskERPOutboxProcessorUsesPersistedTaskFilingSource(t *testing.T) {
 	filing := &taskERPOutboxFilingStub{view: &domain.TaskFilingStatusView{FilingStatus: domain.FilingStatusFiled}}
-	processor := NewTaskERPOutboxProcessor(filing, nil, nil, nil, nil)
+	processor := NewTaskERPOutboxProcessor(filing, nil, nil, nil)
 	payload := []byte(`{"task_id":42,"operator_id":9,"source":"task_create"}`)
 
 	if err := processor.ProcessTaskERPOutbox(context.Background(), repo.TaskERPOutboxItem{
@@ -104,7 +104,7 @@ func TestTaskERPOutboxProcessorUsesPersistedTaskFilingSource(t *testing.T) {
 
 func TestTaskERPOutboxProcessorMapsRecoveryToManualRetry(t *testing.T) {
 	filing := &taskERPOutboxFilingStub{view: &domain.TaskFilingStatusView{FilingStatus: domain.FilingStatusFiled}}
-	processor := NewTaskERPOutboxProcessor(filing, nil, nil, nil, nil)
+	processor := NewTaskERPOutboxProcessor(filing, nil, nil, nil)
 	payload := []byte(`{"task_id":42,"operator_id":1,"source":"task_sku_sync_recovery"}`)
 
 	if err := processor.ProcessTaskERPOutbox(context.Background(), repo.TaskERPOutboxItem{
@@ -118,7 +118,7 @@ func TestTaskERPOutboxProcessorMapsRecoveryToManualRetry(t *testing.T) {
 }
 
 func TestTaskERPOutboxProcessorRejectsMismatchedTaskFilingPayload(t *testing.T) {
-	processor := NewTaskERPOutboxProcessor(&taskERPOutboxFilingStub{}, nil, nil, nil, nil)
+	processor := NewTaskERPOutboxProcessor(&taskERPOutboxFilingStub{}, nil, nil, nil)
 	err := processor.ProcessTaskERPOutbox(context.Background(), repo.TaskERPOutboxItem{
 		ID: 4, TaskID: 42, JobType: "task_filing", Payload: []byte(`{"task_id":99,"source":"create"}`),
 	})
@@ -130,7 +130,7 @@ func TestTaskERPOutboxProcessorRejectsMismatchedTaskFilingPayload(t *testing.T) 
 func TestTaskERPOutboxProcessorRetriesUnfinishedFiling(t *testing.T) {
 	processor := NewTaskERPOutboxProcessor(&taskERPOutboxFilingStub{
 		view: &domain.TaskFilingStatusView{CanRetry: true, FilingErrorMessage: "ERP unavailable"},
-	}, nil, nil, nil, nil)
+	}, nil, nil, nil)
 	if err := processor.ProcessTaskERPOutbox(context.Background(), repo.TaskERPOutboxItem{ID: 1, TaskID: 42, JobType: "task_filing"}); err == nil {
 		t.Fatal("ProcessTaskERPOutbox() error = nil, want retryable failure")
 	}
@@ -144,7 +144,7 @@ func TestTaskERPOutboxProcessorRejectsPendingFilingWithoutRetryFlag(t *testing.T
 			CanRetry:           false,
 			FilingErrorMessage: "缺少建档字段",
 		},
-	}, nil, nil, nil, nil)
+	}, nil, nil, nil)
 	if err := processor.ProcessTaskERPOutbox(context.Background(), repo.TaskERPOutboxItem{ID: 1, TaskID: 42, JobType: "task_filing"}); err == nil {
 		t.Fatal("ProcessTaskERPOutbox() error = nil, want incomplete filing failure")
 	}
@@ -153,7 +153,7 @@ func TestTaskERPOutboxProcessorRejectsPendingFilingWithoutRetryFlag(t *testing.T
 func TestTaskERPOutboxProcessorPlanningSKUUsesOutboxIdentity(t *testing.T) {
 	erp := &taskERPOutboxERPStub{}
 	projections := &taskERPOutboxProjectionStub{}
-	processor := NewTaskERPOutboxProcessor(nil, projections, erp, nil, nil)
+	processor := NewTaskERPOutboxProcessor(nil, projections, erp, nil)
 	skuItemID := int64(7)
 	payload, err := json.Marshal(planningSKUOutboxPayload{
 		TaskID: 42, TaskSKUItemID: skuItemID, SKUCode: "PLAN-001", RevisionID: 9,
@@ -182,7 +182,7 @@ func TestTaskERPOutboxProcessorPlanningSKUUsesOutboxIdentity(t *testing.T) {
 
 func TestMissingFilingFieldsRequireInputForTerminalTasks(t *testing.T) {
 	for _, state := range []domain.TaskStatus{domain.TaskStatusCompleted, domain.TaskStatusArchived, domain.TaskStatusInProgress} {
-		p := NewTaskERPOutboxProcessor(&taskERPOutboxFilingStub{view: &domain.TaskFilingStatusView{TaskStatus: state, FilingStatus: domain.FilingStatusPending, MissingFields: []string{"category_code", "spec_text"}}}, nil, nil, nil, nil)
+		p := NewTaskERPOutboxProcessor(&taskERPOutboxFilingStub{view: &domain.TaskFilingStatusView{TaskStatus: state, FilingStatus: domain.FilingStatusPending, MissingFields: []string{"category_code", "spec_text"}}}, nil, nil, nil)
 		err := p.ProcessTaskERPOutbox(context.Background(), repo.TaskERPOutboxItem{TaskID: 7015, JobType: "task_filing"})
 		if err == nil || errors.Is(err, ErrTerminalFilingNeedsInput) != (state != domain.TaskStatusInProgress) {
 			t.Fatalf("%s: %v", state, err)
