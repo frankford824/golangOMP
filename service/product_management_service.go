@@ -624,6 +624,11 @@ func (s *productManagementService) AutoSyncImagesAfterTaskClosed(ctx context.Con
 	if taskID <= 0 {
 		return domain.NewAppError(domain.ErrCodeInvalidRequest, "invalid task id", nil)
 	}
+	// Leave the outbox retryable on a misconfigured process. A missing
+	// publisher is not a permanent failure of every SKU in the task.
+	if s.imagePublications == nil || !s.imageProxy.Enabled() || s.ossDirect == nil || !s.ossDirect.Enabled() {
+		return domain.NewAppError(domain.ErrCodeInvalidStateTransition, "ERP image publisher unavailable for finalization", nil)
+	}
 	if err := s.records.RefreshReadModel(ctx); err != nil {
 		return infraAppError("refresh product management read model for closed task", err)
 	}
@@ -643,22 +648,22 @@ func (s *productManagementService) AutoSyncImagesAfterTaskClosed(ctx context.Con
 		if manualImage(record) {
 			continue
 		}
-		if s.imagePublications != nil {
-			sku := strings.TrimSpace(record.SKUCode)
-			current, e := s.imagePublications.current(ctx, sku)
-			if e != nil {
-				retry = infraAppError("check existing ERP image before finalization", e)
-				continue
-			}
-			allowed, e := s.imagePublications.allowFinalImage(ctx, taskID, sku, current)
-			if e != nil {
-				retry = infraAppError("verify existing ERP image owner", e)
-				continue
-			}
-			if !allowed {
-				continue
-			}
+
+		sku := strings.TrimSpace(record.SKUCode)
+		current, e := s.imagePublications.current(ctx, sku)
+		if e != nil {
+			retry = infraAppError("check existing ERP image before finalization", e)
+			continue
 		}
+		allowed, e := s.imagePublications.allowFinalImage(ctx, taskID, sku, current)
+		if e != nil {
+			retry = infraAppError("verify existing ERP image owner", e)
+			continue
+		}
+		if !allowed {
+			continue
+		}
+
 		var imageErr *domain.AppError
 		group, groupErr := s.erpImageSetForRecord(ctx, record)
 		switch {

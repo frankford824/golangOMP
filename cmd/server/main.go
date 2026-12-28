@@ -55,6 +55,18 @@ import (
 	"workflow/workers"
 )
 
+// Only the live MAIN process owns business queues. Bridge serves adapter
+// requests and parallel candidates share the database without consuming work.
+// Keep this boundary before Claim, including for workers that ignore ERP.Enabled.
+func startMainWorkers(port string, logger *zap.Logger, start func() *scheduler.Cron) *scheduler.Cron {
+	if port != "8080" {
+		logger.Info("business workers disabled for non-MAIN listener", zap.String("port", port))
+		return nil
+	}
+	logger.Info("MAIN owns business queues and cron", zap.String("port", port))
+	return start()
+}
+
 func main() {
 	// ── 1. Config (12-Factor: env vars with sane defaults) ───────────────────
 	cfg, err := config.Load()
@@ -246,7 +258,7 @@ func main() {
 		erpCostAPISvc = service.NewERPCostAPIService(erpCostReadRepo, historyProvider, os.Getenv("ERP_BRIDGE_COST_API_TOKEN"))
 	}
 	productManagementERPBridgeSvc := erpBridgeSvc
-	productManagementUsesOpenWeb := false
+	var imagePublisherBridge service.ERPBridgeService
 	var productManagementImageReader service.ERPImageBatchReader
 	if cfg.Server.Port != "8081" &&
 		strings.TrimSpace(cfg.ERPRemote.BaseURL) != "" &&
@@ -262,7 +274,9 @@ func main() {
 				logger.Named("product_management_erp"),
 			)
 			productManagementERPBridgeSvc = service.NewERPBridgeService(productManagementClient, productRepo, mdb)
-			productManagementUsesOpenWeb = true
+			// Local fallback data cannot establish that a remote image slot is
+			// empty or confirm a successful write.
+			imagePublisherBridge = service.NewERPBridgeService(productManagementRemoteClient, productRepo, mdb)
 			productManagementImageReader, _ = productManagementRemoteClient.(service.ERPImageBatchReader)
 			logger.Info("Product management ERP sync uses direct OpenWeb client for background jobs")
 		}
@@ -373,8 +387,8 @@ func main() {
 			MaxAttempts: cfg.WebPush.MaxAttempts,
 		}))
 	var erpProductImages *service.ERPProductImages
-	if productManagementUsesOpenWeb && erpImageProxySigner.Enabled() {
-		erpProductImages = service.NewERPProductImages(mysqlrepo.NewERPProductImageRepo(mdb), taskRepo, erpImageProxySigner, productManagementERPBridgeSvc, ossDirectSvc)
+	if imagePublisherBridge != nil && erpImageProxySigner.Enabled() {
+		erpProductImages = service.NewERPProductImages(mysqlrepo.NewERPProductImageRepo(mdb), taskRepo, erpImageProxySigner, imagePublisherBridge, ossDirectSvc)
 	}
 	productManagementSvc := service.NewProductManagementService(productManagementRepo, taskAssetRepo, taskAssetSearchRepo, mdb,
 		service.WithProductManagementERPBridge(productManagementERPBridgeSvc),
@@ -605,7 +619,6 @@ func main() {
 		service.WithPlanningSKUProductCodeSequences(productCodeSeqRepo),
 		service.WithPlanningSKUResourceGroups(taskResourceGroupRepo),
 	)
-	taskERPOutboxProcessor := service.NewTaskERPOutboxProcessor(taskSvc, productManagementSvc, erpBridgeSvc, assetStorageRefRepo, ossDirectSvc, erpProductImages)
 
 	authH := handler.NewAuthHandler(identitySvc, cfg.AssetWorkbench.CookieDomain)
 	accessPolicyH := handler.NewAccessPolicyHandler(accessPolicySvc)
@@ -676,7 +689,8 @@ func main() {
 	// ── 7. Background workers ─────────────────────────────────────────────────
 	workerCtx, cancelWorkers := context.WithCancel(context.Background())
 	defer cancelWorkers()
-	if cfg.Server.Port != "8081" {
+	cronInst := startMainWorkers(cfg.Server.Port, logger, func() *scheduler.Cron {
+		taskERPOutboxProcessor := service.NewTaskERPOutboxProcessor(taskSvc, productManagementSvc, erpBridgeSvc, assetStorageRefRepo, ossDirectSvc, erpProductImages)
 		go func() {
 			if err := mysqlrepo.WarmTaskParticipants(workerCtx, taskRepo); err != nil {
 				logger.Warn("task participant history warmup failed", zap.Error(err))
@@ -684,104 +698,105 @@ func main() {
 				logger.Info("task participant history ready")
 			}
 		}()
-	}
-	if erpProductImages != nil {
-		go erpProductImages.Run(workerCtx, logger.Named("erp_product_images"), productManagementImageReader)
-	}
-	workers.NewGroup(workers.GroupDeps{
-		DB:                              db,
-		Logger:                          logger,
-		ERPSync:                         erpSyncSvc,
-		ProductManagement:               productManagementSvc,
-		SKUComboSync:                    skuComboSyncSvc,
-		Notification:                    notificationSvc,
-		AssetWorkbenchPreview:           assetWorkbenchSvc,
-		AssetWorkbenchMaintenance:       assetWorkbenchSvc,
-		ERPEnabled:                      cfg.ERP.Enabled,
-		ERPInterval:                     cfg.ERP.Interval,
-		WebPushEnabled:                  cfg.WebPush.Enabled,
-		WebPushInterval:                 cfg.WebPush.WorkerInterval,
-		WebPushLimit:                    cfg.WebPush.WorkerLimit,
-		SKUSyncFailureReconcileInterval: cfg.WebPush.SKUSyncFailureScanInterval,
-		SKUSyncFailureReconcileLimit:    cfg.WebPush.SKUSyncFailureScanLimit,
-		AssetWorkbenchPreviewEnabled:    cfg.AssetWorkbench.PreviewWorkerEnabled && !cfg.AssetMedia.ECSWorkerEnabled,
-		AssetWorkbenchPreviewInterval:   cfg.AssetWorkbench.PreviewWorkerInterval,
-		AssetWorkbenchPreviewLimit:      cfg.AssetWorkbench.PreviewWorkerLimit,
-		AssetWorkbenchExpiryEnabled:     cfg.AssetWorkbench.UploadExpiryWorkerEnabled,
-		AssetWorkbenchExpiryInterval:    cfg.AssetWorkbench.UploadExpiryWorkerInterval,
-		AssetWorkbenchExpiryLimit:       cfg.AssetWorkbench.UploadExpiryWorkerLimit,
-		AssetWorkbenchBatchJob:          assetWorkbenchSvc,
-		AssetWorkbenchBatchJobEnabled:   cfg.AssetWorkbench.BatchJobWorkerEnabled,
-		AssetWorkbenchBatchJobInterval:  cfg.AssetWorkbench.BatchJobWorkerInterval,
-		AssetWorkbenchBatchJobLimit:     cfg.AssetWorkbench.BatchJobWorkerLimit,
-		AsyncProjectionOutbox:           asyncProjectionOutboxRepo,
-		AsyncProjectionTx:               mdb,
-		TaskERPOutboxProcessor:          taskERPOutboxProcessor,
-		AIRetrievalRepo:                 aiRetrievalRepo,
-		AIRetrievalProcessor:            retrievalService,
-		AIRetrievalWorkerEnabled:        cfg.VectorSearch.WorkerEnabled,
-		AIRetrievalWorkerConfig: workers.AsyncOutboxWorkerConfig{
-			Interval: cfg.VectorSearch.WorkerInterval, LeaseTTL: cfg.VectorSearch.WorkerLeaseTTL,
-			Limit: cfg.VectorSearch.WorkerBatchSize, AlertAfterAttempt: cfg.VectorSearch.WorkerMaxAttempts,
-		},
-	}).Start(workerCtx)
-	if cfg.AIChat.PurgeEnabled {
-		go workers.RunAIConversationPurgeWorker(workerCtx, aiChatService, cfg.AIChat.PurgeInterval, cfg.AIChat.PurgeLimit, logger.Named("ai_chat_purge"))
-	}
-	startExperienceWorker(workerCtx, experienceSvc, cfg.Experience, logger.Named("experience_worker"))
-	if costSyncSvc != nil {
-		go workers.RunCostSyncWorker(workerCtx, costSyncSvc, logger.Named("cost_sync"))
-	}
-	startAssetObjectDeletionWorker(workerCtx, assetObjectDeletionWorker, logger.Named("asset_object_deletion_worker"))
-	startProductionPackageWorker(workerCtx, globalAssetCenterSvc, logger.Named("production_package_worker"))
-	if wecomSender.Start(workerCtx) {
-		logger.Info("wecom aibot sender started", zap.String("chat_id", cfg.WeCom.AiBotDefaultChatID))
-	}
-	startExternalAssetRefresh(workerCtx, externalAssetSvc, logger.Named("external_assets"))
-	logger.Info("background workers started")
+		if erpProductImages != nil {
+			go erpProductImages.Run(workerCtx, logger.Named("erp_product_images"), productManagementImageReader)
+		}
+		workers.NewGroup(workers.GroupDeps{
+			DB:                              db,
+			Logger:                          logger,
+			ERPSync:                         erpSyncSvc,
+			ProductManagement:               productManagementSvc,
+			SKUComboSync:                    skuComboSyncSvc,
+			Notification:                    notificationSvc,
+			AssetWorkbenchPreview:           assetWorkbenchSvc,
+			AssetWorkbenchMaintenance:       assetWorkbenchSvc,
+			ERPEnabled:                      cfg.ERP.Enabled,
+			ERPInterval:                     cfg.ERP.Interval,
+			WebPushEnabled:                  cfg.WebPush.Enabled,
+			WebPushInterval:                 cfg.WebPush.WorkerInterval,
+			WebPushLimit:                    cfg.WebPush.WorkerLimit,
+			SKUSyncFailureReconcileInterval: cfg.WebPush.SKUSyncFailureScanInterval,
+			SKUSyncFailureReconcileLimit:    cfg.WebPush.SKUSyncFailureScanLimit,
+			AssetWorkbenchPreviewEnabled:    cfg.AssetWorkbench.PreviewWorkerEnabled && !cfg.AssetMedia.ECSWorkerEnabled,
+			AssetWorkbenchPreviewInterval:   cfg.AssetWorkbench.PreviewWorkerInterval,
+			AssetWorkbenchPreviewLimit:      cfg.AssetWorkbench.PreviewWorkerLimit,
+			AssetWorkbenchExpiryEnabled:     cfg.AssetWorkbench.UploadExpiryWorkerEnabled,
+			AssetWorkbenchExpiryInterval:    cfg.AssetWorkbench.UploadExpiryWorkerInterval,
+			AssetWorkbenchExpiryLimit:       cfg.AssetWorkbench.UploadExpiryWorkerLimit,
+			AssetWorkbenchBatchJob:          assetWorkbenchSvc,
+			AssetWorkbenchBatchJobEnabled:   cfg.AssetWorkbench.BatchJobWorkerEnabled,
+			AssetWorkbenchBatchJobInterval:  cfg.AssetWorkbench.BatchJobWorkerInterval,
+			AssetWorkbenchBatchJobLimit:     cfg.AssetWorkbench.BatchJobWorkerLimit,
+			AsyncProjectionOutbox:           asyncProjectionOutboxRepo,
+			AsyncProjectionTx:               mdb,
+			TaskERPOutboxProcessor:          taskERPOutboxProcessor,
+			AIRetrievalRepo:                 aiRetrievalRepo,
+			AIRetrievalProcessor:            retrievalService,
+			AIRetrievalWorkerEnabled:        cfg.VectorSearch.WorkerEnabled,
+			AIRetrievalWorkerConfig: workers.AsyncOutboxWorkerConfig{
+				Interval: cfg.VectorSearch.WorkerInterval, LeaseTTL: cfg.VectorSearch.WorkerLeaseTTL,
+				Limit: cfg.VectorSearch.WorkerBatchSize, AlertAfterAttempt: cfg.VectorSearch.WorkerMaxAttempts,
+			},
+		}).Start(workerCtx)
+		if cfg.AIChat.PurgeEnabled {
+			go workers.RunAIConversationPurgeWorker(workerCtx, aiChatService, cfg.AIChat.PurgeInterval, cfg.AIChat.PurgeLimit, logger.Named("ai_chat_purge"))
+		}
+		startExperienceWorker(workerCtx, experienceSvc, cfg.Experience, logger.Named("experience_worker"))
+		if costSyncSvc != nil {
+			go workers.RunCostSyncWorker(workerCtx, costSyncSvc, logger.Named("cost_sync"))
+		}
+		startAssetObjectDeletionWorker(workerCtx, assetObjectDeletionWorker, logger.Named("asset_object_deletion_worker"))
+		startProductionPackageWorker(workerCtx, globalAssetCenterSvc, logger.Named("production_package_worker"))
+		if wecomSender.Start(workerCtx) {
+			logger.Info("wecom aibot sender started", zap.String("chat_id", cfg.WeCom.AiBotDefaultChatID))
+		}
+		startExternalAssetRefresh(workerCtx, externalAssetSvc, logger.Named("external_assets"))
+		logger.Info("background workers started")
 
-	// ── 7.1 Cron(R6.A.2) ─────────────────────────────────────────────────────
-	cronInst := scheduler.New(workerCtx, log.New(os.Stderr, "", log.LstdFlags))
-	if envFlag("ENABLE_CRON_OSS_365") {
-		ossSpec := envOr("CRON_SCHEDULE_OSS_365", "0 3 * * *")
-		cleanupJob := assetlifecycle.NewCleanupJob(taskAssetLifecycleRepo, mdb, log.New(os.Stderr, "[ASSET-CLEANUP-CRON] ", log.LstdFlags))
-		if err := cronInst.Add("oss-365", ossSpec, func(ctx context.Context) error {
-			_, appErr := cleanupJob.Run(ctx, assetlifecycle.CleanupOptions{Limit: 1000})
-			if appErr != nil {
-				return fmt.Errorf("%s: %s", appErr.Code, appErr.Message)
+		// ── 7.1 Cron(R6.A.2) ─────────────────────────────────────────────────────
+		cronInst := scheduler.New(workerCtx, log.New(os.Stderr, "", log.LstdFlags))
+		if envFlag("ENABLE_CRON_OSS_365") {
+			ossSpec := envOr("CRON_SCHEDULE_OSS_365", "0 3 * * *")
+			cleanupJob := assetlifecycle.NewCleanupJob(taskAssetLifecycleRepo, mdb, log.New(os.Stderr, "[ASSET-CLEANUP-CRON] ", log.LstdFlags))
+			if err := cronInst.Add("oss-365", ossSpec, func(ctx context.Context) error {
+				_, appErr := cleanupJob.Run(ctx, assetlifecycle.CleanupOptions{Limit: 1000})
+				if appErr != nil {
+					return fmt.Errorf("%s: %s", appErr.Code, appErr.Message)
+				}
+				return nil
+			}); err != nil {
+				logger.Fatal("cron oss-365 add failed", zap.Error(err))
 			}
-			return nil
-		}); err != nil {
-			logger.Fatal("cron oss-365 add failed", zap.Error(err))
+			logger.Info("cron oss-365 enabled", zap.String("spec", ossSpec))
 		}
-		logger.Info("cron oss-365 enabled", zap.String("spec", ossSpec))
-	}
-	if envFlag("ENABLE_CRON_DRAFTS_7D") {
-		draftSpec := envOr("CRON_SCHEDULE_DRAFTS_7D", "0 4 * * *")
-		if err := cronInst.Add("drafts-7d", draftSpec, func(ctx context.Context) error {
-			_, err := taskDraftSvc.CleanupExpired(ctx)
-			return err
-		}); err != nil {
-			logger.Fatal("cron drafts-7d add failed", zap.Error(err))
-		}
-		logger.Info("cron drafts-7d enabled", zap.String("spec", draftSpec))
-	}
-	if envFlag("ENABLE_CRON_AUTO_ARCHIVE") {
-		archiveSpec := envOr("CRON_SCHEDULE_AUTO_ARCHIVE", "0 5 * * *")
-		autoArchiveJob := tasklifecycle.NewAutoArchiveJob(taskAutoArchiveRepo, mdb, log.New(os.Stderr, "[TASK-AUTO-ARCHIVE-CRON] ", log.LstdFlags))
-		if err := cronInst.Add("auto-archive", archiveSpec, func(ctx context.Context) error {
-			_, appErr := autoArchiveJob.Run(ctx, tasklifecycle.AutoArchiveOptions{Limit: 1000, CutoffDays: 90})
-			if appErr != nil {
-				return fmt.Errorf("%s: %s", appErr.Code, appErr.Message)
+		if envFlag("ENABLE_CRON_DRAFTS_7D") {
+			draftSpec := envOr("CRON_SCHEDULE_DRAFTS_7D", "0 4 * * *")
+			if err := cronInst.Add("drafts-7d", draftSpec, func(ctx context.Context) error {
+				_, err := taskDraftSvc.CleanupExpired(ctx)
+				return err
+			}); err != nil {
+				logger.Fatal("cron drafts-7d add failed", zap.Error(err))
 			}
-			return nil
-		}); err != nil {
-			logger.Fatal("cron auto-archive add failed", zap.Error(err))
+			logger.Info("cron drafts-7d enabled", zap.String("spec", draftSpec))
 		}
-		logger.Info("cron auto-archive enabled", zap.String("spec", archiveSpec))
-	}
-	cronInst.Start()
-	logger.Info("cron started", zap.Int("entries", len(cronInst.Entries())))
+		if envFlag("ENABLE_CRON_AUTO_ARCHIVE") {
+			archiveSpec := envOr("CRON_SCHEDULE_AUTO_ARCHIVE", "0 5 * * *")
+			autoArchiveJob := tasklifecycle.NewAutoArchiveJob(taskAutoArchiveRepo, mdb, log.New(os.Stderr, "[TASK-AUTO-ARCHIVE-CRON] ", log.LstdFlags))
+			if err := cronInst.Add("auto-archive", archiveSpec, func(ctx context.Context) error {
+				_, appErr := autoArchiveJob.Run(ctx, tasklifecycle.AutoArchiveOptions{Limit: 1000, CutoffDays: 90})
+				if appErr != nil {
+					return fmt.Errorf("%s: %s", appErr.Code, appErr.Message)
+				}
+				return nil
+			}); err != nil {
+				logger.Fatal("cron auto-archive add failed", zap.Error(err))
+			}
+			logger.Info("cron auto-archive enabled", zap.String("spec", archiveSpec))
+		}
+		cronInst.Start()
+		logger.Info("cron started", zap.Int("entries", len(cronInst.Entries())))
+		return cronInst
+	})
 
 	// ── 8. HTTP server ────────────────────────────────────────────────────────
 	srv := &http.Server{
