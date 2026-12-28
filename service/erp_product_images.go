@@ -410,7 +410,7 @@ func (s *ERPProductImages) renewLegacyURL(ctx context.Context, sku, raw string, 
 			return "", err
 		}
 		expiry, _ := strconv.ParseInt(u.Query().Get("exp"), 10, 64)
-		if time.Until(time.Unix(expiry, 0)) > min(erpImageRenewLead, s.signer.tokenTTL/2) &&
+		if time.Unix(expiry, 0).Sub(s.signer.now()) > min(erpImageRenewLead, s.signer.tokenTTL/2) &&
 			s.signer.matchesCurrent(id, "legacy-oss:"+key, u.Query().Get("exp"), u.Query().Get("sig")) {
 			return raw, s.probe(ctx, raw)
 		}
@@ -471,9 +471,10 @@ func (s *ERPProductImages) replacement(ctx context.Context, sku, raw string, tar
 			(asset.ID == target.VersionID || (own != nil && asset.ID == own.ID) ||
 				(asset.ScopeSKUCode != nil && *asset.ScopeSKUCode == sku)) {
 			u, _ := url.Parse(raw)
-			if ref.ExpiresAt != nil && time.Until(*ref.ExpiresAt) > min(erpImageRenewLead, s.signer.tokenTTL/2) &&
-				s.signer.verifiesCurrentKey(asset, u.Query().Get("exp"), u.Query().Get("sig")) && s.probe(ctx, raw) == nil {
-				return raw, nil
+			if ref.ExpiresAt != nil && ref.ExpiresAt.Sub(s.signer.now()) > min(erpImageRenewLead, s.signer.tokenTTL/2) &&
+				s.signer.verifiesCurrentKey(asset, u.Query().Get("exp"), u.Query().Get("sig")) {
+				// An upstream timeout or rate limit is not evidence of a bad signature.
+				return raw, s.probe(ctx, raw)
 			}
 			if renewed := s.signer.BuildImageURL(asset); renewed != nil {
 				return *renewed, nil
@@ -645,7 +646,7 @@ func (s *ERPProductImages) checkSKU(ctx context.Context, sku string, discoveredG
 		if err := s.repo.RecordReferences(ctx, sku, token, refs, false); err != nil {
 			return err
 		}
-		if discoveredGap && !hasSingleImageGap(current.ImageFields) {
+		if discoveredGap && !hasSingleImageGap(current.ImageFields) && !s.renewalDue(ctx, sku, *current.ImageFields) {
 			// The sweep is advisory; a concurrent write may have filled the gap.
 			// Verify the latest pair without changing either image on this pass.
 			if err := s.probe(ctx, current.ImageFields.Pic); err != nil {
@@ -692,7 +693,25 @@ func (s *ERPProductImages) checkSKU(ctx context.Context, sku string, discoveredG
 		if erpImagePairMatches(desired, current.ImageFields) {
 			return nil
 		}
-		return s.publish(ctx, sku, token, current, desired)
+		return s.publishCheckedPair(ctx, sku, token, current, desired)
+	})
+}
+
+func (s *ERPProductImages) publishCheckedPair(ctx context.Context, sku, token string, current *domain.ERPProduct, desired domain.ERPProductImageFields) error {
+	if err := s.preventSingleERPSetImage(ctx, sku, *current.ImageFields, desired); err != nil {
+		return err
+	}
+	before := *current.ImageFields
+	return s.publishGuarded(ctx, sku, token, current, desired, func(ctx context.Context, write func(context.Context)) error {
+		latest, err := s.current(ctx, sku)
+		if err != nil {
+			return err
+		}
+		if *latest.ImageFields != before || latest.ImageURL != current.ImageURL {
+			return errERPImageChanged
+		}
+		write(ctx)
+		return nil
 	})
 }
 

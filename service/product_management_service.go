@@ -1237,13 +1237,16 @@ func (s *productManagementService) resolveERPImageURL(ctx context.Context, recor
 	if storageKey == "" {
 		return "", domain.NewAppError(domain.ErrCodeInvalidStateTransition, "ERP 图片资产缺少 OSS 存储地址", nil)
 	}
+	if isAbsoluteHTTPURL(storageKey) && !isPublicERPImageURL(storageKey) {
+		return "", domain.NewAppError(domain.ErrCodeInvalidStateTransition, "临时下载地址不能作为 ERP 商品图源", nil)
+	}
 	if s.imagePublications != nil {
 		if proxyURL := s.imageProxy.BuildImageURL(asset); proxyURL != nil {
 			return *proxyURL, nil
 		}
 		return "", domain.NewAppError(domain.ErrCodeInvalidStateTransition, "商品图代理无法为本 SKU 的已选版本签名", nil)
 	}
-	if isAbsoluteHTTPURL(storageKey) {
+	if isPublicERPImageURL(storageKey) {
 		return storageKey, nil
 	}
 	if s.imageProxy != nil {
@@ -1251,27 +1254,13 @@ func (s *productManagementService) resolveERPImageURL(ctx context.Context, recor
 			return strings.TrimSpace(*proxyURL), nil
 		}
 	}
-	filename := strings.TrimSpace(asset.FileName)
-	if asset.OriginalName != nil && strings.TrimSpace(*asset.OriginalName) != "" {
-		filename = strings.TrimSpace(*asset.OriginalName)
-	}
-	ossSignedURLTooLong := false
 	if s.ossDirect != nil && s.ossDirect.Enabled() {
-		if info := s.ossDirect.PresignDownloadURLWithFilename(storageKey, filename); info != nil && isAbsoluteHTTPURL(info.DownloadURL) {
-			signedURL := strings.TrimSpace(info.DownloadURL)
-			if len(signedURL) <= 300 {
-				return signedURL, nil
-			}
-			ossSignedURLTooLong = true
-		}
+		return "", domain.NewAppError(domain.ErrCodeInvalidStateTransition, "ERP 商品图代理未就绪，不能将临时下载地址写入商品资料", nil)
 	}
 	if s.uploadClient != nil {
-		if directURL := s.uploadClient.BuildBrowserFileURL(storageKey); directURL != nil && isAbsoluteHTTPURL(*directURL) {
+		if directURL := s.uploadClient.BuildBrowserFileURL(storageKey); directURL != nil && isPublicERPImageURL(*directURL) {
 			return strings.TrimSpace(*directURL), nil
 		}
-	}
-	if ossSignedURLTooLong {
-		return "", domain.NewAppError(domain.ErrCodeInvalidStateTransition, "ERP 图片地址超过聚水潭 300 字符限制，请启用 ERP 图片短链代理", nil)
 	}
 	return "", domain.NewAppError(domain.ErrCodeInvalidStateTransition, "缺少可供 ERP 拉取的公网图片地址配置", nil)
 }

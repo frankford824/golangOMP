@@ -690,7 +690,7 @@ func main() {
 	workerCtx, cancelWorkers := context.WithCancel(context.Background())
 	defer cancelWorkers()
 	cronInst := startMainWorkers(cfg.Server.Port, logger, func() *scheduler.Cron {
-		taskERPOutboxProcessor := service.NewTaskERPOutboxProcessor(taskSvc, productManagementSvc, erpBridgeSvc, assetStorageRefRepo, ossDirectSvc, erpProductImages)
+		taskERPOutboxProcessor := service.NewTaskERPOutboxProcessor(taskSvc, productManagementSvc, erpBridgeSvc, erpProductImages)
 		go func() {
 			if err := mysqlrepo.WarmTaskParticipants(workerCtx, taskRepo); err != nil {
 				logger.Warn("task participant history warmup failed", zap.Error(err))

@@ -24,7 +24,7 @@ func (r *notReadyImageRecords) GetByTaskID(context.Context, int64) ([]*domain.Pr
 func TestERPImageWorkerWithoutPublisherRetriesBeforeMutation(t *testing.T) {
 	records := &notReadyImageRecords{}
 	svc := NewProductManagementService(records, nil, nil, nil)
-	proc := NewTaskERPOutboxProcessor(nil, svc, nil, nil, nil, nil)
+	proc := NewTaskERPOutboxProcessor(nil, svc, nil, nil)
 	err := proc.ProcessTaskERPOutbox(context.Background(), repo.TaskERPOutboxItem{TaskID: 42, JobType: "task_image_sync"})
 	if err == nil || records.refreshed {
 		t.Fatalf("unconfigured worker consumed image job: err=%v refreshed=%v", err, records.refreshed)

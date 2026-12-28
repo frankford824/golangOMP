@@ -34,17 +34,12 @@ type taskERPOutboxProcessor struct {
 	images       TaskERPOutboxImageService
 	projections  TaskERPOutboxProjectionService
 	erpBridge    ERPBridgeService
-	storageRefs  repo.AssetStorageRefRepo
-	oss          *OSSDirectService
 	publications *ERPProductImages
 }
 
-func NewTaskERPOutboxProcessor(filing TaskERPOutboxFilingService, images TaskERPOutboxImageService, erpBridge ERPBridgeService, storageRefs repo.AssetStorageRefRepo, oss *OSSDirectService, managed ...*ERPProductImages) TaskERPOutboxProcessor {
+func NewTaskERPOutboxProcessor(filing TaskERPOutboxFilingService, images TaskERPOutboxImageService, erpBridge ERPBridgeService, publications *ERPProductImages) TaskERPOutboxProcessor {
 	projections, _ := images.(TaskERPOutboxProjectionService)
-	processor := &taskERPOutboxProcessor{filing: filing, images: images, projections: projections, erpBridge: erpBridge, storageRefs: storageRefs, oss: oss}
-	if len(managed) > 0 {
-		processor.publications = managed[0]
-	}
+	processor := &taskERPOutboxProcessor{filing: filing, images: images, projections: projections, erpBridge: erpBridge, publications: publications}
 	return processor
 }
 
@@ -191,6 +186,11 @@ func (p *taskERPOutboxProcessor) processPlanningSKU(ctx context.Context, item re
 	if payload.SKUCode == "" || payload.ERPProductIID == "" || payload.ERPProductName == "" {
 		return fmt.Errorf("planning SKU ERP payload is missing sku_code, erp_product_i_id, or erp_product_name")
 	}
+	// Retrying before the base write avoids persisting an expiring OSS
+	// download URL, or repeating a successful base operation on every retry.
+	if strings.TrimSpace(payload.ImageRefID) != "" && p.publications == nil {
+		return fmt.Errorf("planning SKU image publisher unavailable")
+	}
 	base := domain.ERPProductUpsertPayload{
 		ProductID: payload.SKUCode, SKUID: payload.SKUCode, SKUCode: payload.SKUCode,
 		IID: payload.ERPProductIID, Name: payload.ERPProductName, ProductName: payload.ERPProductName,
@@ -207,41 +207,5 @@ func (p *taskERPOutboxProcessor) processPlanningSKU(ctx context.Context, item re
 	if strings.TrimSpace(payload.ImageRefID) == "" {
 		return nil
 	}
-	if p.publications != nil {
-		return p.publications.RequestReference(ctx, payload.SKUCode, payload.TaskID, payload.ImageRefID)
-	}
-	imageURL, err := p.planningImageURL(ctx, payload.ImageRefID)
-	if err != nil {
-		return err
-	}
-	imagePayload := base
-	imagePayload.Operation = strings.TrimSpace(item.JobType) + "_image"
-	imagePayload.Pic = imageURL
-	imagePayload.PicBig = imageURL
-	imagePayload.SKUPic = imageURL
-	if _, appErr := p.erpBridge.UpsertProduct(ctx, imagePayload); appErr != nil {
-		return fmt.Errorf("planning SKU image sync: %s", appErr.Message)
-	}
-	return nil
-}
-
-func (p *taskERPOutboxProcessor) planningImageURL(ctx context.Context, refID string) (string, error) {
-	if p.storageRefs == nil || p.oss == nil || !p.oss.Enabled() {
-		return "", fmt.Errorf("planning SKU image URL service is unavailable")
-	}
-	ref, err := p.storageRefs.GetByRefID(ctx, strings.TrimSpace(refID))
-	if err != nil {
-		return "", fmt.Errorf("load planning SKU image: %w", err)
-	}
-	if ref == nil || ref.Status != domain.AssetStorageRefStatusRecorded || ref.IsPlaceholder || ref.StorageAdapter != domain.AssetStorageAdapterOSSUploadService {
-		return "", fmt.Errorf("planning SKU image is not a recorded OSS object")
-	}
-	signed := p.oss.PresignERPImageURL(ref.RefKey)
-	if signed == nil || strings.TrimSpace(signed.DownloadURL) == "" {
-		return "", fmt.Errorf("sign planning SKU image URL")
-	}
-	if len([]rune(signed.DownloadURL)) > 300 {
-		return "", fmt.Errorf("planning SKU image URL exceeds ERP 300-character limit")
-	}
-	return signed.DownloadURL, nil
+	return p.publications.RequestReference(ctx, payload.SKUCode, payload.TaskID, payload.ImageRefID)
 }
