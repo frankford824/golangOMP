@@ -344,3 +344,44 @@ func (r *erpProductImageRepo) RequiresERPImageSet(ctx context.Context, sku strin
 		)`, sku, sku, sku, sku).Scan(&found)
 	return found, err
 }
+
+// A revision may reuse an earlier upload on the same SKU item. Verify both
+// its current binding and its original owner before signing the object.
+const planningImageKeySQL = `
+ SELECT a.ref_key FROM tasks t
+ JOIN task_sku_items si ON si.task_id=t.id
+ JOIN task_planning_sku_details d ON d.task_sku_item_id=si.id
+ JOIN task_planning_sku_revisions v ON v.id=d.current_revision_id AND v.task_sku_item_id=si.id
+ JOIN task_planning_sku_revision_images i ON i.revision_id=v.id
+ JOIN asset_storage_refs a ON a.ref_id=i.storage_ref_id
+ JOIN task_planning_sku_revisions owner_rev ON owner_rev.id=a.owner_id AND owner_rev.task_sku_item_id=si.id
+ JOIN erp_product_image_checks c ON c.sku_code=si.sku_code AND c.requested_task_id=t.id AND c.requested_ref_id=a.ref_id
+ WHERE t.id=? AND si.sku_code=? AND BINARY si.sku_code=? AND a.ref_id=?
+ AND t.task_type='sku_planning' AND t.task_status='Completed'
+ AND a.owner_type='planning_sku_revision_image' AND a.status='recorded' AND a.is_placeholder=0
+ AND a.storage_adapter='oss_upload_service' AND a.ref_key LIKE 'tasks/planning-sku-create/upload-sessions/%'
+ AND NOT EXISTS (SELECT 1 FROM erp_product_sync_records pm WHERE pm.sku_code=si.sku_code
+ AND (pm.image_selection_mode='manual' OR pm.image_source IN ('manual','erp_product_image')))`
+
+func (r *erpProductImageRepo) PlanningImageKey(ctx context.Context, sku string, req repo.ERPProductImageRequest) (string, error) {
+	var key string
+	err := r.db.db.QueryRowContext(ctx, planningImageKeySQL, req.TaskID, sku, sku, req.RefID).Scan(&key)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return key, err
+}
+
+func (r *erpProductImageRepo) WithPlanningImage(ctx context.Context, sku string, req repo.ERPProductImageRequest, expected string, write func(context.Context)) error {
+	return r.db.RunInTx(ctx, func(tx repo.Tx) error {
+		var key string
+		if err := Unwrap(tx).QueryRowContext(ctx, planningImageKeySQL+" FOR UPDATE", req.TaskID, sku, sku, req.RefID).Scan(&key); err != nil {
+			return err
+		}
+		if key == "" || key != expected {
+			return repo.ErrConflict
+		}
+		write(ctx)
+		return nil
+	})
+}

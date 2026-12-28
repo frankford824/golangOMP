@@ -46,6 +46,8 @@ type ERPProductImageRepo interface {
 	ActiveAsset(ctx context.Context, id int64) (*domain.TaskAsset, error)
 	Target(ctx context.Context, sku string) (ERPProductImageTarget, error)
 	RequestReference(ctx context.Context, sku string, request ERPProductImageRequest, at time.Time) error
+	PlanningImageKey(context.Context, string, ERPProductImageRequest) (string, error)
+	WithPlanningImage(context.Context, string, ERPProductImageRequest, string, func(context.Context)) error
 	PendingReference(ctx context.Context, sku string) (ERPProductImageRequest, error)
 	ClearReference(ctx context.Context, sku string, request ERPProductImageRequest) error
 	Schedule(ctx context.Context, sku string, at time.Time) error

@@ -163,7 +163,10 @@ func (s *ERPProductImages) allowFinalImage(ctx context.Context, taskID int64, sk
 			if e != nil {
 				return false, e
 			}
-			if strings.HasPrefix(key, fmt.Sprintf("erp-product-images/sets/%d/", taskID)) && s.signer.VerifyLegacyImage(id, key, u.Query().Get("exp"), u.Query().Get("sig")) {
+			// A signed planning image belongs to the exact SKU (checked by
+			// LegacyObjectKeyForSKU), even after transfer to a design task.
+			managed := strings.HasPrefix(key, fmt.Sprintf("erp-product-images/sets/%d/", taskID)) || strings.HasPrefix(key, "tasks/planning-sku-create/upload-sessions/")
+			if managed && s.signer.VerifyLegacyImage(id, key, u.Query().Get("exp"), u.Query().Get("sig")) {
 				checked = true
 				continue
 			}

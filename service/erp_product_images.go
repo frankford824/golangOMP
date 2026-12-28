@@ -538,35 +538,90 @@ func (s *ERPProductImages) RequestReference(ctx context.Context, sku string, tas
 }
 
 func (s *ERPProductImages) publishRequestedReference(ctx context.Context, sku, token string, current *domain.ERPProduct, request repo.ERPProductImageRequest) error {
-	item, err := s.tasks.GetSKUItemBySKUCode(ctx, sku)
+	// Planning uploads belong to a planning revision, not to task_assets.
+	// A late outbox request must not overwrite a manually maintained picture.
+	key, err := s.repo.PlanningImageKey(ctx, sku, request)
 	if err != nil {
 		return err
 	}
-	if item == nil || item.TaskID != request.TaskID {
-		return fmt.Errorf("requested image does not belong to the exact SKU task")
+	if key == "" {
+		return errors.New("planning image is not bound to the current SKU revision")
 	}
-	asset, err := s.repo.FindReference(ctx, request.TaskID, sku, domain.ReferenceFileRef{RefID: request.RefID})
+	if !blankImagePair(current) {
+		for _, raw := range []string{current.ImageFields.Pic, current.ImageFields.PicBig} {
+			if raw == "" {
+				continue
+			}
+			u, e := url.Parse(raw)
+			if e != nil {
+				return errERPImageChanged
+			}
+			id, ok := s.explicitLegacyImageID(u)
+			if !ok {
+				return s.repo.ClearReference(ctx, sku, request)
+			}
+			previous, e := s.repo.LegacyObjectKeyForSKU(ctx, id, sku)
+			if e != nil {
+				return e
+			}
+			if !strings.HasPrefix(previous, "tasks/planning-sku-create/") || !s.signer.VerifyLegacyImage(id, previous, u.Query().Get("exp"), u.Query().Get("sig")) {
+				return s.repo.ClearReference(ctx, sku, request)
+			}
+		}
+		if current.ImageFields.Pic == "" && current.ImageFields.PicBig == "" {
+			return errERPImageChanged
+		}
+	}
+	if err := s.probePlanningObject(ctx, key); err != nil {
+		return err
+	}
+	id, err := s.repo.FindLegacyObject(ctx, sku, key)
 	if err != nil {
 		return err
 	}
-	if !isProductManagementERPImageAsset(asset) {
-		return fmt.Errorf("SKU image reference has no active picture version")
+	link := s.signer.BuildLegacyImageURL(id, key)
+	if link == nil {
+		return errors.New("cannot sign planning SKU image")
 	}
-	belongs := asset.ScopeSKUCode != nil && strings.TrimSpace(*asset.ScopeSKUCode) == sku
-	for _, ref := range item.ReferenceFileRefs {
-		belongs = belongs || ref.RefID == request.RefID || ref.CanonicalID() == request.RefID
+	pair := s.signer.displayPair(*link)
+	if samePublishedERPVersion(pair, *current.ImageFields) {
+		return s.repo.ClearReference(ctx, sku, request)
 	}
-	if !belongs {
-		return fmt.Errorf("requested reference is not bound to this SKU")
+	if err := s.preventSingleERPSetImage(ctx, sku, *current.ImageFields, pair); err != nil {
+		return err
 	}
-	signed := s.signer.BuildImageURL(asset)
-	if signed == nil {
-		return fmt.Errorf("SKU image reference cannot be signed")
-	}
-	if err := s.publish(ctx, sku, token, current, s.signer.displayPair(*signed)); err != nil {
+	err = s.publishGuarded(ctx, sku, token, current, pair, func(ctx context.Context, write func(context.Context)) error {
+		latest, e := s.current(ctx, sku)
+		if e != nil {
+			return e
+		}
+		if *latest.ImageFields != *current.ImageFields || latest.ImageURL != current.ImageURL {
+			return errERPImageChanged
+		}
+		writeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		return s.repo.WithPlanningImage(writeCtx, sku, request, key, write)
+	})
+	if err != nil {
 		return err
 	}
 	return s.repo.ClearReference(ctx, sku, request)
+}
+
+func (s *ERPProductImages) probePlanningObject(ctx context.Context, key string) error {
+	if s.oss == nil || !strings.HasPrefix(key, "tasks/planning-sku-create/upload-sessions/") {
+		return errors.New("invalid planning object")
+	}
+	body, err := s.oss.OpenObject(ctx, key)
+	if err != nil {
+		return errors.New("planning image unreadable")
+	}
+	defer body.Close()
+	header, err := io.ReadAll(io.LimitReader(body, 32))
+	if err != nil || !erpImageHeader(header) {
+		return errors.New("invalid planning image format")
+	}
+	return nil
 }
 
 func (s *ERPProductImages) CheckNext(ctx context.Context) (string, error) {
