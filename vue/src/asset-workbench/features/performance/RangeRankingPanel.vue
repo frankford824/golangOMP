@@ -2,9 +2,10 @@
 import { computed } from 'vue'
 import type { PerformanceRow } from '@aw/shared/api/assetWorkbenchApi'
 import RankingBars from './RankingBars.vue'
-import { metricLabels, metricValue, rangeMetrics, rankRange, type RankingMetric } from './metrics'
+import { metricLabels, metricValue, rangeMetrics, rankRange, workerLabels, type RankingMetric, type WorkerFilter } from './metrics'
 
-const props = defineProps<{ totals: PerformanceRow[]; metric: RankingMetric; canViewPay: boolean }>()
+const props = defineProps<{ totals: PerformanceRow[]; metric: RankingMetric; canViewPay: boolean; worker: WorkerFilter }>()
+const workerLabel = computed(() => props.worker === 'all' ? '' : workerLabels[props.worker])
 const metrics = computed(() => rangeMetrics(props.canViewPay))
 const ranked = computed(() => rankRange(props.totals, props.metric, props.canViewPay))
 const leaders = computed(() => ranked.value.slice(0, 10))
@@ -12,7 +13,7 @@ const leaders = computed(() => ranked.value.slice(0, 10))
 
 <template>
   <section v-if="ranked.length" class="aw-performance-ranking">
-    <h3>总{{ metricLabels[metric] }}排名<span v-if="ranked.length > leaders.length"> · 前 10 人</span></h3>
+    <h3><span v-if="workerLabel">{{ workerLabel }} · </span>总{{ metricLabels[metric] }}排名<span v-if="ranked.length > leaders.length"> · 前 10 人</span></h3>
     <RankingBars :leaders="leaders" :metric="metric" />
     <header class="aw-performance-title">
       <h3>人员汇总明细</h3>
@@ -45,5 +46,5 @@ const leaders = computed(() => ranked.value.slice(0, 10))
       </table>
     </div>
   </section>
-  <p v-else class="aw-async-state">所选日期区间内暂无作图记录。</p>
+  <p v-else class="aw-async-state">所选日期区间内暂无{{ workerLabel }}作图记录。</p>
 </template>
