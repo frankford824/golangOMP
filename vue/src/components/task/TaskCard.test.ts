@@ -78,6 +78,36 @@ describe('TaskCard', () => {
     expect(wrapper.find('[aria-label="关联原因"]').exists()).toBe(false)
   })
 
+  it('keeps each copy action beside its full value without triggering card navigation', async () => {
+    const wrapper = mountCard('drawing')
+    const taskNo = 'RW-20261229-A-012712'
+    await wrapper.setProps({ task: { ...wrapper.props('task'), taskNo } })
+    expect(wrapper.get('.tc-no').text()).toBe(taskNo)
+    for (const selector of ['.tc-number', '.tc-heading', '.tc-sku']) {
+      await wrapper.get(selector + ' button').trigger('click')
+    }
+    expect(wrapper.emitted('copy')).toEqual([
+      [taskNo, '任务号'], ['测试任务', '任务名称'], ['CGK001067', 'SKU'],
+    ])
+    expect(wrapper.emitted('click')).toBeUndefined()
+  })
+
+  it('keeps sync failures visible and opens the full batch from the status row', async () => {
+    const wrapper = mountCard('normal')
+    const sku = '4个SKU · 已同步3 · 失败1'
+    await wrapper.setProps({
+      isBatch: true, batchCount: 4, hasMoreBatch: true, sku,
+      batchPreview: [{ key: '4', seq: 4, skuCode: 'CGP003015', summary: '新年门贴', matched: true }],
+    })
+    expect(wrapper.get('.tc-meta-sku').text()).toBe(sku)
+    expect(wrapper.get('.tc-batch-row').text()).toContain('匹配 · 新年门贴')
+    await wrapper.get('.tc-status .tc-batch-more').trigger('click')
+    expect(wrapper.emitted('openBatch')).toHaveLength(1)
+    await wrapper.setProps({ hasMoreBatch: false, batchCount: 2 })
+    expect(wrapper.find('.tc-batch-more').exists()).toBe(false)
+    expect(wrapper.get('.tc-batch-count').text()).toBe('共 2 项')
+  })
+
   it('renders a navigable OA title and separate copy buttons', async () => {
     const router = createRouter({ history: createMemoryHistory(), routes: [
       { path: '/', component: { template: '<div />' } },
