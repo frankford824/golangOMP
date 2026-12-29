@@ -2,8 +2,8 @@ import type { PerformanceDashboard } from '@aw/shared/api/assetWorkbenchApi'
 import { downloadBlob } from '@aw/features/export/settlementExport'
 import { reportDifficultyLabel } from '@aw/features/settlement/reportMetrics'
 import {
-  compareGroups, groupPeriods, metricLabels, rankPeople, rangeMetrics, rangePeriods, rankRange, shiftPeriod, workerGroup, workerLabels,
-  type Comparison, type RankingMetric,
+  compareGroups, filterWorkers, groupPeriods, metricLabels, rankPeople, rangeMetrics, rangePeriods, rankRange, shiftPeriod,
+  workerGroup, workerLabels, type Comparison, type RankingMetric, type WorkerFilter,
 } from './metrics'
 
 function growth({ value, previous }: Comparison) {
@@ -11,11 +11,14 @@ function growth({ value, previous }: Comparison) {
   return (value - previous) / previous
 }
 
-export async function exportPerformance(data: PerformanceDashboard, canViewPay: boolean, rangeSort?: RankingMetric) {
+export async function exportPerformance(
+  data: PerformanceDashboard, canViewPay: boolean, range?: { metric: RankingMetric; worker: WorkerFilter },
+) {
   const { Workbook } = await import('exceljs')
   const workbook = new Workbook()
-  const days = groupPeriods(data.daily)
-  const months = groupPeriods(data.monthly)
+  const worker = range?.worker ?? 'all'
+  const days = groupPeriods(filterWorkers(data.daily, worker))
+  const months = groupPeriods(filterWorkers(data.monthly, worker))
   const dayKeys = rangePeriods(days, data.date_from, data.date_to)
   const monthKeys = rangePeriods(months, data.date_from.slice(0, 7), data.date_to.slice(0, 7))
   const showPay = canViewPay && data.can_view_pay
@@ -39,7 +42,8 @@ export async function exportPerformance(data: PerformanceDashboard, canViewPay: 
       '开始日期', '结束日期', '姓名', '工号', '岗位',
       ...metrics.flatMap(key => ['总' + metricLabels[key], metricLabels[key] + '排名']),
     ])
-    for (const row of rankRange(data.range_totals, rangeSort ?? 'page_count', showPay)) {
+    const totals = filterWorkers(data.range_totals, worker)
+    for (const row of rankRange(totals, range?.metric ?? 'page_count', showPay)) {
       sheet.addRow([
         data.date_from, data.date_to, row.name, row.employee, row.job,
         ...metrics.flatMap(key => [row.scores[key].value, row.scores[key].rank]),
@@ -67,7 +71,7 @@ export async function exportPerformance(data: PerformanceDashboard, canViewPay: 
       }
     }
   }
-  if (rangeSort) addRangeRanking()
+  if (range) addRangeRanking()
   addRanking('page_count')
   addRanking('work_index')
   if (showPay) addRanking('gross_amount')
@@ -80,6 +84,7 @@ export async function exportPerformance(data: PerformanceDashboard, canViewPay: 
     for (const key of monthly ? monthKeys : dayKeys) {
       const current = periods.get(key) ?? []
       const groups = compareGroups(current, periods.get(shiftPeriod(key, -1)) ?? [])
+        .filter(group => worker === 'all' || group.key === worker)
       const total = groups.reduce((value, group) => value + group.quantity.value, 0)
       const index = groups.reduce((value, group) => value + group.score.value, 0)
       for (const group of groups) {
@@ -96,8 +101,9 @@ export async function exportPerformance(data: PerformanceDashboard, canViewPay: 
       ability.addRow([key, row.name, row.employee_no, workerLabels[workerGroup(row)], row.page_count, row.work_index, row.error_count, row.advanced_index])
     }
   }
-  if (!rangeSort) addRangeRanking()
+  if (!range) addRangeRanking()
   const buffer = await workbook.xlsx.writeBuffer()
+  const suffix = worker === 'all' ? '' : '_' + workerLabels[worker]
   downloadBlob(new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
-    `管理看板_${data.date_from}_${data.date_to}.xlsx`)
+    `管理看板_${data.date_from}_${data.date_to}${suffix}.xlsx`)
 }

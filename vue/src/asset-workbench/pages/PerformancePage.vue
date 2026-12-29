@@ -10,7 +10,10 @@ import RankingPanel from '@aw/features/performance/RankingPanel.vue'
 import RangeRankingPanel from '@aw/features/performance/RangeRankingPanel.vue'
 import GroupPanel from '@aw/features/performance/GroupPanel.vue'
 import AbilityPanel from '@aw/features/performance/AbilityPanel.vue'
-import { groupPeriods, metricLabels, metricValue, rangeMetrics, shiftPeriod, sum, todayShanghai, type RankingMetric } from '@aw/features/performance/metrics'
+import {
+  filterWorkers, groupPeriods, metricLabels, metricValue, rangeMetrics, shiftPeriod, sum, todayShanghai,
+  workerFilters, workerLabels, type RankingMetric, type WorkerFilter,
+} from '@aw/features/performance/metrics'
 import '@aw/styles/performance.css'
 
 const tabs = [
@@ -29,11 +32,13 @@ const day = ref(today)
 const month = ref(today.slice(0, 7))
 const dailyMetric = ref<'page_count' | 'work_index'>('page_count')
 const rangeMetric = ref<RankingMetric>('page_count')
+const rangeWorker = ref<WorkerFilter>('all')
 const groupByMonth = ref(false)
 const exporting = ref(false)
 const exportError = ref('')
 const query = usePageRequest<PerformanceDashboard>(signal => assetWorkbenchApi.performanceDashboard(from.value, to.value, signal), null, '管理看板加载失败')
 const data = query.data
+const rangeTotals = computed(() => filterWorkers(data.value?.range_totals ?? [], rangeWorker.value))
 const canViewPay = computed(() => !!data.value?.can_view_pay && hasAnyCapability(['asset.workbench.settlement']))
 const showAmount = computed(() => (tab.value === 'pay' || tab.value === 'range') && canViewPay.value)
 const availableTabs = computed(() => tabs.filter(item => item.key !== 'pay' || canViewPay.value))
@@ -53,7 +58,7 @@ const periods = computed(() => groupPeriods((monthly.value ? data.value?.monthly
 const current = computed(() => periods.value.get(period.value) ?? [])
 const previous = computed(() => periods.value.get(shiftPeriod(period.value, -1)) ?? [])
 const summary = computed(() => {
-  const rows = tab.value === 'range' ? data.value?.range_totals ?? [] : current.value
+  const rows = tab.value === 'range' ? rangeTotals.value : current.value
   const people = rows.filter(row => row.item_count > 0).length
   const score = sum(rows, 'work_index')
   const metrics = [
@@ -94,12 +99,14 @@ function selectPeriod(event: Event) {
 }
 
 async function exportWorkbook() {
-  if (!data.value || exporting.value) return
+  const report = data.value
+  if (!report || exporting.value) return
+  const range = tab.value === 'range' ? { metric: rangeMetric.value, worker: rangeWorker.value } : undefined
   exporting.value = true
   exportError.value = ''
   try {
     const { exportPerformance } = await import('@aw/features/performance/exportPerformance')
-    await exportPerformance(data.value, canViewPay.value, tab.value === 'range' ? rangeMetric.value : undefined)
+    await exportPerformance(report, canViewPay.value, range)
   } catch {
     exportError.value = '报表导出失败，请重试。'
   } finally {
@@ -143,7 +150,17 @@ onMounted(load)
         </div>
         <section class="aw-performance-surface">
           <div class="aw-performance-toolbar">
-            <strong v-if="tab === 'range'">{{ start }} 至 {{ end }}</strong>
+            <template v-if="tab === 'range'">
+              <strong>{{ start }} 至 {{ end }}</strong>
+              <div class="aw-performance-workers" role="group" aria-label="人员类型">
+                <span>人员类型</span>
+                <div class="aw-performance-switch">
+                  <button v-for="type in workerFilters" :key="type" type="button" :aria-pressed="rangeWorker === type" @click="rangeWorker = type">
+                    {{ type === 'all' ? '全部' : workerLabels[type] }}
+                  </button>
+                </div>
+              </div>
+            </template>
             <div v-else class="aw-performance-period">
               <button class="aw-grid-button" type="button" :disabled="period <= start" :aria-label="monthly ? '上个月' : '前一天'" @click="period = shiftPeriod(period, -1)"><ChevronLeft :size="16" /></button>
               <input :type="monthly ? 'month' : 'date'" lang="zh-CN" :value="period" :min="start" :max="end" :aria-label="monthly ? '查看结算月' : '查看日期'" @change="selectPeriod" />
@@ -173,7 +190,7 @@ onMounted(load)
             v-if="tab === 'ranking' || (tab === 'pay' && canViewPay)" :periods="periods" :period="period"
             :metric="tab === 'pay' ? 'gross_amount' : dailyMetric" :categories="data.difficulty_classes" :start="start" :end="end"
           />
-          <RangeRankingPanel v-else-if="tab === 'range'" :totals="data.range_totals" :metric="rangeMetric" :can-view-pay="canViewPay" />
+          <RangeRankingPanel v-else-if="tab === 'range'" :key="rangeWorker" :totals="rangeTotals" :metric="rangeMetric" :can-view-pay="canViewPay" :worker="rangeWorker" />
           <GroupPanel v-else-if="tab === 'groups'" :current="current" :previous="previous" :monthly="monthly" />
           <AbilityPanel v-else-if="tab === 'ability'" :rows="current" :threshold="data.a_coefficient" />
         </section>

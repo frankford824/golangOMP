@@ -30,6 +30,14 @@
   margin-left: auto;
 }
 
+.aw-root .aw-performance-workers {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--aw-space-2);
+  color: var(--aw-ink-2);
+  font-size: var(--aw-font-size-sm);
+}
+
 .aw-root .aw-performance :is(h3, p, dl, dd) {
   margin: 0;
 }

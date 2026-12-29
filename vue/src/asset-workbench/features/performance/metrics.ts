@@ -5,6 +5,8 @@ import { reportDifficultyLabel } from '@aw/features/settlement/reportMetrics'
 export type RankingMetric = 'page_count' | 'work_index' | 'gross_amount'
 export type RankedScore = { value: number; rank: number }
 export type GroupKey = 'fulltime' | 'parttime' | 'unknown'
+export const workerFilters = ['all', 'fulltime', 'parttime'] as const
+export type WorkerFilter = typeof workerFilters[number]
 export type Comparison = { value: number; previous: number }
 type RankedWorker = Comparison & {
   id: number
@@ -24,6 +26,10 @@ const indexFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 4 })
 
 export function workerGroup(row: PerformanceRow): GroupKey {
   return row.worker_type === 'fulltime' || row.worker_type === 'parttime' ? row.worker_type : 'unknown'
+}
+
+export function filterWorkers(rows: PerformanceRow[], type: WorkerFilter) {
+  return type === 'all' ? rows : rows.filter(row => workerGroup(row) === type)
 }
 
 export function todayShanghai() {

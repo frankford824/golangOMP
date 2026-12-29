@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { PerformanceRow } from '@aw/shared/api/assetWorkbenchApi'
-import { abilityAverage, compareGroups, groupPeriods, rangePeriods, rankPeople, rankRange, shiftPeriod, trend } from './metrics'
+import { abilityAverage, compareGroups, filterWorkers, groupPeriods, rangePeriods, rankPeople, rankRange, shiftPeriod, sum, trend } from './metrics'
 
 function worker(id: number, period: string, pages: number, score: number, group = 'fulltime'): PerformanceRow {
   return {
@@ -10,6 +10,21 @@ function worker(id: number, period: string, pages: number, score: number, group 
 }
 
 describe('performance comparisons', () => {
+  it('filters by profile type before summing and ranking, retaining unassigned workers only in all', () => {
+    const totals = [
+      worker(1, '2026-01', 20, 8, 'parttime'), worker(2, '2026-01', 6, 5), worker(3, '2026-01', 6, 2),
+      worker(4, '2026-01', 40, 12, ''), worker(5, '2026-01', 3, 7),
+    ]
+    const full = filterWorkers(totals, 'fulltime')
+    expect(sum(full, 'page_count')).toBe(15)
+    expect(sum(full, 'work_index')).toBe(14)
+    expect(rankRange(full, 'page_count', false).map(row => [row.id, row.rank, row.scores.work_index.rank]))
+      .toEqual([[2, 1, 2], [3, 1, 3], [5, 3, 1]])
+    expect(filterWorkers(totals, 'parttime')).toEqual([totals[0]])
+    expect(filterWorkers(full, 'parttime')).toEqual([])
+    expect(filterWorkers(totals, 'all')).toHaveLength(5)
+  })
+
   it('ranks each range metric independently with stable ties and no pay-based ordering for managers', () => {
     const totals = [
       { ...worker(3, '2026-01-30/2026-02-01', 4, 10), gross_amount: 20.01 },
