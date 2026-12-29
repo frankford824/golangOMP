@@ -2,7 +2,6 @@
   <div
     class="tc"
     :class="{
-      'tc--matched': task.personMatches?.length,
       'tc--selected': selected,
       'tc--oa': oaEnabled,
       'tc--overdue': overdue,
@@ -125,7 +124,7 @@
       <span class="tc-meta-key">SKU</span>
       <span class="tc-meta-val tc-meta-sku tc-copy-zone" :title="sku" data-card-copy-zone>{{ sku }}<button v-if="oaEnabled && canCopySku" type="button" class="tc-copy-icon" aria-label="复制 SKU" @click.stop="emit('copy', sku, 'SKU')"><Copy :size="14" /></button></span>
       <template v-if="!isBatch">
-        <span class="tc-meta-key">创建</span>
+        <span class="tc-meta-key">创建人</span>
         <span class="tc-meta-val" :title="creator">{{ creator }}</span>
         <template v-if="showDesigner">
           <span class="tc-meta-key">设计</span>
@@ -136,11 +135,11 @@
 
     <!-- 页脚:日期 + 接单 -->
     <div class="tc-footer">
-      <span class="tc-time">更新 <b>{{ updatedText }}</b></span>
+      <span class="tc-time">创建时间 <b>{{ formatTaskRecordDateBeijing(task.createdAt) || '—' }}</b></span>
+      <span class="tc-time">更新 <b>{{ formatTaskRecordDateBeijing(task.updatedAt) || '—' }}</b></span>
       <span class="tc-time" :class="{ 'tc-time--overdue': overdue }">
         截止 <b>{{ dueText }}</b><template v-if="overdue"> · 已逾期</template>
       </span>
-      <span class="tc-footer-spacer"></span>
       <BaseButton
         v-if="claimable"
         size="sm"
@@ -162,6 +161,7 @@ import { oaEnabled } from '@/oa/access'
 import { Copy } from 'lucide-vue-next'
 import { computed } from 'vue'
 import type { Task } from '@/domain/types/task'
+import { formatTaskRecordDateBeijing } from '@/utils/date'
 import TaskParticipation from './TaskParticipation.vue'
 import TaskStatusTag from './TaskStatusTag.vue'
 import TaskTypeBadge from './TaskTypeBadge.vue'
@@ -207,7 +207,6 @@ const props = defineProps<{
   canCopyNo: boolean
   canCopyTitle: boolean
   canCopySku: boolean
-  updatedText: string
   dueText: string
 }>()
 
@@ -233,7 +232,7 @@ const emit = defineEmits<{
   display: flex;
   flex-direction: column;
   gap: 7px;
-  height: 14.2rem;
+  min-height: 14.2rem;
   padding: 11px 13px 10px 14px;
   background: rgb(var(--yb-surface));
   border: 1px solid rgb(var(--yb-border));
@@ -524,13 +523,11 @@ const emit = defineEmits<{
 .tc-footer {
   display: flex;
   align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 4px 12px;
   margin-top: auto;
-  padding-top: 10px;
+  padding-top: 7px;
   border-top: 1px solid rgb(var(--yb-border-subtle));
-}
-.tc-footer-spacer {
-  flex: 1;
 }
 .tc-time {
   font-size: 11px;
@@ -549,6 +546,7 @@ const emit = defineEmits<{
   font-weight: 650;
 }
 .tc-footer :deep(button) {
+  margin-inline-start: auto;
   min-height: 1.7rem;
 }
 
@@ -623,5 +621,4 @@ const emit = defineEmits<{
   .tc:hover .tc-copy-icon, .tc:focus-within .tc-copy-icon { opacity: 1; }
 }
 .tc-peek { margin-inline-start:auto; padding:2px 8px; border-radius:6px; color:var(--oa-accent); font-size:12px; }
-.tc.tc--matched { height: auto; min-height: 14.2rem; }
 </style>

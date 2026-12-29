@@ -289,7 +289,6 @@
             :can-copy-no="canCopyTaskField(task.taskNo)"
             :can-copy-title="canCopyTaskField(taskCardTitle(task))"
             :can-copy-sku="canCopyTaskField(displaySku(task))"
-            :updated-text="formatUpdatedDate(task.updatedAt)"
             :due-text="task.dueAt ? formatDate(task.dueAt) : '-'"
             @pointerdown="onTaskCardPointerDown"
             @pointermove="onTaskCardPointerMove"
@@ -557,7 +556,7 @@
                     <td>{{ candidate.primary_sku_code || candidate.sku_code || '-' }}</td>
                     <td>{{ formatAuditHandoverCandidateStatus(candidate.task_status) }}</td>
                     <td>{{ candidate.owner_org_team || '-' }}</td>
-                    <td>{{ formatUpdatedDate(candidate.updated_at) }}</td>
+                    <td>{{ formatTaskRecordDateBeijing(candidate.updated_at) }}</td>
                   </tr>
                 </template>
               </tbody>
@@ -1171,7 +1170,7 @@ const activeFilterChips = computed(() => {
   if (f.ownerOrgTeam) chips.push({ key: 'ownerOrgTeam', label: `团队：${filterOptions.ownerTeamOptions.value.find(o => o.value === f.ownerOrgTeam)?.label || f.ownerOrgTeam}` })
   if (f.creatorId) chips.push({ key: 'creatorId', label: '创建人：' + actorLabel(f.creatorId) })
   if (f.assigneeId) chips.push({ key: 'assigneeId', label: '设计师：' + actorLabel(f.assigneeId) })
-  if (f.dateFrom || f.dateTo) chips.push({ key: 'dateFrom', label: `时间：${f.dateFrom || '不限'} 至 ${f.dateTo || '不限'}` })
+  if (f.dateFrom || f.dateTo) chips.push({ key: 'dateFrom', label: `创建时间：${f.dateFrom || '不限'} 至 ${f.dateTo || '不限'}` })
   if (f.overdueOnly) chips.push({ key: 'overdueOnly', label: '仅逾期' })
   return chips
 })
@@ -2250,10 +2249,6 @@ async function claimTask(task: Task, advance = false) {
 
 function formatDate(iso: string): string {
   return oaEnabled ? formatDateBeijing(iso).replace(/\//g, '-') : formatTaskDueAtDisplay(iso)
-}
-
-function formatUpdatedDate(iso: string): string {
-  return formatTaskRecordDateBeijing(iso)
 }
 
 function goCreate() {
@@ -3349,7 +3344,7 @@ watch(totalPages, (value) => {
 
 .task-cards {
   grid-template-columns: minmax(0, 1fr);
-  align-items: start;
+  align-items: stretch;
 }
 
 @media (min-width: 900px) {

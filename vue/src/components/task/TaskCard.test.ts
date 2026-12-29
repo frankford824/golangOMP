@@ -17,6 +17,8 @@ function mountCard(priority: Task['priority'], router?: ReturnType<typeof create
       task: {
         id: '42',
         taskNo: 'RW-TEST-001',
+        createdAt: '2026-07-28T08:05:25Z',
+        updatedAt: '2026-07-29T22:57:00Z',
         priority,
         status: 'PendingAssign',
         taskType: 'NEW_PRODUCT_DEV',
@@ -45,7 +47,6 @@ function mountCard(priority: Task['priority'], router?: ReturnType<typeof create
       canCopyNo: true,
       canCopyTitle: true,
       canCopySku: true,
-      updatedText: '2026/07/29 22:57',
       dueText: '2026/07/31 20:00',
     },
   })
@@ -101,7 +102,20 @@ describe('TaskCard', () => {
 
     expect(wrapper.get('.tc-priority').text()).toBe('出单画图')
     expect(wrapper.get('.tc-priority').classes()).toContain('tc-priority--drawing')
-    expect(wrapper.get('.tc-footer').text()).toContain('更新 2026/07/29 22:57')
+    expect(wrapper.get('.tc-meta').text()).toContain('创建人')
+    expect(wrapper.findAll('.tc-time').map(el => el.text().replace(/-/g, '/'))).toEqual([
+      '创建时间 2026/07/28 08:05', '更新 2026/07/29 22:57', '截止 2026/07/31 20:00',
+    ])
+  })
+
+  it('keeps creation time on batch cards and marks unavailable times explicitly', async () => {
+    const wrapper = mountCard('normal')
+    await wrapper.setProps({ isBatch: true, batchCount: 3, claimable: true, overdue: true })
+    expect(wrapper.get('.tc-footer').text()).toMatch(/创建时间 2026[-\/]07[-\/]28 08:05/)
+    expect(wrapper.get('.tc-footer button').text()).toBe('接单')
+    expect(wrapper.get('.tc-time--overdue').text()).toContain('已逾期')
+    await wrapper.setProps({ task: { ...wrapper.props('task'), createdAt: '' } })
+    expect(wrapper.get('.tc-footer').text()).toContain('创建时间 —')
   })
 
   it('renders normal priority without using the urgent tone', () => {

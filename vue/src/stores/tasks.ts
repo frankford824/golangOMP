@@ -688,7 +688,7 @@ function normalizeBackendTask(raw: Record<string, unknown>): Task {
       raw.last_customization_operator_id ?? raw.lastCustomizationOperatorId,
     ),
     assetVersions: normalizeAssetVersionsFromTaskRaw(raw),
-    createdAt: String(raw.created_at ?? raw.createdAt ?? now),
+    createdAt: String(raw.created_at ?? raw.createdAt ?? ''),
     updatedAt: String(raw.updated_at ?? raw.updatedAt ?? now),
     // Step 87：建档/ERP 同步字段（空值保护，兼容老数据）
     filing_status: (raw.filing_status ?? raw.filingStatus) as string | undefined,
@@ -805,6 +805,7 @@ function mergeListRowWithCachedDetail(prev: Task | undefined, listRow: Task): Ta
 
   const base: Task = {
     ...listRow,
+    createdAt: listRow.createdAt || prev.createdAt,
     // 详情页保存截止时间后会立即写入本地 Task；随后若任务列表瘦模型仍是旧更新时间，
     // 不允许整表刷新把「任务设置」卡片覆盖回旧截止时间。
     dueAt: listRowIsFresh ? (listRow.dueAt ?? prev.dueAt) : (prev.dueAt ?? listRow.dueAt),
@@ -1142,6 +1143,7 @@ export const useTasksStore = defineStore('tasks', () => {
       // design_sub_status 合并见 mergeDesignSubStatusOnLoad
       const base: Task = {
         ...parsed,
+        createdAt: parsed.createdAt || existing?.createdAt || '',
         // Filtering evidence belongs to the current list, never to the detail response.
         personMatches: existing?.personMatches,
         // 保存任务信息后，本地会立即写入最新 dueAt；若随后的详情刷新读到旧快照，
