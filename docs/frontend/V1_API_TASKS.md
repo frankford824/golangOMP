@@ -14331,7 +14331,7 @@ curl -X GET https://api.example.com/v1/asset-workbench/settlement/supplement-eli
 ### 简介
 支持方法: GET。
 
-- `GET`: Active workbench membership and either asset.manage or asset_workbench.settlement.manage are required. Daily rows follow Shanghai submission dates and supplement target dates, falling back to supplement creation dates. Monthly rows cover entire settlement months touched by the range. Each series includes one preceding period for comparisons. Empty periods have no rows. Only settlement administrators receive monthly gross piecework amounts, including approved supplements before deductions, welfare and adjustments.
+- `GET`: Active workbench membership and either asset.manage or asset_workbench.settlement.manage are required. Daily rows follow Shanghai submission dates and supplement target dates, falling back to supplement creation dates. Monthly rows cover entire settlement months touched by the range. Daily and monthly series each include one preceding period for comparisons. Range totals include one row per worker with work on the selected dates (inclusive), using the daily calendar without comparison dates. Empty periods have no rows. Only settlement administrators receive range and monthly gross piecework amounts, including approved supplements before deductions, welfare and adjustments.
 
 ### 鉴权与 RBAC
 - 需要 Bearer token(`Authorization: Bearer <token>`)，除非本节标为公开。

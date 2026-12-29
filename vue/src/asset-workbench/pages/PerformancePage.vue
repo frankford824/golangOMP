@@ -1,19 +1,21 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { ChartColumn, ChartPie, ChevronLeft, ChevronRight, Download, Radar, Wallet } from 'lucide-vue-next'
+import { CalendarRange, ChartColumn, ChartPie, ChevronLeft, ChevronRight, Download, Radar, Wallet } from 'lucide-vue-next'
 import { useAssetWorkbenchBootstrap } from '@aw/app/useAssetWorkbenchBootstrap'
 import { assetWorkbenchApi, type PerformanceDashboard } from '@aw/shared/api/assetWorkbenchApi'
 import { usePageRequest } from '@aw/shared/composables/usePageRequest'
 import { formatInt, formatMoney } from '@aw/shared/format/number'
 import AsyncBoundary from '@aw/shared/ui/AsyncBoundary.vue'
 import RankingPanel from '@aw/features/performance/RankingPanel.vue'
+import RangeRankingPanel from '@aw/features/performance/RangeRankingPanel.vue'
 import GroupPanel from '@aw/features/performance/GroupPanel.vue'
 import AbilityPanel from '@aw/features/performance/AbilityPanel.vue'
-import { groupPeriods, metricValue, shiftPeriod, sum, todayShanghai } from '@aw/features/performance/metrics'
+import { groupPeriods, metricLabels, metricValue, rangeMetrics, shiftPeriod, sum, todayShanghai, type RankingMetric } from '@aw/features/performance/metrics'
 import '@aw/styles/performance.css'
 
 const tabs = [
   { key: 'ranking', label: '每日排名', icon: ChartColumn },
+  { key: 'range', label: '区间汇总排名', icon: CalendarRange },
   { key: 'pay', label: '月度计件额', icon: Wallet },
   { key: 'groups', label: '岗位对比', icon: ChartPie },
   { key: 'ability', label: '能力雷达', icon: Radar },
@@ -26,12 +28,14 @@ const to = ref(today)
 const day = ref(today)
 const month = ref(today.slice(0, 7))
 const dailyMetric = ref<'page_count' | 'work_index'>('page_count')
+const rangeMetric = ref<RankingMetric>('page_count')
 const groupByMonth = ref(false)
 const exporting = ref(false)
 const exportError = ref('')
 const query = usePageRequest<PerformanceDashboard>(signal => assetWorkbenchApi.performanceDashboard(from.value, to.value, signal), null, '管理看板加载失败')
 const data = query.data
 const canViewPay = computed(() => !!data.value?.can_view_pay && hasAnyCapability(['asset.workbench.settlement']))
+const showAmount = computed(() => (tab.value === 'pay' || tab.value === 'range') && canViewPay.value)
 const availableTabs = computed(() => tabs.filter(item => item.key !== 'pay' || canViewPay.value))
 const monthly = computed(() => tab.value === 'pay' || tab.value === 'ability' || (tab.value === 'groups' && groupByMonth.value))
 const valid = computed(() => !!from.value && !!to.value && from.value <= to.value && to.value <= today)
@@ -49,7 +53,7 @@ const periods = computed(() => groupPeriods((monthly.value ? data.value?.monthly
 const current = computed(() => periods.value.get(period.value) ?? [])
 const previous = computed(() => periods.value.get(shiftPeriod(period.value, -1)) ?? [])
 const summary = computed(() => {
-  const rows = current.value
+  const rows = tab.value === 'range' ? data.value?.range_totals ?? [] : current.value
   const people = rows.filter(row => row.item_count > 0).length
   const score = sum(rows, 'work_index')
   const metrics = [
@@ -58,12 +62,13 @@ const summary = computed(() => {
     { label: '作图指数', value: metricValue('work_index', score) },
     { label: '人均作图指数', value: people ? metricValue('work_index', score / people) : '—' },
   ]
-  if (tab.value === 'pay' && canViewPay.value) metrics.push({ label: '计件额', value: formatMoney(sum(rows, 'gross_amount')) })
+  if (showAmount.value) metrics.push({ label: '计件额', value: formatMoney(sum(rows, 'gross_amount')) })
   return metrics
 })
 
 watch(canViewPay, allowed => {
   if (!allowed && tab.value === 'pay') tab.value = 'ranking'
+  if (!allowed && rangeMetric.value === 'gross_amount') rangeMetric.value = 'page_count'
 })
 
 async function load() {
@@ -94,7 +99,7 @@ async function exportWorkbook() {
   exportError.value = ''
   try {
     const { exportPerformance } = await import('@aw/features/performance/exportPerformance')
-    await exportPerformance(data.value, canViewPay.value)
+    await exportPerformance(data.value, canViewPay.value, tab.value === 'range' ? rangeMetric.value : undefined)
   } catch {
     exportError.value = '报表导出失败，请重试。'
   } finally {
@@ -138,7 +143,8 @@ onMounted(load)
         </div>
         <section class="aw-performance-surface">
           <div class="aw-performance-toolbar">
-            <div class="aw-performance-period">
+            <strong v-if="tab === 'range'">{{ start }} 至 {{ end }}</strong>
+            <div v-else class="aw-performance-period">
               <button class="aw-grid-button" type="button" :disabled="period <= start" :aria-label="monthly ? '上个月' : '前一天'" @click="period = shiftPeriod(period, -1)"><ChevronLeft :size="16" /></button>
               <input :type="monthly ? 'month' : 'date'" lang="zh-CN" :value="period" :min="start" :max="end" :aria-label="monthly ? '查看结算月' : '查看日期'" @change="selectPeriod" />
               <button class="aw-grid-button" type="button" :disabled="period >= end" :aria-label="monthly ? '下个月' : '后一天'" @click="period = shiftPeriod(period, 1)"><ChevronRight :size="16" /></button>
@@ -146,6 +152,9 @@ onMounted(load)
             <div v-if="tab === 'ranking'" class="aw-performance-switch" role="group" aria-label="排名指标">
               <button type="button" :aria-pressed="dailyMetric === 'page_count'" @click="dailyMetric = 'page_count'">作图量</button>
               <button type="button" :aria-pressed="dailyMetric === 'work_index'" @click="dailyMetric = 'work_index'">作图指数</button>
+            </div>
+            <div v-if="tab === 'range'" class="aw-performance-switch" role="group" aria-label="区间排名指标">
+              <button v-for="key in rangeMetrics(canViewPay)" :key="key" type="button" :aria-pressed="rangeMetric === key" @click="rangeMetric = key">{{ metricLabels[key] }}</button>
             </div>
             <div v-if="tab === 'groups'" class="aw-performance-switch" role="group" aria-label="岗位统计周期">
               <button type="button" :aria-pressed="!groupByMonth" @click="groupByMonth = false">按日</button>
@@ -159,11 +168,12 @@ onMounted(load)
               <dd>{{ item.value }}<small v-if="item.unit">{{ item.unit }}</small></dd>
             </div>
           </dl>
-          <p v-if="tab === 'pay'" class="aw-copy">计件额包含日常和补录作品毛额，按难度分类汇总，不计质检扣款、福利和调整。</p>
+          <p v-if="showAmount" class="aw-copy">计件额包含日常和补录作品毛额，不计质检扣款、福利和调整。</p>
           <RankingPanel
             v-if="tab === 'ranking' || (tab === 'pay' && canViewPay)" :periods="periods" :period="period"
             :metric="tab === 'pay' ? 'gross_amount' : dailyMetric" :categories="data.difficulty_classes" :start="start" :end="end"
           />
+          <RangeRankingPanel v-else-if="tab === 'range'" :totals="data.range_totals" :metric="rangeMetric" :can-view-pay="canViewPay" />
           <GroupPanel v-else-if="tab === 'groups'" :current="current" :previous="previous" :monthly="monthly" />
           <AbilityPanel v-else-if="tab === 'ability'" :rows="current" :threshold="data.a_coefficient" />
         </section>

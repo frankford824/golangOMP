@@ -19620,12 +19620,14 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Get daily production and monthly performance by worker
+         * Get daily, date-range and monthly performance by worker
          * @description Active workbench membership and either asset.manage or asset_workbench.settlement.manage are required.
          *     Daily rows follow Shanghai submission dates and supplement target dates, falling back to supplement creation dates.
-         *     Monthly rows cover entire settlement months touched by the range. Each series includes one preceding period
-         *     for comparisons. Empty periods have no rows. Only settlement administrators receive monthly gross piecework
-         *     amounts, including approved supplements before deductions, welfare and adjustments.
+         *     Monthly rows cover entire settlement months touched by the range. Daily and monthly series each include
+         *     one preceding period for comparisons. Range totals include one row per worker with work on the selected
+         *     dates (inclusive), using the daily calendar without comparison dates. Empty periods have no rows.
+         *     Only settlement administrators receive range and monthly gross piecework amounts, including approved
+         *     supplements before deductions, welfare and adjustments.
          */
         get: {
             parameters: {
@@ -19639,7 +19641,7 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Aggregated daily and monthly production rows */
+                /** @description Aggregated daily, date-range and monthly production rows */
                 200: {
                     headers: {
                         [name: string]: unknown;
@@ -19655,7 +19657,7 @@ export interface paths {
                                 a_coefficient: number;
                                 difficulty_classes: string[];
                                 daily: {
-                                    /** @description YYYY-MM-DD for daily rows or YYYY-MM for monthly rows. */
+                                    /** @description YYYY-MM-DD for daily rows or YYYY-MM for monthly rows or YYYY-MM-DD/YYYY-MM-DD for range totals. */
                                     period: string;
                                     /** Format: int64 */
                                     payee_user_id: number;
@@ -19670,7 +19672,30 @@ export interface paths {
                                     work_index: number;
                                     /** @description Sum for works at or above the current A coefficient. */
                                     advanced_index: number;
-                                    /** @description Matched quality errors for the settlement month. Zero on daily rows. */
+                                    /** @description Matched quality errors for the settlement month. Zero on daily and range rows. */
+                                    error_count: number;
+                                    gross_amount?: number;
+                                    category_amount?: {
+                                        [key: string]: number;
+                                    };
+                                }[];
+                                range_totals: {
+                                    /** @description YYYY-MM-DD for daily rows or YYYY-MM for monthly rows or YYYY-MM-DD/YYYY-MM-DD for range totals. */
+                                    period: string;
+                                    /** Format: int64 */
+                                    payee_user_id: number;
+                                    name: string;
+                                    /** @description Employee number or the maintained personnel number or user ID. */
+                                    employee_no: string;
+                                    worker_type: string;
+                                    job_grade: string;
+                                    item_count: number;
+                                    page_count: number;
+                                    /** @description Sum of difficulty coefficients across counted works. */
+                                    work_index: number;
+                                    /** @description Sum for works at or above the current A coefficient. */
+                                    advanced_index: number;
+                                    /** @description Matched quality errors for the settlement month. Zero on daily and range rows. */
                                     error_count: number;
                                     gross_amount?: number;
                                     category_amount?: {
@@ -19678,7 +19703,7 @@ export interface paths {
                                     };
                                 }[];
                                 monthly: {
-                                    /** @description YYYY-MM-DD for daily rows or YYYY-MM for monthly rows. */
+                                    /** @description YYYY-MM-DD for daily rows or YYYY-MM for monthly rows or YYYY-MM-DD/YYYY-MM-DD for range totals. */
                                     period: string;
                                     /** Format: int64 */
                                     payee_user_id: number;
@@ -19693,7 +19718,7 @@ export interface paths {
                                     work_index: number;
                                     /** @description Sum for works at or above the current A coefficient. */
                                     advanced_index: number;
-                                    /** @description Matched quality errors for the settlement month. Zero on daily rows. */
+                                    /** @description Matched quality errors for the settlement month. Zero on daily and range rows. */
                                     error_count: number;
                                     gross_amount?: number;
                                     category_amount?: {

@@ -2,7 +2,7 @@ import type { PerformanceDashboard } from '@aw/shared/api/assetWorkbenchApi'
 import { downloadBlob } from '@aw/features/export/settlementExport'
 import { reportDifficultyLabel } from '@aw/features/settlement/reportMetrics'
 import {
-  compareGroups, groupPeriods, metricLabels, rankPeople, rangePeriods, shiftPeriod, workerGroup, workerLabels,
+  compareGroups, groupPeriods, metricLabels, rankPeople, rangeMetrics, rangePeriods, rankRange, shiftPeriod, workerGroup, workerLabels,
   type Comparison, type RankingMetric,
 } from './metrics'
 
@@ -11,25 +11,40 @@ function growth({ value, previous }: Comparison) {
   return (value - previous) / previous
 }
 
-export async function exportPerformance(data: PerformanceDashboard, canViewPay: boolean) {
+export async function exportPerformance(data: PerformanceDashboard, canViewPay: boolean, rangeSort?: RankingMetric) {
   const { Workbook } = await import('exceljs')
   const workbook = new Workbook()
   const days = groupPeriods(data.daily)
   const months = groupPeriods(data.monthly)
   const dayKeys = rangePeriods(days, data.date_from, data.date_to)
   const monthKeys = rangePeriods(months, data.date_from.slice(0, 7), data.date_to.slice(0, 7))
+  const showPay = canViewPay && data.can_view_pay
 
   function worksheet(name: string, headers: string[]) {
     const sheet = workbook.addWorksheet(name)
     sheet.columns = headers.map(header => ({
       header,
       width: Math.max(15, header.length * 2 + 4),
-      style: { numFmt: /环比|占比/.test(header) ? '0.00%' : 'General' },
+      style: { numFmt: /环比|占比/.test(header) ? '0.00%' : header === '总计件额' ? '#,##0.00' : 'General' },
     }))
     sheet.getRow(1).font = { bold: true }
     sheet.views = [{ state: 'frozen', ySplit: 1, xSplit: 2 }]
     sheet.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: headers.length } }
     return sheet
+  }
+
+  function addRangeRanking() {
+    const metrics = rangeMetrics(showPay)
+    const sheet = worksheet('区间汇总排名', [
+      '开始日期', '结束日期', '姓名', '工号', '岗位',
+      ...metrics.flatMap(key => ['总' + metricLabels[key], metricLabels[key] + '排名']),
+    ])
+    for (const row of rankRange(data.range_totals, rangeSort ?? 'page_count', showPay)) {
+      sheet.addRow([
+        data.date_from, data.date_to, row.name, row.employee, row.job,
+        ...metrics.flatMap(key => [row.scores[key].value, row.scores[key].rank]),
+      ])
+    }
   }
 
   function addRanking(metric: RankingMetric) {
@@ -52,9 +67,10 @@ export async function exportPerformance(data: PerformanceDashboard, canViewPay: 
       }
     }
   }
+  if (rangeSort) addRangeRanking()
   addRanking('page_count')
   addRanking('work_index')
-  if (canViewPay && data.can_view_pay) addRanking('gross_amount')
+  if (showPay) addRanking('gross_amount')
   for (const monthly of [false, true]) {
     const sheet = worksheet(monthly ? '岗位月报' : '岗位日报', [
       monthly ? '结算月' : '日期', '岗位', '作图人数', '作图量', '作图量占比', '作图量环比',
@@ -80,6 +96,7 @@ export async function exportPerformance(data: PerformanceDashboard, canViewPay: 
       ability.addRow([key, row.name, row.employee_no, workerLabels[workerGroup(row)], row.page_count, row.work_index, row.error_count, row.advanced_index])
     }
   }
+  if (!rangeSort) addRangeRanking()
   const buffer = await workbook.xlsx.writeBuffer()
   downloadBlob(new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
     `管理看板_${data.date_from}_${data.date_to}.xlsx`)
