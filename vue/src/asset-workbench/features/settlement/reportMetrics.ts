@@ -1,8 +1,10 @@
-import type { SettlementPayrollRow, SettlementReport } from '@aw/shared/api/assetWorkbenchApi'
+import type { SettlementPayrollRow, SettlementReport, SettlementReportRow } from '@aw/shared/api/assetWorkbenchApi'
 
-// The API stores normal and supplement earnings separately, including on aggregate rows.
-export function pieceworkGross(row: Pick<SettlementPayrollRow, 'gross_amount' | 'supplement_amount'>) {
-  return (Math.round(row.gross_amount * 100) + Math.round(row.supplement_amount * 100)) / 100
+// Only a summary combines the two sources. Payroll lines use their own earnings.
+export function pieceworkGross(row: Pick<SettlementPayrollRow, 'gross_amount' | 'supplement_amount'>, type: SettlementReportRow['row_type']) {
+  const normal = type === 'supplement_piecework' ? 0 : Math.round(row.gross_amount * 100)
+  const supplement = type === 'normal_piecework' ? 0 : Math.round(row.supplement_amount * 100)
+  return (normal + supplement) / 100
 }
 
 export function reportDifficultyKey(difficulty: string, field: string) {

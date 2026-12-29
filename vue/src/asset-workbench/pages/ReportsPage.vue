@@ -238,7 +238,7 @@ function buildGridRows(rows: SettlementReportRow[]): ReportGridRow[] {
   return rows.map((row) => {
     const output: ReportGridRow = {
       ...row,
-      gross_amount: pieceworkGross(row),
+      gross_amount: pieceworkGross(row, row.row_type),
       grid_id: `${row.payee_user_id}-${row.row_type}`,
       row_type: row.row_type,
       created_date_range: settlementReportDateRange(row),
