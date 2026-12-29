@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import WorkbenchDataGrid from '@aw/shared/grid/WorkbenchDataGrid.vue'
 import { formatMoney } from '@aw/shared/format/number'
 import { reportDifficultyLabel } from '@aw/features/settlement/reportMetrics'
+import RankingBars from './RankingBars.vue'
 import { metricLabels, metricValue, rangePeriods, rankingColumns, rankPeople, shiftPeriod, trend, type Comparison, type PeriodRows, type RankingMetric } from './metrics'
 
 const props = defineProps<{
@@ -47,7 +48,6 @@ const table = computed(() => displayed.value.map(row => ({
   key: row.period + ':' + row.id,
 })))
 const leaders = computed(() => ranked.value.filter(row => row.value > 0).slice(0, 10))
-const maximum = computed(() => Math.max(1, ...leaders.value.flatMap(row => [row.value, row.previous])))
 watch(() => [props.period, props.start, props.end], () => { all.value = false })
 </script>
 
@@ -66,20 +66,7 @@ watch(() => [props.period, props.start, props.end], () => { all.value = false })
         <span><i class="aw-previous" />{{ shiftPeriod(period, -1) }}</span>
       </div>
     </header>
-    <div v-if="leaders.length" class="aw-performance-bars" :aria-label="label + '柱状图'" role="list">
-      <div v-for="person in leaders" :key="person.id" class="aw-performance-bar" role="listitem">
-        <span class="aw-performance-rank">{{ person.rank }}</span>
-        <strong :title="person.name + ' · ' + person.employee">{{ person.name }}</strong>
-        <div class="aw-performance-track" :title="'上期 ' + metricValue(metric, person.previous)">
-          <i :style="{ width: (person.value / maximum * 100) + '%' }" />
-          <b v-if="person.previous" :style="{ left: (person.previous / maximum * 100) + '%' }" />
-        </div>
-        <span class="aw-performance-number">{{ metricValue(metric, person.value) }}</span>
-        <span :class="['aw-performance-trend', { 'is-up': person.value > person.previous, 'is-down': person.value < person.previous }]">
-          {{ trend(person) }}
-        </span>
-      </div>
-    </div>
+    <RankingBars v-if="leaders.length" :leaders="leaders" :metric="metric" />
     <p v-else class="aw-async-state">{{ period }} 暂无{{ label }}数据</p>
     <header class="aw-performance-title">
       <h3>{{ monthly ? '月度计件额明细' : '每日排名明细' }}</h3>

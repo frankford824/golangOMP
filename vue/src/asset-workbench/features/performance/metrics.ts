@@ -3,6 +3,7 @@ import { formatInt, formatMoney, formatPercent } from '@aw/shared/format/number'
 import { reportDifficultyLabel } from '@aw/features/settlement/reportMetrics'
 
 export type RankingMetric = 'page_count' | 'work_index' | 'gross_amount'
+export type RankedScore = { value: number; rank: number }
 export type GroupKey = 'fulltime' | 'parttime' | 'unknown'
 export type Comparison = { value: number; previous: number }
 type RankedWorker = Comparison & {
@@ -78,6 +79,40 @@ export function sum(rows: PerformanceRow[], metric: RankingMetric | 'item_count'
   return units / 10000
 }
 
+function workerInfo(person: PerformanceRow) {
+  return {
+    id: person.payee_user_id, name: person.name, employee: person.employee_no,
+    job: [workerLabels[workerGroup(person)], person.job_grade].filter(Boolean).join(' · '),
+  }
+}
+
+function assignRanks<T extends { id: number }>(rows: T[], score: (row: T) => RankedScore) {
+  rows.sort((a, b) => score(b).value - score(a).value || a.id - b.id)
+  let rank = 0
+  rows.forEach((row, index) => {
+    if (!index || score(row).value !== score(rows[index - 1]).value) rank = index + 1
+    score(row).rank = rank
+  })
+}
+
+export function rangeMetrics(canViewPay: boolean): RankingMetric[] {
+  return canViewPay ? ['page_count', 'work_index', 'gross_amount'] : ['page_count', 'work_index']
+}
+
+export function rankRange(totals: PerformanceRow[], sortBy: RankingMetric, canViewPay: boolean) {
+  const metrics = rangeMetrics(canViewPay)
+  const selected = metrics.includes(sortBy) ? sortBy : 'page_count'
+  const people = totals.map(person => ({
+    ...workerInfo(person),
+    scores: Object.fromEntries(metrics.map(key => [key, { value: person[key] ?? 0, rank: 0 }])),
+  }))
+  // Rank each column independently and leave the table sorted by the selected metric.
+  for (const key of [...metrics.filter(key => key !== selected), selected]) {
+    assignRanks(people, row => row.scores[key])
+  }
+  return people.map(row => ({ ...row, ...row.scores[selected] }))
+}
+
 export function rankPeople(periods: PeriodRows, period: string, metric: RankingMetric, categories: string[] = []) {
   const current = new Map((periods.get(period) ?? []).map(row => [row.payee_user_id, row]))
   const last = new Map((periods.get(shiftPeriod(period, -1)) ?? []).map(row => [row.payee_user_id, row]))
@@ -95,18 +130,12 @@ export function rankPeople(periods: PeriodRows, period: string, metric: RankingM
       }
     }
     rows.push({
-      id, period, name: person.name, employee: person.employee_no,
-      job: [workerLabels[workerGroup(person)], person.job_grade].filter(Boolean).join(' · '),
+      ...workerInfo(person), period,
       value: row?.[metric] ?? 0, previous: before?.[metric] ?? 0,
       rank: 0, amounts,
     })
   }
-  rows.sort((a, b) => b.value - a.value || a.id - b.id)
-  let rank = 0
-  rows.forEach((row, index) => {
-    if (!index || row.value !== rows[index - 1].value) rank = index + 1
-    row.rank = rank
-  })
+  assignRanks(rows, row => row)
   return rows
 }
 

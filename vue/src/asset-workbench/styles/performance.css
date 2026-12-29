@@ -197,6 +197,42 @@
   white-space: nowrap;
 }
 
+.aw-root .aw-performance-bar--total {
+  grid-template-columns: 2em minmax(5em, 9em) 1fr minmax(6em, max-content);
+}
+
+.aw-root .aw-performance-range {
+  max-height: 32rem;
+  border: 1px solid var(--aw-hairline);
+  border-radius: var(--aw-radius-md);
+}
+
+.aw-root .aw-performance-range thead { position: sticky; top: 0; }
+.aw-root .aw-performance-range tr > :nth-child(-n+3) { text-align: left; }
+.aw-root .aw-performance-range tbody tr:hover { background: var(--aw-surface-raised); }
+.aw-root .aw-performance-score span { display: none; }
+
+.aw-root .aw-performance-score small {
+  display: inline-block;
+  margin-left: var(--aw-space-2);
+  min-width: 5em;
+  text-align: center;
+  color: var(--aw-ink-2);
+  font-size: var(--aw-font-size-xs);
+}
+
+.aw-root .aw-performance-score.is-selected,
+.aw-root .aw-performance-score.is-selected small {
+  color: var(--aw-accent-hover);
+  font-weight: var(--aw-weight-strong);
+}
+
+.aw-root .aw-performance-score.is-selected small {
+  border-radius: var(--aw-radius-sm);
+  background: var(--aw-surface-muted);
+  padding: var(--aw-space-1);
+}
+
 .aw-root .aw-performance-rank {
   text-align: center;
   color: var(--aw-ink-muted);
@@ -338,7 +374,8 @@
 @media (max-width: 640px) {
   .aw-root .aw-performance .aw-page-bar__copy { display: none; }
   .aw-root .aw-performance-surface { padding: var(--aw-space-3); }
-  .aw-root .aw-performance-tabs { gap: var(--aw-space-3); }
+  .aw-root .aw-performance-tabs { gap: var(--aw-space-2); justify-content: space-between; }
+  .aw-root .aw-performance .aw-performance-tabs button { font-size: var(--aw-font-size-xs); }
   .aw-root .aw-performance-tabs svg { display: none; }
   .aw-root .aw-performance .aw-performance-dates { width: 100%; }
   .aw-root .aw-performance-dates input { flex: 1 1 0; min-width: 0; padding: var(--aw-space-1); }
@@ -349,6 +386,22 @@
     padding-bottom: var(--aw-space-3);
   }
   .aw-root .aw-performance-track { grid-row: 2; grid-column: 2 / -1; }
+  .aw-root .aw-performance-bar--total { grid-template-columns: 1.3em 1fr auto; }
+  .aw-root .aw-performance-range { max-height: none; }
+  .aw-root .aw-performance-range thead { display: none; }
+  .aw-root .aw-performance-range :is(table, tbody) { display: block; }
+  .aw-root .aw-performance-range tr {
+    display: grid;
+    grid-template-columns: 1fr auto auto;
+    gap: var(--aw-space-2);
+    padding: var(--aw-space-3);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .aw-root .aw-performance-range tr + tr { border-top: 1px solid var(--aw-hairline); }
+  .aw-root .aw-performance-range tr :is(th, td) { padding: 0; border: 0; }
+  .aw-root .aw-performance-range .aw-performance-score { grid-column: 1 / -1; }
+  .aw-root .aw-performance-score span { display: inline; float: left; color: var(--aw-ink-2); }
   .aw-root .aw-performance-donuts { grid-template-columns: minmax(0, 1fr); }
   .aw-root .aw-performance-donuts .aw-performance-pie { gap: var(--aw-space-2); }
 }

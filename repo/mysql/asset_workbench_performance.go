@@ -11,21 +11,22 @@ import (
 
 // Use a single read snapshot for both calendars. An approved supplement may be
 // credited to a different settlement month than its original work date.
-// Materialize the supplement join so MySQL can index the batch/source pair.
+// Match booked amounts by active batch and source, even for work booked outside
+// the requested months. Only materialize supplement lines so MySQL can index
+// the batch/source pair. Normal work already has a submission_item_id index.
 // Inlining it scans all supplement ledger lines for every approved work.
 func (r *assetWorkbenchRepo) ReadPerformanceFacts(ctx context.Context, from, until time.Time, firstMonth, lastMonth string) ([]repo.AssetWorkbenchPerformanceFact, error) {
 	rows, err := r.db.db.QueryContext(ctx, `
-		WITH booked AS (
-			SELECT l.batch_id, l.item_type, l.source_ref_id, l.submission_item_id, l.amount
+		WITH booked_supplements AS (
+			SELECT l.batch_id, l.source_ref_id, l.amount
 			FROM asset_workbench_settlement_items l
 			JOIN asset_workbench_settlement_batches b ON b.id = l.batch_id
-			WHERE b.status IN (?, ?) AND l.business_month BETWEEN ? AND ?
-			  AND l.item_type IN (?, ?)
+			WHERE b.status IN (?, ?) AND l.item_type = ?
 		), activity AS (
 			SELECT i.payee_user_id, i.business_month, i.submitted_at AS work_time, '' AS work_date,
 				i.difficulty_class, i.page_count, COALESCE(g.amount, i.gross_amount) AS gross, 0 AS errors
 			FROM asset_workbench_submission_items i
-			LEFT JOIN booked g ON g.batch_id = i.current_settlement_batch_id
+			LEFT JOIN asset_workbench_settlement_items g ON g.batch_id = i.current_settlement_batch_id
 				AND g.item_type = ? AND g.submission_item_id = i.id
 			WHERE i.entry_kind = ? AND i.qc_status <> ? AND i.voided_at IS NULL
 			  AND ((i.pricing_status = ? AND i.qc_status IN (?, ?) AND i.settlement_status = ?
@@ -37,7 +38,7 @@ func (r *assetWorkbenchRepo) ReadPerformanceFacts(ctx context.Context, from, unt
 			SELECT /*+ NO_MERGE(g) */ s.payee_user_id, s.business_month, s.created_at, COALESCE(CAST(s.supplement_date AS CHAR), ''),
 				s.difficulty_class, s.page_count, COALESCE(g.amount, s.gross_amount), 0
 			FROM asset_workbench_settlement_supplements s
-			LEFT JOIN booked g ON g.batch_id = s.linked_batch_id AND g.item_type = ? AND g.source_ref_id = s.id
+			LEFT JOIN booked_supplements g ON g.batch_id = s.linked_batch_id AND g.source_ref_id = s.id
 			WHERE s.status IN (?, ?, ?)
 			  AND (s.business_month BETWEEN ? AND ? OR (s.supplement_date >= ? AND s.supplement_date < ?)
 				OR (s.supplement_date IS NULL AND s.created_at >= ? AND s.created_at < ?))
@@ -55,13 +56,12 @@ func (r *assetWorkbenchRepo) ReadPerformanceFacts(ctx context.Context, from, unt
 		FROM activity a
 		JOIN users u ON u.id = a.payee_user_id
 		LEFT JOIN asset_workbench_profiles p ON p.user_id = a.payee_user_id`,
-		domain.AssetWorkbenchBatchStatusGenerated, domain.AssetWorkbenchBatchStatusConfirmed, firstMonth, lastMonth,
-		domain.AssetWorkbenchItemTypeGrossPiecework, domain.AssetWorkbenchItemTypeSupplement,
+		domain.AssetWorkbenchBatchStatusGenerated, domain.AssetWorkbenchBatchStatusConfirmed, domain.AssetWorkbenchItemTypeSupplement,
 		domain.AssetWorkbenchItemTypeGrossPiecework, domain.AssetWorkbenchSubmissionEntryKindNormal, domain.AssetWorkbenchSubmissionStatusVoided,
 		domain.AssetWorkbenchPricingStatusPriced, domain.AssetWorkbenchSubmissionStatusSubmitted, domain.AssetWorkbenchSubmissionStatusChecked,
 		domain.AssetWorkbenchSettlementStatusUnsettled, domain.AssetWorkbenchBatchStatusGenerated, domain.AssetWorkbenchBatchStatusConfirmed,
 		firstMonth, lastMonth, from, until,
-		domain.AssetWorkbenchItemTypeSupplement, domain.AssetWorkbenchSupplementStatusApproved, domain.AssetWorkbenchSupplementStatusInBatch,
+		domain.AssetWorkbenchSupplementStatusApproved, domain.AssetWorkbenchSupplementStatusInBatch,
 		domain.AssetWorkbenchSupplementStatusSettled, firstMonth, lastMonth, from.Format(time.DateOnly), until.Format(time.DateOnly), from, until,
 		firstMonth, lastMonth, domain.AssetWorkbenchErrorMatchStatusMatched, domain.AssetWorkbenchSubmissionEntryKindNormal, domain.AssetWorkbenchSubmissionStatusVoided)
 	if err != nil {

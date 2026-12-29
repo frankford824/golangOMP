@@ -17,6 +17,7 @@ type PerformanceDashboard struct {
 	ACoefficient      float64          `json:"a_coefficient"`
 	DifficultyClasses []string         `json:"difficulty_classes"`
 	Daily             []PerformanceRow `json:"daily"`
+	RangeTotals       []PerformanceRow `json:"range_totals"`
 	Monthly           []PerformanceRow `json:"monthly"`
 }
 
@@ -69,7 +70,8 @@ func (s *Service) PerformanceDashboard(ctx context.Context, actor domain.Request
 		return defaultDifficultyCoefficient(class)
 	}
 	result := &PerformanceDashboard{DateFrom: start, DateTo: end, CanViewPay: canViewPay, ACoefficient: coefficient("A")}
-	daily, monthly := performanceBuckets{}, performanceBuckets{}
+	daily, totals, monthly := performanceBuckets{}, performanceBuckets{}, performanceBuckets{}
+	rangePeriod := start + "/" + end
 	firstDate := firstDay.Format(time.DateOnly)
 	for _, fact := range facts {
 		inMonth := fact.BusinessMonth >= firstMonth && fact.BusinessMonth <= lastMonth
@@ -88,19 +90,26 @@ func (s *Service) PerformanceDashboard(ctx context.Context, actor domain.Request
 		if day >= firstDate && day <= end {
 			daily.person(day, fact).addWork(fact.PageCount, weight, result.ACoefficient)
 		}
+		// Aggregate original units once per worker, excluding the comparison day.
+		// A supplement's settlement month can be outside its work-date range.
+		if day >= start && day <= end {
+			row := totals.person(rangePeriod, fact)
+			row.addWork(fact.PageCount, weight, result.ACoefficient)
+			if canViewPay {
+				row.addAmount(class, fact.AmountUnits)
+			}
+		}
 		if inMonth {
 			classes[class] = struct{}{}
 			row := monthly.person(fact.BusinessMonth, fact)
 			row.addWork(fact.PageCount, weight, result.ACoefficient)
 			if canViewPay {
-				if row.categoryUnits == nil {
-					row.categoryUnits = make(map[string]int64)
-				}
-				row.categoryUnits[class] += fact.AmountUnits
+				row.addAmount(class, fact.AmountUnits)
 			}
 		}
 	}
 	result.Daily = daily.rows()
+	result.RangeTotals = totals.rows()
 	result.Monthly = monthly.rows()
 	result.DifficultyClasses = settlementReportDifficultyClasses(classes, ranks)
 	return result, nil
@@ -141,6 +150,19 @@ func (b *performanceBucket) addWork(pages int, coefficient, threshold float64) {
 	}
 }
 
+func (b *performanceBucket) addAmount(class string, units int64) {
+	if b.categoryUnits == nil {
+		b.categoryUnits = make(map[string]int64)
+	}
+	b.categoryUnits[class] += units
+}
+
+// One cent is 100 ledger units. Round directly to cents so an exact half
+// cent (e.g. 1.0050 yuan) isn't lost in an intermediate conversion to yuan.
+func performanceMoney(units int64) float64 {
+	return math.Round(float64(units)/100) / 100
+}
+
 func (b performanceBuckets) rows() []PerformanceRow {
 	rows := make([]PerformanceRow, 0, len(b))
 	for _, bucket := range b {
@@ -151,10 +173,10 @@ func (b performanceBuckets) rows() []PerformanceRow {
 			row.CategoryAmount = make(map[string]float64, len(bucket.categoryUnits))
 			var total int64
 			for class, units := range bucket.categoryUnits {
-				row.CategoryAmount[class] = incomeMoney(float64(units) / 10000)
+				row.CategoryAmount[class] = performanceMoney(units)
 				total += units
 			}
-			gross := incomeMoney(float64(total) / 10000)
+			gross := performanceMoney(total)
 			row.GrossAmount = &gross
 		}
 		rows = append(rows, row)

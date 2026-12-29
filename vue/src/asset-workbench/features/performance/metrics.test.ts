@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { PerformanceRow } from '@aw/shared/api/assetWorkbenchApi'
-import { abilityAverage, compareGroups, groupPeriods, rangePeriods, rankPeople, shiftPeriod, trend } from './metrics'
+import { abilityAverage, compareGroups, groupPeriods, rangePeriods, rankPeople, rankRange, shiftPeriod, trend } from './metrics'
 
 function worker(id: number, period: string, pages: number, score: number, group = 'fulltime'): PerformanceRow {
   return {
@@ -10,6 +10,22 @@ function worker(id: number, period: string, pages: number, score: number, group 
 }
 
 describe('performance comparisons', () => {
+  it('ranks each range metric independently with stable ties and no pay-based ordering for managers', () => {
+    const totals = [
+      { ...worker(3, '2026-01-30/2026-02-01', 4, 10), gross_amount: 20.01 },
+      { ...worker(1, '2026-01-30/2026-02-01', 4, 5), gross_amount: 0 },
+      { ...worker(2, '2026-01-30/2026-02-01', 2, 5), gross_amount: 20.02 },
+    ]
+    const rows = rankRange(totals, 'gross_amount', true)
+    expect(rows.map(row => [row.id, row.value, row.rank, row.scores.page_count.rank, row.scores.work_index.rank]))
+      .toEqual([[2, 20.02, 1, 3, 2], [3, 20.01, 2, 1, 1], [1, 0, 3, 1, 2]])
+    expect(rankRange(totals, 'work_index', true).map(row => row.id)).toEqual([3, 1, 2])
+    const limited = rankRange(totals, 'gross_amount', false)
+    expect(limited.map(row => [row.id, row.value, row.rank])).toEqual([[1, 4, 1], [3, 4, 1], [2, 2, 3]])
+    expect(JSON.stringify(limited)).not.toContain('gross_amount')
+    expect(rankRange([], 'page_count', false)).toEqual([])
+  })
+
   it('uses the preceding calendar day, includes falls to zero, and respects the filter', () => {
     const days = groupPeriods([
       worker(1, '2024-02-29', 6, 4), worker(2, '2024-02-29', 5, 2),
