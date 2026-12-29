@@ -135,7 +135,7 @@
 
     <!-- 页脚:日期 + 接单 -->
     <div class="tc-footer">
-      <span class="tc-time">创建时间 <b>{{ formatTaskRecordDateBeijing(task.createdAt) || '—' }}</b></span>
+      <span class="tc-time">创建时间 <b>{{ formatDateBeijing(task.createdAt) || '—' }}</b></span>
       <span class="tc-time">更新 <b>{{ formatTaskRecordDateBeijing(task.updatedAt) || '—' }}</b></span>
       <span class="tc-time" :class="{ 'tc-time--overdue': overdue }">
         截止 <b>{{ dueText }}</b><template v-if="overdue"> · 已逾期</template>
@@ -161,7 +161,7 @@ import { oaEnabled } from '@/oa/access'
 import { Copy } from 'lucide-vue-next'
 import { computed } from 'vue'
 import type { Task } from '@/domain/types/task'
-import { formatTaskRecordDateBeijing } from '@/utils/date'
+import { formatDateBeijing, formatTaskRecordDateBeijing } from '@/utils/date'
 import TaskParticipation from './TaskParticipation.vue'
 import TaskStatusTag from './TaskStatusTag.vue'
 import TaskTypeBadge from './TaskTypeBadge.vue'

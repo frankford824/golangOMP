@@ -17,7 +17,7 @@ function mountCard(priority: Task['priority'], router?: ReturnType<typeof create
       task: {
         id: '42',
         taskNo: 'RW-TEST-001',
-        createdAt: '2026-07-28T08:05:25Z',
+        createdAt: '2026-07-28T00:05:25Z',
         updatedAt: '2026-07-29T22:57:00Z',
         priority,
         status: 'PendingAssign',
@@ -105,6 +105,16 @@ describe('TaskCard', () => {
     expect(wrapper.get('.tc-meta').text()).toContain('创建人')
     expect(wrapper.findAll('.tc-time').map(el => el.text().replace(/-/g, '/'))).toEqual([
       '创建时间 2026/07/28 08:05', '更新 2026/07/29 22:57', '截止 2026/07/31 20:00',
+    ])
+  })
+
+  it('converts the UTC creation clock across midnight but preserves the business event clock', async () => {
+    const wrapper = mountCard('normal')
+    await wrapper.setProps({ task: {
+      ...wrapper.props('task'), createdAt: '2026-07-28T16:05:25+08:00', updatedAt: '2026-07-29T00:06:00+08:00',
+    } })
+    expect(wrapper.findAll('.tc-time').slice(0, 2).map(el => el.text().replace(/-/g, '/'))).toEqual([
+      '创建时间 2026/07/29 00:05', '更新 2026/07/29 00:06',
     ])
   })
 

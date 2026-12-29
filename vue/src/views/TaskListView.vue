@@ -741,6 +741,7 @@ import {
   formatTaskRecordDateBeijing,
   formatDateBeijing,
   formatTaskDueAtDisplay,
+  taskCreatedDateBoundary,
   isOverdueByTimestamp as checkOverdue,
 } from '@/utils/date'
 import { getTaskOwnershipDisplay } from '@/domain/task-ownership'
@@ -1379,8 +1380,8 @@ function buildListParams(opt?: { page?: number; append?: boolean }, preview?: { 
     params.task_type = 'original_product_development,new_product_development'
   }
   if (f.priority) params.priority = f.priority
-  if (f.dateFrom) params.date_from = f.dateFrom
-  if (f.dateTo) params.date_to = f.dateTo
+  if (f.dateFrom) params.date_from = taskCreatedDateBoundary(f.dateFrom, 'from')
+  if (f.dateTo) params.date_to = taskCreatedDateBoundary(f.dateTo, 'to')
   if (f.taskCategory === 'normal' || f.taskCategory === 'customization') {
     params.business_lane = f.taskCategory
   }
