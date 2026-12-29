@@ -1756,6 +1756,20 @@ func (h *AssetWorkbenchHandler) SaveQualityActualDeduction(c *gin.Context) {
 	respondOK(c, qualityActualDeductionSavedResponse{PayeeUserID: req.PayeeUserID, BusinessMonth: req.BusinessMonth})
 }
 
+func (h *AssetWorkbenchHandler) PerformanceDashboard(c *gin.Context) {
+	actor, ok := h.sessionActor(c)
+	if !ok {
+		return
+	}
+	var result *assetworkbench.PerformanceDashboard
+	result, appErr := h.svc.PerformanceDashboard(c.Request.Context(), actor, c.Query("date_from"), c.Query("date_to"))
+	if appErr != nil {
+		respondError(c, appErr)
+		return
+	}
+	respondOK(c, result)
+}
+
 func (h *AssetWorkbenchHandler) SettlementReport(c *gin.Context) {
 	actor, ok := h.sessionActor(c)
 	if !ok {

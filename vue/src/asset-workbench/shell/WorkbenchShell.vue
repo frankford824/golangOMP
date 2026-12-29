@@ -282,7 +282,7 @@ watch(commandQuery, () => {
         </div>
       </header>
 
-      <main class="aw-shell__content" :class="{ 'aw-shell__content--wide': ['/drive', '/upload-overview', '/settlement', '/reports'].includes(route.path) }">
+      <main class="aw-shell__content" :class="{ 'aw-shell__content--wide': ['/drive', '/upload-overview', '/settlement', '/reports', '/performance'].includes(route.path) }">
         <div v-if="error" class="aw-inline-alert">{{ error }}</div>
         <div v-else-if="loading && !bootstrap" class="aw-inline-alert">正在进入工作台</div>
         <RouterView v-slot="{ Component, route: activeRoute }">

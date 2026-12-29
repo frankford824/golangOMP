@@ -29,6 +29,14 @@ function bootstrap(overrides: Partial<AssetWorkbenchBootstrap>): AssetWorkbenchB
 }
 
 describe('asset workbench access rules', () => {
+  it('exposes the performance dashboard only to management and settlement accounts', () => {
+    for (const capability of ['asset.workbench.manage', 'asset.workbench.settlement']) {
+      expect(canAccessPath(bootstrap({ is_admin: true, capabilities: [capability] }), '/performance')).toBe(true)
+      expect(canAccessPath(bootstrap({ is_admin: false, capabilities: [capability] }), '/performance')).toBe(false)
+    }
+    expect(canAccessPath(bootstrap({ is_admin: true, capabilities: ['asset.workbench.profile.manage'] }), '/performance')).toBe(false)
+  })
+
   it('keeps simple user routes available to non-admin accounts', () => {
     const user = bootstrap({ is_admin: false, capabilities: ['asset.workbench.submit', 'asset.workbench.material.download'] })
 

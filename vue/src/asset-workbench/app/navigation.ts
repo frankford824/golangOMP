@@ -47,6 +47,7 @@ export interface WorkbenchCommandItem {
 
 const DAILY_NAV_DEFS: Array<{ path: string; icon: Component; requires?: readonly string[]; hub?: 'settlement' }> = [
   { path: '/', icon: LayoutDashboard },
+  { path: '/performance', icon: BarChart3, requires: assetWorkbenchRouteAccess['/performance'].requiresAnyCapability },
   { path: '/upload', icon: FileUp, requires: assetWorkbenchRouteAccess['/upload'].requiresAnyCapability ?? [] },
   { path: '/drive', icon: HardDrive, requires: assetWorkbenchRouteAccess['/drive'].requiresAnyCapability ?? [] },
   { path: '/upload-overview', icon: ScrollText, requires: assetWorkbenchRouteAccess['/upload-overview'].requiresAnyCapability ?? [] },

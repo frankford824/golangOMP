@@ -19612,6 +19612,129 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/asset-workbench/performance-dashboard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get daily production and monthly performance by worker
+         * @description Active workbench membership and either asset.manage or asset_workbench.settlement.manage are required.
+         *     Daily rows follow Shanghai submission dates and supplement target dates, falling back to supplement creation dates.
+         *     Monthly rows cover entire settlement months touched by the range. Each series includes one preceding period
+         *     for comparisons. Empty periods have no rows. Only settlement administrators receive monthly gross piecework
+         *     amounts, including approved supplements before deductions, welfare and adjustments.
+         */
+        get: {
+            parameters: {
+                query: {
+                    date_from: string;
+                    date_to: string;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Aggregated daily and monthly production rows */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            data?: {
+                                /** Format: date */
+                                date_from: string;
+                                /** Format: date */
+                                date_to: string;
+                                can_view_pay: boolean;
+                                a_coefficient: number;
+                                difficulty_classes: string[];
+                                daily: {
+                                    /** @description YYYY-MM-DD for daily rows or YYYY-MM for monthly rows. */
+                                    period: string;
+                                    /** Format: int64 */
+                                    payee_user_id: number;
+                                    name: string;
+                                    /** @description Employee number or the maintained personnel number or user ID. */
+                                    employee_no: string;
+                                    worker_type: string;
+                                    job_grade: string;
+                                    item_count: number;
+                                    page_count: number;
+                                    /** @description Sum of difficulty coefficients across counted works. */
+                                    work_index: number;
+                                    /** @description Sum for works at or above the current A coefficient. */
+                                    advanced_index: number;
+                                    /** @description Matched quality errors for the settlement month. Zero on daily rows. */
+                                    error_count: number;
+                                    gross_amount?: number;
+                                    category_amount?: {
+                                        [key: string]: number;
+                                    };
+                                }[];
+                                monthly: {
+                                    /** @description YYYY-MM-DD for daily rows or YYYY-MM for monthly rows. */
+                                    period: string;
+                                    /** Format: int64 */
+                                    payee_user_id: number;
+                                    name: string;
+                                    /** @description Employee number or the maintained personnel number or user ID. */
+                                    employee_no: string;
+                                    worker_type: string;
+                                    job_grade: string;
+                                    item_count: number;
+                                    page_count: number;
+                                    /** @description Sum of difficulty coefficients across counted works. */
+                                    work_index: number;
+                                    /** @description Sum for works at or above the current A coefficient. */
+                                    advanced_index: number;
+                                    /** @description Matched quality errors for the settlement month. Zero on daily rows. */
+                                    error_count: number;
+                                    gross_amount?: number;
+                                    category_amount?: {
+                                        [key: string]: number;
+                                    };
+                                }[];
+                            };
+                        };
+                    };
+                };
+                /** @description Invalid or future date range */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Unauthenticated */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Forbidden */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/asset-workbench/settlement/report": {
         parameters: {
             query?: never;

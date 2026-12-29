@@ -2,6 +2,7 @@ import http from '@/services/http'
 import { lanMediaEnabled, resolveMediaAccess, resolveMediaPreview, type MediaDeliveryInfo } from '@/services/mediaDelivery'
 import type { WorkbenchResourceDownloadManifest, WorkbenchResourceGroup } from '@aw/shared/resource-groups/types'
 import type { BackendUser } from '@/services/apiTypes'
+import type { paths } from '@/services/v1Types/__generated__'
 import { withUploadRateLimit } from './uploadRateLimit'
 
 interface ApiEnvelope<T> {
@@ -446,6 +447,10 @@ export interface SettlementReportRow {
   month_amount_share: number
   difficulty_metrics: SettlementReportDifficultyMetric[]
 }
+
+type PerformanceResponse = paths['/v1/asset-workbench/performance-dashboard']['get']['responses'][200]['content']['application/json']
+export type PerformanceDashboard = NonNullable<PerformanceResponse['data']>
+export type PerformanceRow = PerformanceDashboard['daily'][number]
 
 export interface SettlementReport {
   difficulty_coefficients: Record<string, number>
@@ -1782,6 +1787,14 @@ export const assetWorkbenchApi = {
       quality_actual_deduction_amount: amount,
       payroll_row_type: rowType,
     })
+  },
+
+  async performanceDashboard(from: string, to: string, signal?: AbortSignal): Promise<PerformanceDashboard> {
+    const res = await http.get<ApiEnvelope<PerformanceDashboard>>('/v1/asset-workbench/performance-dashboard', {
+      params: { date_from: from, date_to: to },
+      signal,
+    })
+    return unwrap(res.data)
   },
 
   async settlementReport(businessMonth: string, signal?: AbortSignal): Promise<SettlementReport> {

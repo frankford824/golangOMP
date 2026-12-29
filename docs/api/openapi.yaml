@@ -19338,6 +19338,65 @@ paths:
         '400': { description: Invalid payee_user_id }
         '401': { description: Unauthenticated }
         '403': { description: Forbidden }
+  /v1/asset-workbench/performance-dashboard:
+    get:
+      summary: Get daily production and monthly performance by worker
+      description: |
+        Active workbench membership and either asset.manage or asset_workbench.settlement.manage are required.
+        Daily rows follow Shanghai submission dates and supplement target dates, falling back to supplement creation dates.
+        Monthly rows cover entire settlement months touched by the range. Each series includes one preceding period
+        for comparisons. Empty periods have no rows. Only settlement administrators receive monthly gross piecework
+        amounts, including approved supplements before deductions, welfare and adjustments.
+      tags: [AssetWorkbench, ReadyForFrontend]
+      x-api-readiness: ready_for_frontend
+      x-rbac-placeholder:
+        auth_mode: bearer_authenticated
+        required_roles: [AssetManager, AssetSettlement, SuperAdmin]
+      parameters:
+        - { in: query, name: date_from, required: true, schema: { type: string, format: date } }
+        - { in: query, name: date_to, required: true, schema: { type: string, format: date } }
+      responses:
+        '200':
+          description: Aggregated daily and monthly production rows
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required: [date_from, date_to, can_view_pay, a_coefficient, difficulty_classes, daily, monthly]
+                    properties:
+                      date_from: { type: string, format: date }
+                      date_to: { type: string, format: date }
+                      can_view_pay: { type: boolean }
+                      a_coefficient: { type: number }
+                      difficulty_classes: { type: array, items: { type: string } }
+                      daily:
+                        type: array
+                        items: &AssetWorkbenchPerformanceRow
+                          type: object
+                          required: [period, payee_user_id, name, employee_no, worker_type, job_grade, item_count, page_count, work_index, advanced_index, error_count]
+                          properties:
+                            period: { type: string, description: YYYY-MM-DD for daily rows or YYYY-MM for monthly rows. }
+                            payee_user_id: { type: integer, format: int64 }
+                            name: { type: string }
+                            employee_no: { type: string, description: Employee number or the maintained personnel number or user ID. }
+                            worker_type: { type: string }
+                            job_grade: { type: string }
+                            item_count: { type: integer }
+                            page_count: { type: integer }
+                            work_index: { type: number, description: Sum of difficulty coefficients across counted works. }
+                            advanced_index: { type: number, description: Sum for works at or above the current A coefficient. }
+                            error_count: { type: integer, description: Matched quality errors for the settlement month. Zero on daily rows. }
+                            gross_amount: { type: number }
+                            category_amount: { type: object, additionalProperties: { type: number } }
+                      monthly:
+                        type: array
+                        items: *AssetWorkbenchPerformanceRow
+        '400': { description: Invalid or future date range }
+        '401': { description: Unauthenticated }
+        '403': { description: Forbidden }
   /v1/asset-workbench/settlement/report:
     get:
       summary: Get asset workbench settlement report

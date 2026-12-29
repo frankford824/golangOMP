@@ -49,6 +49,12 @@ export const assetWorkbenchRouteAccess = {
     simple: true,
     requiresAnyCapability: ['asset.workbench.submit'],
   },
+  '/performance': {
+    label: '管理看板',
+    subtitle: '作图排名、计件额和岗位表现',
+    aliases: ['每日排名', '作图指数', '月度计件额', '岗位分析', '能力雷达'],
+    requiresAnyCapability: ['asset.workbench.manage', 'asset.workbench.settlement'],
+  },
   '/my-settlement': {
     label: '看收入',
     subtitle: '查看自己的结算明细',
