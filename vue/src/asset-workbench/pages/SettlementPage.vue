@@ -11,6 +11,7 @@ import {
   type ErrorImportRecordRow,
   type SettlementBatchDetail,
   type SettlementBatchRow,
+  type SettlementPayoutIssue,
   type SettlementPayrollRow,
   type SettlementPreview,
   type SettlementSupplementRow,
@@ -39,6 +40,7 @@ import {
 } from '@aw/shared/format/status'
 import WorkbenchDataGrid from '@aw/shared/grid/WorkbenchDataGrid.vue'
 import QualityImportReview from '@aw/features/settlement/QualityImportReview.vue'
+import PayoutIssues from '@aw/features/settlement/PayoutIssues.vue'
 import SpreadsheetWorkbench from '@aw/shared/spreadsheet/SpreadsheetWorkbench.vue'
 import { buildImportReviewSource, workbookReviewRowsToFiles } from '@aw/shared/spreadsheet/excelReview'
 import type {
@@ -49,7 +51,7 @@ import type {
 } from '@aw/shared/spreadsheet/types'
 import AsyncBoundary from '@aw/shared/ui/AsyncBoundary.vue'
 import PersonnelPicker from '@aw/shared/ui/PersonnelPicker.vue'
-import { resolveApiUserMessage } from '@/utils/api-message-zh'
+import { parseApiErrorPayload, resolveApiUserMessage } from '@/utils/api-message-zh'
 
 interface GridColumn {
   key: string
@@ -111,6 +113,7 @@ const errorImportDeleting = ref(false)
 const exporting = ref(false)
 const generatingBatch = ref(false)
 const confirmingBatchId = ref<number | null>(null)
+const payoutWarning = ref<{ batchNo: string; blocked: boolean; people: SettlementPayoutIssue[] } | null>(null)
 const reversingBatchId = ref<number | null>(null)
 const eligibleMonthsLoading = ref(false)
 const entryEligibleMonthsLoading = ref(false)
@@ -340,7 +343,7 @@ const batchGridColumns = computed<GridColumn[]>(() => [
   { key: 'business_month', label: '结算月', width: 108 },
   { key: 'status_label', label: '状态', width: 96 },
   { key: 'net_amount', label: '应发净额', width: 112, align: 'right' },
-  { key: 'actions', label: '动作', width: 180, align: 'center' },
+  { key: 'actions', label: '动作', width: 212, align: 'center' },
 ])
 const batchItemGridColumns = computed<GridColumn[]>(() => [
   { key: 'item_type_label', label: '结算项目', width: 150 },
@@ -462,7 +465,7 @@ function toPayrollGridRow(row: SettlementPayrollRow): PayrollGridRow {
   return {
     ...row,
     ...payrollMetrics(row, monthlyReport.value, monthlyMetricsByRow.value),
-    gross_amount: pieceworkGross(row),
+    gross_amount: pieceworkGross(row, row.row_type),
     actual_net_amount: row.actual_net_amount ?? row.net_amount,
     grid_id: `${row.payee_user_id}-${row.row_type}`,
     row_label: payrollRowLabel(row),
@@ -629,6 +632,7 @@ async function changeSupplementPage(delta: number) {
 }
 
 async function loadSettlement(options: { keepNotice?: boolean } = {}) {
+  payoutWarning.value = null
   error.value = ''
   if (!options.keepNotice) notice.value = ''
   const [data] = await Promise.all([settlementRequest.run(), monthlyReportRequest.run()])
@@ -656,16 +660,22 @@ async function loadSettlement(options: { keepNotice?: boolean } = {}) {
 
 async function generateBatch() {
   if (generatingBatch.value) return
+  const requestedMonth = month.value
+  payoutWarning.value = null
   error.value = ''
   notice.value = ''
   generatingBatch.value = true
   try {
-    const batch = await assetWorkbenchApi.generateSettlementBatch(month.value)
-    notice.value = `已生成批次：${batch.batch_no}`
+    const batch = await assetWorkbenchApi.generateSettlementBatch(requestedMonth)
+    if (requestedMonth !== month.value) return
+    if (!batch.incomplete_payees?.length) notice.value = `已生成批次：${batch.batch_no}`
     activeSettlementSection.value = 'batches'
     await loadSettlement({ keepNotice: true })
+    if (requestedMonth === month.value && batch.incomplete_payees?.length) {
+      payoutWarning.value = { batchNo: batch.batch_no, blocked: false, people: batch.incomplete_payees }
+    }
   } catch (err) {
-    error.value = settlementActionError(err, '生成批次失败，请确认本月是否还有待结算明细。')
+    if (requestedMonth === month.value) error.value = settlementActionError(err, '生成批次失败，请确认本月是否还有待结算明细。')
   } finally {
     generatingBatch.value = false
   }
@@ -673,15 +683,24 @@ async function generateBatch() {
 
 async function confirmBatch(batch: SettlementBatchRow) {
   if (confirmingBatchId.value) return
+  payoutWarning.value = null
   error.value = ''
   notice.value = ''
   confirmingBatchId.value = batch.id
   try {
     await assetWorkbenchApi.confirmSettlementBatch(batch.id)
+    if (batch.business_month !== month.value) return
     notice.value = `已确认批次：${batch.batch_no}`
     await loadSettlement({ keepNotice: true })
   } catch (err) {
-    error.value = settlementActionError(err, '确认批次失败，请检查人员工资资料是否完整。')
+    if (batch.business_month !== month.value) return
+    const { code, details } = parseApiErrorPayload(err)
+    const people = details?.incomplete_payees
+    if (code === 'INVALID_STATE_TRANSITION' && details?.batch_id === batch.id && Array.isArray(people) && people.length) {
+      payoutWarning.value = { batchNo: batch.batch_no, blocked: true, people }
+    } else {
+      error.value = settlementActionError(err, '确认批次失败，请检查人员工资资料是否完整。')
+    }
   } finally {
     confirmingBatchId.value = null
   }
@@ -1255,6 +1274,7 @@ watch([selectedErrorImport, pendingDeleteErrorImport, permissionReview, pendingR
 }, { flush: 'post' })
 
 watch(month, () => {
+  payoutWarning.value = null
   supplementPage.value = 1
 })
 
@@ -1564,7 +1584,12 @@ onMounted(async () => {
           </div>
 
           <p v-if="error" class="aw-inline-alert aw-inline-alert--error" role="alert">{{ error }}</p>
-          <p class="aw-inline-alert aw-inline-alert--info">
+          <PayoutIssues
+            v-if="payoutWarning"
+            v-bind="payoutWarning"
+            :can-edit="session.hasAnyCapability(['asset.workbench.profile.manage'])"
+          />
+          <p v-else class="aw-inline-alert aw-inline-alert--info">
             确认批次前，请确保批次内所有人员都已补全姓名、身份证和支付宝信息。待确认批次可取消后释放作品；已确认批次仅超级管理员可在确认尚未实际发放、且没有工资调整记录时撤销确认。
           </p>
 
@@ -1584,17 +1609,18 @@ onMounted(async () => {
               :row-height="36"
             >
               <template #cell="{ row, column, value }">
-                <div v-if="column.key === 'actions'" class="aw-inline-actions">
+                <div v-if="column.key === 'actions'" class="aw-inline-actions aw-inline-actions--compact">
                   <button class="aw-grid-button" type="button" @click="openBatch(gridRowAsBatch(row))">明细</button>
                   <button
                     v-if="gridRowAsBatch(row).status === 'generated'"
+                    class="aw-grid-button aw-grid-button--strong"
                     type="button"
-                    :disabled="confirmingBatchId === gridRowAsBatch(row).id"
+                    :disabled="confirmingBatchId !== null"
                     @click="confirmBatch(gridRowAsBatch(row))"
                   >
                     {{ confirmingBatchId === gridRowAsBatch(row).id ? '确认中…' : '确认' }}
                   </button>
-                  <button v-if="gridRowAsBatch(row).status === 'generated'" type="button" @click="startCancelBatch(gridRowAsBatch(row))">
+                  <button v-if="gridRowAsBatch(row).status === 'generated'" class="aw-grid-button" type="button" @click="startCancelBatch(gridRowAsBatch(row))">
                     取消
                   </button>
                   <button

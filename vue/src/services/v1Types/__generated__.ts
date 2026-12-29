@@ -19126,6 +19126,191 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/asset-workbench/settlement/batches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Generate a settlement batch with payout profile warnings
+         * @description Incomplete payout information does not prevent generation. Confirmation rechecks current profiles.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        business_month: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description Generated batch with any incomplete payees, ordered by user ID */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            data: {
+                                /** Format: int64 */
+                                id: number;
+                                batch_no: string;
+                                business_month: string;
+                                status: string;
+                                incomplete_payees?: components["schemas"]["AssetWorkbenchPayoutIssue"][];
+                            } & {
+                                [key: string]: unknown;
+                            };
+                        };
+                    };
+                };
+                /** @description Invalid month or no settleable work */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Unauthenticated */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Forbidden */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Settlement state conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/asset-workbench/settlement/batches/{batch_id}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm a generated batch after checking all payout profiles
+         * @description A failed profile check prevents confirmation and returns all affected payees once, ordered by user ID.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    batch_id: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Batch confirmed */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            data?: {
+                                /** @enum {string} */
+                                status?: "ok";
+                            };
+                        };
+                    };
+                };
+                /** @description Invalid batch ID or no payable items */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Unauthenticated */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Forbidden */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Batch not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Batch state conflict or incomplete payout profiles */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            error?: {
+                                code?: string;
+                                message?: string;
+                                trace_id?: string;
+                                details?: {
+                                    /** Format: int64 */
+                                    batch_id?: number;
+                                    /**
+                                     * Format: int64
+                                     * @description First incomplete payee for legacy clients.
+                                     */
+                                    payee_user_id?: number;
+                                    incomplete_payees?: components["schemas"]["AssetWorkbenchPayoutIssue"][];
+                                } & {
+                                    [key: string]: unknown;
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/asset-workbench/settlement/batches/{batch_id}": {
         parameters: {
             query?: never;
@@ -22615,6 +22800,16 @@ export interface components {
     schemas: {
         /** @description Read-only identity label returned for account display. It never grants V8 capabilities; authorization is managed only through `/v1/access/*` assignments and stable organization-ID scopes. */
         IdentityRoleCode: string;
+        /** @description One payee who cannot be confirmed. Only field names are included, never document numbers or payment credentials. */
+        AssetWorkbenchPayoutIssue: {
+            /** Format: int64 */
+            payee_user_id: number;
+            /** @description Maintained personnel number or user ID. */
+            personnel_no: string;
+            /** @description Real name or display name if available. */
+            payee_name?: string;
+            missing_fields: ("real_name" | "id_card" | "alipay_account")[];
+        };
         AssetWorkbenchProfile: {
             /** @description Optional maintained payroll identifier. */
             personnel_no?: string;

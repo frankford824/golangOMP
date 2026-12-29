@@ -99,6 +99,16 @@ describe('asset workbench settlement export', () => {
       .toEqual([0.12, undefined])
   })
 
+  it('keeps each gross column scoped to its row even when both earnings are present', () => {
+    const person = {
+      payee_user_id: 101, business_month: '2026-11', gross_amount: 43.76, supplement_amount: 706.79,
+      item_count: 1, page_count: 1, error_count: 0, deduction_amount: 0, welfare_amount: 0, adjustment_amount: 0,
+    }
+    const normal = { ...person, row_type: 'normal_piecework' as const, net_amount: 43.76 }
+    const supplement = { ...person, row_type: 'supplement_piecework' as const, net_amount: 706.79 }
+    expect(buildSettlementPayrollExportRows([normal, supplement]).map(row => row.grossAmount)).toEqual([43.76, 706.79])
+  })
+
   it('exports normal and supplement gross by row and counts each work and payment once', async () => {
     let output: Blob | undefined
     const capture = vi.spyOn(URL, 'createObjectURL').mockImplementation(blob => {
@@ -134,6 +144,8 @@ describe('asset workbench settlement export', () => {
         difficulty_metrics: [],
       }))
       const totals = { ...rows[0], ...aggregate, row_type: 'total' as const }
+      expect(buildSettlementReportExportRow({ ...totals, row_type: 'normal_piecework' }, []).gross_amount).toBe(43.76)
+      expect(buildSettlementReportExportRow({ ...totals, row_type: 'supplement_piecework' }, []).gross_amount).toBe(706.79)
       await exportSettlementReportWorkbook({ businessMonth: '2026-11', report: {
         business_month: '2026-11', rows, totals, difficulty_classes: [], difficulty_coefficients: {},
         worker_type_average_error_rates: {}, generated_at: '2026-12-01',

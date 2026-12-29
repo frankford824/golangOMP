@@ -885,10 +885,11 @@ type errorRecordImportMatch struct {
 }
 
 type SettlementPreview struct {
-	BusinessMonth string                 `json:"business_month"`
-	Rows          []SettlementPreviewRow `json:"rows"`
-	Totals        SettlementPreviewRow   `json:"totals"`
-	PayrollRows   []SettlementPayrollRow `json:"payroll_rows"`
+	incompletePayees []SettlementPayoutIssue
+	BusinessMonth    string                 `json:"business_month"`
+	Rows             []SettlementPreviewRow `json:"rows"`
+	Totals           SettlementPreviewRow   `json:"totals"`
+	PayrollRows      []SettlementPayrollRow `json:"payroll_rows"`
 }
 
 type SettlementPreviewRow struct {
@@ -4925,7 +4926,7 @@ func (s *Service) SettlementReport(ctx context.Context, actor domain.RequestActo
 	return s.buildSettlementReport(ctx, businessMonth, sources.Items, sources.Errors, sources.Supplements, sources)
 }
 
-func (s *Service) GenerateSettlementBatch(ctx context.Context, actor domain.RequestActor, businessMonth string) (*domain.AssetWorkbenchSettlementBatch, *domain.AppError) {
+func (s *Service) GenerateSettlementBatch(ctx context.Context, actor domain.RequestActor, businessMonth string) (*GeneratedSettlementBatch, *domain.AppError) {
 	if err := s.requireRepo(); err != nil {
 		return nil, err
 	}
@@ -4937,6 +4938,7 @@ func (s *Service) GenerateSettlementBatch(ctx context.Context, actor domain.Requ
 		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "business_month is required.", nil)
 	}
 	var batch *domain.AssetWorkbenchSettlementBatch
+	var issues []SettlementPayoutIssue
 	if err := s.repo.RunSettlementMonthTx(ctx, businessMonth, func(tx repo.Tx) error {
 		errorRecords, err := s.repo.ListErrorRecordsByMonth(ctx, businessMonth)
 		if err != nil {
@@ -4963,6 +4965,7 @@ func (s *Service) GenerateSettlementBatch(ctx context.Context, actor domain.Requ
 		if appErr != nil {
 			return appErr
 		}
+		issues = preview.incompletePayees
 		actualDeductions, err := s.repo.ListQualityActualDeductions(ctx, tx, businessMonth)
 		if err != nil {
 			return err
@@ -5133,7 +5136,8 @@ func (s *Service) GenerateSettlementBatch(ctx context.Context, actor domain.Requ
 		}
 		return nil, domain.NewAppError(domain.ErrCodeInternalError, "Failed to generate settlement batch.", err.Error())
 	}
-	return batch, nil
+	s.fillPayoutIssueNames(ctx, issues)
+	return &GeneratedSettlementBatch{AssetWorkbenchSettlementBatch: batch, IncompletePayees: issues}, nil
 }
 
 func (s *Service) ConfirmSettlementBatch(ctx context.Context, actor domain.RequestActor, batchID int64) *domain.AppError {
@@ -5209,17 +5213,23 @@ func (s *Service) buildPayoutSnapshots(ctx context.Context, items []*domain.Asse
 	if len(payees) == 0 {
 		return nil, domain.NewAppError(domain.ErrCodeInvalidRequest, "Settlement batch has no payable items.", nil)
 	}
-	snapshots := make(map[int64]json.RawMessage, len(payees))
+	ids := make([]int64, 0, len(payees))
 	for payeeID := range payees {
+		ids = append(ids, payeeID)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	snapshots := make(map[int64]json.RawMessage, len(payees))
+	var issues []SettlementPayoutIssue
+	for _, payeeID := range ids {
 		profile, err := s.repo.GetProfileByUserID(ctx, payeeID)
-		if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			profile = nil
+		} else if err != nil {
 			return nil, mapRepoReadError(err, "Payee profile not found.", "Failed to load payee payout profile.")
 		}
-		if profile == nil || strings.TrimSpace(profile.RealName) == "" || strings.TrimSpace(profile.AlipayAccount) == "" || profile.IDCard == nil || strings.TrimSpace(*profile.IDCard) == "" {
-			return nil, domain.NewAppError(domain.ErrCodeInvalidStateTransition, "Payee payout profile is incomplete; confirm is blocked.", map[string]interface{}{
-				"batch_id":      batchID,
-				"payee_user_id": payeeID,
-			})
+		if issue := payoutIssue(payeeID, profile); issue != nil {
+			issues = append(issues, *issue)
+			continue
 		}
 		snapshots[payeeID] = mustJSON(map[string]interface{}{
 			"source":           "confirm_time",
@@ -5230,6 +5240,12 @@ func (s *Service) buildPayoutSnapshots(ctx context.Context, items []*domain.Asse
 			"business_months":  settlementItemMonthsForPayee(items, payeeID),
 			"confirmed_at_utc": s.nowFn().UTC(),
 			"payout_authority": "paid_to_user_id+payout_snapshot_json",
+		})
+	}
+	if len(issues) != 0 {
+		s.fillPayoutIssueNames(ctx, issues)
+		return nil, domain.NewAppError(domain.ErrCodeInvalidStateTransition, "Payee payout profile is incomplete; confirm is blocked.", map[string]interface{}{
+			"batch_id": batchID, "payee_user_id": issues[0].PayeeUserID, "incomplete_payees": issues,
 		})
 	}
 	return snapshots, nil
@@ -8529,6 +8545,7 @@ func (s *Service) buildSettlementPreview(ctx context.Context, businessMonth stri
 		return rows[i].PayeeUserID < rows[j].PayeeUserID
 	})
 	payrollRows := make([]SettlementPayrollRow, 0, len(rowsByPayee)*2)
+	var issues []SettlementPayoutIssue
 	for index := range rows {
 		row := &rows[index]
 		profile, appErr := s.settlementReportProfile(ctx, row.PayeeUserID, profiles)
@@ -8536,6 +8553,9 @@ func (s *Service) buildSettlementPreview(ctx context.Context, businessMonth stri
 			return nil, appErr
 		}
 		applySettlementPreviewProfile(row, profile)
+		if issue := payoutIssue(row.PayeeUserID, profile); issue != nil {
+			issues = append(issues, *issue)
+		}
 		normalPayrollRow := normalPayrollRowsByPayee[row.PayeeUserID]
 		if normalPayrollRow == nil {
 			normalPayrollRow = &SettlementPayrollRow{
@@ -8558,7 +8578,7 @@ func (s *Service) buildSettlementPreview(ctx context.Context, businessMonth stri
 		supplementPayrollRow.ActualNetAmount = supplementPayrollRow.NetAmount
 		payrollRows = append(payrollRows, *normalPayrollRow, *supplementPayrollRow)
 	}
-	return &SettlementPreview{BusinessMonth: businessMonth, Rows: rows, Totals: total, PayrollRows: payrollRows}, nil
+	return &SettlementPreview{BusinessMonth: businessMonth, Rows: rows, Totals: total, PayrollRows: payrollRows, incompletePayees: issues}, nil
 }
 
 func (s *Service) buildSettlementReport(ctx context.Context, businessMonth string, items []*domain.AssetWorkbenchSubmissionItem, errorRecords []*domain.AssetWorkbenchErrorRecord, supplements []*domain.AssetWorkbenchSettlementSupplement, sources ...*repo.AssetWorkbenchReportSources) (*SettlementReport, *domain.AppError) {

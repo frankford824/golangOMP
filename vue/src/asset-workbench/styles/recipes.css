@@ -3046,6 +3046,36 @@ body.aw-submission-dialog-locked {
   white-space: nowrap;
 }
 
+.aw-root .aw-payout-issues {
+  overflow-wrap: anywhere;
+  padding: var(--aw-space-4);
+}
+
+.aw-root .aw-payout-issues ul {
+  flex: 0 0 100%;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 18rem;
+  overflow-y: auto;
+}
+
+.aw-root .aw-payout-issues li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--aw-space-2) var(--aw-space-4);
+  padding: var(--aw-space-2) 0;
+  border-top: 1px solid var(--aw-hairline);
+  color: var(--aw-ink);
+}
+
+.aw-root .aw-payout-issues li a {
+  margin-left: auto;
+  color: var(--aw-accent-hover);
+  font-weight: var(--aw-weight-strong);
+}
+
 .aw-settlement-workspace,
 .aw-settlement-section {
   display: grid;

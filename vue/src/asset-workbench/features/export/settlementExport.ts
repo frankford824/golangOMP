@@ -73,7 +73,7 @@ export function buildSettlementPayrollExportRows(rows: SettlementPayrollRow[], r
     businessMonth: row.business_month,
     rowTypeLabel: payrollRowLabel(row.row_type),
     itemCount: row.item_count,
-    grossAmount: pieceworkGross(row),
+    grossAmount: pieceworkGross(row, row.row_type),
     errorCount: row.error_count,
     deductionAmount: row.deduction_amount,
     qualityActualDeductionAmount: row.quality_actual_deduction_amount,
@@ -534,7 +534,7 @@ function workerTypeLabel(value?: string | null): string {
 function summaryExportRow(row: SettlementPreviewRow) {
   const output: Record<string, string | number | undefined> = {
     ...row,
-    gross_amount: pieceworkGross(row),
+    gross_amount: pieceworkGross(row, 'total'),
     error_rate: row.page_count > 0 ? row.error_count / row.page_count : 0,
     actual_net_amount: row.actual_net_amount ?? row.net_amount,
     payee_name: row.payee_name || (row.payee_user_id ? `用户 ${row.payee_user_id}` : ''),
@@ -559,7 +559,7 @@ export function buildSettlementReportExportRow(row: SettlementReportRow, difficu
     created_date_end: row.created_date_end || row.created_date,
     order_count: row.order_count,
     item_count: row.item_count,
-    gross_amount: pieceworkGross(row),
+    gross_amount: pieceworkGross(row, row.row_type),
     error_count: row.error_count,
     quality_actual_deduction_amount: row.quality_actual_deduction_amount ?? 0,
     adjustment_amount: row.adjustment_amount ?? 0,

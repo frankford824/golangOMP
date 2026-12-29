@@ -2,7 +2,7 @@ import http from '@/services/http'
 import { lanMediaEnabled, resolveMediaAccess, resolveMediaPreview, type MediaDeliveryInfo } from '@/services/mediaDelivery'
 import type { WorkbenchResourceDownloadManifest, WorkbenchResourceGroup } from '@aw/shared/resource-groups/types'
 import type { BackendUser } from '@/services/apiTypes'
-import type { paths } from '@/services/v1Types/__generated__'
+import type { components, paths } from '@/services/v1Types/__generated__'
 import { withUploadRateLimit } from './uploadRateLimit'
 
 interface ApiEnvelope<T> {
@@ -463,6 +463,8 @@ export interface SettlementReport {
   order_count_policy: string
   settlement_data_mode: string
 }
+
+export type SettlementPayoutIssue = components['schemas']['AssetWorkbenchPayoutIssue']
 
 export interface SettlementBatchRow {
   id: number
@@ -1853,8 +1855,8 @@ export const assetWorkbenchApi = {
     return unwrap(res.data)
   },
 
-  async generateSettlementBatch(businessMonth: string, signal?: AbortSignal): Promise<SettlementBatchRow> {
-    const res = await http.post<ApiEnvelope<SettlementBatchRow>>(
+  async generateSettlementBatch(businessMonth: string, signal?: AbortSignal) {
+    const res = await http.post<ApiEnvelope<SettlementBatchRow & { incomplete_payees?: SettlementPayoutIssue[] }>>(
       '/v1/asset-workbench/settlement/batches',
       { business_month: businessMonth },
       { signal },
