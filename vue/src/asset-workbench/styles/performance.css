@@ -1,0 +1,354 @@
+.aw-root .aw-performance {
+  gap: var(--aw-space-4);
+  font-variant-numeric: tabular-nums;
+}
+
+.aw-root .aw-performance .aw-page-bar {
+  align-items: center;
+  flex-wrap: wrap;
+  border: 0;
+  padding: 0;
+}
+
+.aw-root .aw-performance .aw-page-bar__copy h2 {
+  font-size: var(--aw-font-size-lg);
+}
+
+.aw-root .aw-performance :is(.aw-page-bar__actions, .aw-performance-toolbar, .aw-performance-title, .aw-performance-period, .aw-performance-dates, .aw-performance-key, .aw-performance-key span) {
+  display: flex;
+  align-items: center;
+  gap: var(--aw-space-2);
+}
+
+.aw-root .aw-performance :is(.aw-performance-title, .aw-performance-toolbar) {
+  flex-wrap: wrap;
+  gap: var(--aw-space-3);
+  justify-content: space-between;
+}
+
+.aw-root .aw-performance .aw-performance-toolbar .aw-copy {
+  margin-left: auto;
+}
+
+.aw-root .aw-performance :is(h3, p, dl, dd) {
+  margin: 0;
+}
+
+.aw-root .aw-performance h3 {
+  font-size: var(--aw-font-size-h3);
+  font-weight: var(--aw-weight-strong);
+}
+
+.aw-root .aw-performance :is(input, select) {
+  width: auto;
+  max-width: 100%;
+  font-size: var(--aw-font-size-sm);
+}
+
+.aw-root .aw-performance-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--aw-space-1);
+  border-radius: var(--aw-radius-md);
+  padding: var(--aw-space-1);
+  background: var(--aw-surface-muted);
+  box-shadow: inset 0 0 0 1px var(--aw-hairline);
+}
+
+.aw-root .aw-performance :is(.aw-performance-tabs, .aw-performance-switch) button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--aw-space-2);
+  background: transparent;
+  border: 0;
+  border-radius: var(--aw-radius-sm);
+  min-height: var(--aw-row-sm);
+  color: var(--aw-ink-2);
+  padding: 0 var(--aw-space-3);
+  font-size: var(--aw-font-size-sm);
+  white-space: nowrap;
+}
+
+.aw-root .aw-performance .aw-performance-switch button[aria-pressed='true'],
+.aw-root .aw-performance .aw-performance-switch button:hover {
+  background: var(--aw-surface);
+  box-shadow: var(--aw-shadow-soft);
+  color: var(--aw-accent-hover);
+  font-weight: var(--aw-weight-strong);
+}
+
+.aw-root .aw-performance-tabs {
+  display: flex;
+  gap: var(--aw-space-5);
+  overflow-x: auto;
+  border-bottom: 1px solid var(--aw-hairline-strong);
+}
+
+.aw-root .aw-performance .aw-performance-tabs button {
+  border-radius: 0;
+  border-bottom: 3px solid transparent;
+  font-size: var(--aw-font-size-md);
+  padding: var(--aw-space-3) var(--aw-space-1);
+}
+
+.aw-root .aw-performance .aw-performance-tabs button[aria-pressed='true'] {
+  border-color: var(--aw-accent);
+  color: var(--aw-accent-hover);
+  font-weight: var(--aw-weight-strong);
+}
+
+.aw-root .aw-performance .aw-performance-tabs button:hover {
+  color: var(--aw-accent-hover);
+}
+
+.aw-root .aw-performance-surface {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--aw-space-5);
+  padding: var(--aw-space-5);
+  background: var(--aw-surface);
+  border: 1px solid var(--aw-hairline);
+  border-radius: var(--aw-radius-lg);
+  box-shadow: var(--aw-shadow-panel);
+}
+
+.aw-root .aw-performance-summary {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  background: var(--aw-surface-raised);
+  border: 1px solid var(--aw-hairline);
+  border-radius: var(--aw-radius-md);
+}
+
+.aw-root .aw-performance-summary > div {
+  padding: var(--aw-space-4) var(--aw-space-5);
+}
+
+.aw-root .aw-performance-summary > div + div {
+  border-left: 1px solid var(--aw-hairline);
+}
+
+.aw-root .aw-performance-summary dt,
+.aw-root .aw-performance-summary small,
+.aw-root .aw-performance-key {
+  color: var(--aw-ink-2);
+  font-size: var(--aw-font-size-sm);
+}
+
+.aw-root .aw-performance-summary dd {
+  font-family: var(--aw-font-mono);
+  font-size: clamp(18px, 2vw, 28px);
+  font-weight: var(--aw-weight-display);
+  overflow-wrap: anywhere;
+}
+
+.aw-root .aw-performance-summary small {
+  margin-left: var(--aw-space-2);
+}
+
+.aw-root :is(.aw-performance-ranking, .aw-performance-groups, .aw-performance-ability) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--aw-space-4);
+}
+
+.aw-root .aw-performance .aw-performance-key {
+  gap: var(--aw-space-4);
+  justify-content: center;
+  flex-wrap: wrap;
+}
+
+.aw-root .aw-performance-key i {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--aw-accent);
+}
+
+.aw-root .aw-performance-key span:nth-child(2) i { background: var(--aw-status-submitted); }
+.aw-root .aw-performance-key span:nth-child(3) i { background: var(--aw-ink-muted); }
+.aw-root .aw-performance-key span i.aw-previous {
+  width: 2px;
+  height: 14px;
+  border-radius: 0;
+  background: var(--aw-ink-2);
+}
+
+.aw-root .aw-performance-bars {
+  margin-bottom: var(--aw-space-2);
+  display: grid;
+  gap: var(--aw-space-1);
+}
+
+.aw-root .aw-performance-bar {
+  display: grid;
+  grid-template-columns: 2em minmax(5em, 9em) 1fr minmax(6em, max-content) 8em;
+  gap: var(--aw-space-3);
+  align-items: center;
+  min-height: var(--aw-row-sm);
+  font-size: var(--aw-font-size-sm);
+}
+
+.aw-root .aw-performance-bar > strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.aw-root .aw-performance-rank {
+  text-align: center;
+  color: var(--aw-ink-muted);
+  font-family: var(--aw-font-mono);
+}
+
+.aw-root .aw-performance-track {
+  position: relative;
+  height: var(--aw-space-3);
+  background: var(--aw-surface-muted);
+  border-radius: var(--aw-radius-xs);
+}
+
+.aw-root .aw-performance-track i {
+  display: block;
+  height: 100%;
+  background: var(--aw-accent);
+  border-radius: inherit;
+}
+
+.aw-root .aw-performance-track b {
+  position: absolute;
+  top: -3px;
+  width: 2px;
+  height: calc(100% + 6px);
+  background: var(--aw-ink-2);
+  box-shadow: 0 0 0 1px var(--aw-surface);
+}
+
+.aw-root .aw-performance-number,
+.aw-root .aw-performance-trend {
+  text-align: right;
+  font-family: var(--aw-font-mono);
+}
+
+.aw-root .aw-performance-trend {
+  font-size: var(--aw-font-size-xs);
+  color: var(--aw-ink-muted);
+}
+
+.aw-root .aw-performance-trend.is-up { color: var(--aw-accent-hover); }
+.aw-root .aw-performance-trend.is-down { color: var(--aw-danger); }
+.aw-root .aw-performance-pair { display: grid; text-align: right; }
+
+.aw-root .aw-performance-categories {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(164px, 1fr));
+  gap: var(--aw-space-3) var(--aw-space-5);
+  border-bottom: 1px solid var(--aw-hairline);
+  padding-bottom: var(--aw-space-4);
+}
+
+.aw-root .aw-performance-categories dt { color: var(--aw-ink-2); font-size: var(--aw-font-size-sm); }
+.aw-root .aw-performance-categories dd {
+  display: flex;
+  gap: var(--aw-space-2);
+  align-items: baseline;
+  flex-wrap: wrap;
+}
+
+.aw-root .aw-performance-donuts,
+.aw-root .aw-performance-radar {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--aw-space-6);
+  align-items: center;
+}
+
+.aw-root .aw-performance-donuts > section {
+  display: grid;
+  justify-items: center;
+  gap: var(--aw-space-3);
+}
+
+.aw-root .aw-performance-pie {
+  display: flex;
+  align-items: center;
+  gap: var(--aw-space-5);
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.aw-root .aw-performance-ring {
+  width: clamp(168px, 17vw, 244px);
+  aspect-ratio: 1;
+  position: relative;
+}
+
+.aw-root .aw-performance-center {
+  display: grid;
+  position: absolute;
+  inset: 0;
+  place-content: center;
+  text-align: center;
+  pointer-events: none;
+  color: var(--aw-ink-muted);
+  font-size: var(--aw-font-size-xs);
+}
+
+.aw-root .aw-performance-center strong {
+  font-family: var(--aw-font-mono);
+  color: var(--aw-ink);
+  font-size: var(--aw-font-size-lg);
+}
+
+.aw-root .aw-performance-chart { width: 100%; height: 100%; }
+.aw-root .aw-performance-radar .aw-performance-chart { height: 344px; }
+.aw-root .aw-performance-radar p { margin-top: var(--aw-space-4); }
+.aw-root .aw-performance-pie .aw-performance-key { flex-direction: column; align-items: stretch; }
+.aw-root .aw-performance-key strong { margin-left: auto; color: var(--aw-ink); }
+
+.aw-root .aw-performance-table { overflow-x: auto; }
+.aw-root .aw-performance-table table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: right;
+  white-space: nowrap;
+  font-size: var(--aw-font-size-sm);
+}
+
+.aw-root .aw-performance-table :is(th, td) {
+  padding: var(--aw-space-3);
+  border-bottom: 1px solid var(--aw-hairline);
+}
+
+.aw-root .aw-performance-table th:first-child { text-align: left; }
+.aw-root .aw-performance-table thead { background: var(--aw-surface-raised); }
+
+@media (max-width: 920px) {
+  .aw-root .aw-performance .aw-page-bar__actions { justify-content: flex-start; }
+  .aw-root .aw-performance-summary { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .aw-root .aw-performance-summary > div { padding: var(--aw-space-3); }
+  .aw-root .aw-performance-summary > div:nth-child(odd) { border-left: 0; }
+  .aw-root .aw-performance-summary > div:nth-child(n+3) { border-top: 1px solid var(--aw-hairline); }
+  .aw-root .aw-performance-summary > div:nth-child(5) { grid-column: span 2; }
+  .aw-root .aw-performance-radar { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 640px) {
+  .aw-root .aw-performance .aw-page-bar__copy { display: none; }
+  .aw-root .aw-performance-surface { padding: var(--aw-space-3); }
+  .aw-root .aw-performance-tabs { gap: var(--aw-space-3); }
+  .aw-root .aw-performance-tabs svg { display: none; }
+  .aw-root .aw-performance .aw-performance-dates { width: 100%; }
+  .aw-root .aw-performance-dates input { flex: 1 1 0; min-width: 0; padding: var(--aw-space-1); }
+  .aw-root .aw-performance .aw-performance-toolbar .aw-copy { margin-left: 0; }
+  .aw-root .aw-performance-bar {
+    grid-template-columns: 1.3em 1fr auto auto;
+    gap: var(--aw-space-1) var(--aw-space-2);
+    padding-bottom: var(--aw-space-3);
+  }
+  .aw-root .aw-performance-track { grid-row: 2; grid-column: 2 / -1; }
+  .aw-root .aw-performance-donuts { grid-template-columns: minmax(0, 1fr); }
+  .aw-root .aw-performance-donuts .aw-performance-pie { gap: var(--aw-space-2); }
+}

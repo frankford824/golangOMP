@@ -619,7 +619,7 @@ function reportRowLabel(rowType: string): string {
 
 
 
-function downloadBlob(blob: Blob, filename: string) {
+export function downloadBlob(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url

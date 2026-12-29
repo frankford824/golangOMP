@@ -56,6 +56,12 @@ const routes: RouteRecordRaw[] = [
     meta: accessMeta('/'),
   },
   {
+    path: '/performance',
+    name: 'asset-performance',
+    component: () => import('./pages/PerformancePage.vue'),
+    meta: accessMeta('/performance'),
+  },
+  {
     path: '/upload',
     name: 'asset-upload',
     component: () => import('./pages/UploadPage.vue'),

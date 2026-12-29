@@ -504,6 +504,23 @@ type AssetWorkbenchQualityWorkReference struct {
 	RelativePath string
 }
 
+// AssetWorkbenchPerformanceFact contains one work or one matched quality record.
+// Calendar days and settlement months can differ for backdated supplements.
+type AssetWorkbenchPerformanceFact struct {
+	PayeeID         int64
+	Name            string
+	EmployeeNo      string
+	WorkerType      string
+	JobGrade        string
+	BusinessMonth   string
+	WorkTime        time.Time
+	WorkDate        string
+	DifficultyClass string
+	PageCount       int
+	AmountUnits     int64
+	ErrorCount      int
+}
+
 type AssetWorkbenchReportSources struct {
 	Items            []*domain.AssetWorkbenchSubmissionItem
 	Supplements      []*domain.AssetWorkbenchSettlementSupplement
@@ -517,6 +534,7 @@ type AssetWorkbenchRepo interface {
 	SetSettlementVisibility(ctx context.Context, tx Tx, userID int64, visible bool, actorID int64) error
 	ListReservedSettlementSources(ctx context.Context, tx Tx, businessMonth string) ([]*domain.AssetWorkbenchSettlementItem, error)
 	ReadSettlementReportSources(ctx context.Context, month string) (*AssetWorkbenchReportSources, error)
+	ReadPerformanceFacts(ctx context.Context, from, until time.Time, firstMonth, lastMonth string) ([]AssetWorkbenchPerformanceFact, error)
 	GetProfileByUserID(ctx context.Context, userID int64) (*domain.AssetWorkbenchProfile, error)
 	ListProfiles(ctx context.Context, filter AssetWorkbenchProfileFilter) ([]*domain.AssetWorkbenchProfile, int64, error)
 	ListPersonnelSuggestionCandidates(ctx context.Context, scope, status string) ([]domain.AssetWorkbenchPersonnelSuggestion, error)

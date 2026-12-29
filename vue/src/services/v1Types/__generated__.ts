@@ -4461,6 +4461,82 @@ export interface paths {
         };
         trace?: never;
     };
+    "/v1/public/erp-product-images/{version_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read a signed ERP image for a published asset version */
+        get: {
+            parameters: {
+                query: {
+                    exp: number;
+                    sig: string;
+                    /** @description Use small for a 480px display. Existing links default to a 1200px display. Both fit the longest side without upscaling. */
+                    size?: "small";
+                };
+                header?: never;
+                path: {
+                    version_id: number;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Redirect to the ERP display image. Tiny images, unsupported sources or unavailable renders may use the signed source. */
+                302: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Invalid identifier, size or unsupported image type. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Invalid or expired image signature. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Image object identity not found. */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description The object identity could not be read. */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Image proxy is unavailable. */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/public/erp-product-images/oss/{object_id}": {
         parameters: {
             query?: never;
@@ -4474,6 +4550,8 @@ export interface paths {
                 query: {
                     exp: number;
                     sig: string;
+                    /** @description Use small for a 480px display. Existing links default to a 1200px display. Both fit the longest side without upscaling. */
+                    size?: "small";
                 };
                 header?: never;
                 path: {
@@ -4483,14 +4561,14 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Redirect to a short-lived URL for the stored image object. */
+                /** @description Redirect to the ERP display image. Tiny images, unsupported sources or unavailable renders may use the signed source. */
                 302: {
                     headers: {
                         [name: string]: unknown;
                     };
                     content?: never;
                 };
-                /** @description Invalid object identifier. */
+                /** @description Invalid identifier or size. */
                 400: {
                     headers: {
                         [name: string]: unknown;
@@ -4632,6 +4710,8 @@ export interface paths {
         /**
          * List ERP product i_id options
          * @description Returns distinct Jushuitan product style/family `i_id` values from the local ERP sync replica for frontend selection.
+         *     An exact i_id match for q (or keyword) comes first, followed by product_count descending and i_id ascending.
+         *     Page sizes through 200 are honored in both the returned rows and pagination metadata.
          *     New task creation should use this endpoint to select `i_id`; `category_code` is backend-owned compatibility metadata and should not be a required frontend input.
          *     Browser callers may use any one of `catalog.view`, `task.create`, or `planning_sku.create`, so task creation does not depend on a separate catalog permission.
          */
@@ -7885,6 +7965,26 @@ export interface paths {
         };
         trace?: never;
     };
+    "/v1/tasks/node-counts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Count visible tasks by precise workflow node
+         * @description Same constraints and task-view scope as GET /v1/tasks. Each task contributes to exactly one node and total. Missing keys are zero. Omit node constraints to preview all available nodes.
+         */
+        get: operations["taskNodeCounts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/tasks/filter-options": {
         parameters: {
             query?: never;
@@ -7894,7 +7994,7 @@ export interface paths {
         };
         /**
          * Get task center filter options
-         * @description Returns task-derived creator, designer, current auditor, owner-department, and owner-team options within the caller's explicit task-view scope. It does not expose the global organization master.
+         * @description Returns task-derived participant, creator, designer, current auditor, owner-department, and owner-team options within the caller's explicit task-view scope. It does not expose the global organization master.
          */
         get: {
             parameters: {
@@ -9863,7 +9963,15 @@ export interface paths {
         put?: never;
         /**
          * Cancel a task
-         * @description Normal cancellation requires a scoped task.terminate grant. Force requires that grant from a super administrator or department administrator role. A claimed task returns task_already_claimed only if that actor is eligible to confirm forced termination.
+         * @description Requires task.terminate in scope. Only the recorded creator or a super/department
+         *     administrator whose administrator grant covers this task can terminate it.
+         *     Completed, Archived and Cancelled tasks cannot be terminated. For started work
+         *     a first creator request returns 409 task_creator_confirmation_required. The
+         *     creator confirms with confirm_started, expected_workflow_revision, expected_status
+         *     and expected_handler_id, keeping force false. This records ordinary termination.
+         *     Other eligible administrators receive 409 task_already_claimed and may retry with
+         *     force true. Force is reserved for these administrator grants. Stale expectations
+         *     return a state conflict and require reloading. Files, SKUs and history are retained.
          */
         post: {
             parameters: {
@@ -9878,19 +9986,48 @@ export interface paths {
                 content: {
                     "application/json": {
                         reason: string;
-                        /** @default false */
+                        /**
+                         * @description Administrator override only.
+                         * @default false
+                         */
                         force?: boolean;
+                        /**
+                         * @description Explicit creator confirmation. Mutually exclusive with force.
+                         * @default false
+                         */
+                        confirm_started?: boolean;
+                        /** Format: int64 */
+                        expected_workflow_revision?: number;
+                        /** @description Task status shown before confirmation. */
+                        expected_status?: string;
+                        /**
+                         * Format: int64
+                         * @description Current handler shown before confirmation. Use zero when unassigned.
+                         */
+                        expected_handler_id?: number;
                     };
                 };
             };
             responses: {
-                /** @description Cancel accepted */
+                /** @description Termination committed. */
                 202: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": {
+                            data: {
+                                /** Format: int64 */
+                                task_id: number;
+                                cancelled: boolean;
+                                force: boolean;
+                            };
+                        };
+                    };
                 };
+                400: components["responses"]["V8BadRequest"];
+                403: components["responses"]["V8Forbidden"];
+                409: components["responses"]["V8Conflict"];
                 /** @description Cancel denied */
                 "4XX": {
                     headers: {
@@ -19475,6 +19612,129 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/asset-workbench/performance-dashboard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get daily production and monthly performance by worker
+         * @description Active workbench membership and either asset.manage or asset_workbench.settlement.manage are required.
+         *     Daily rows follow Shanghai submission dates and supplement target dates, falling back to supplement creation dates.
+         *     Monthly rows cover entire settlement months touched by the range. Each series includes one preceding period
+         *     for comparisons. Empty periods have no rows. Only settlement administrators receive monthly gross piecework
+         *     amounts, including approved supplements before deductions, welfare and adjustments.
+         */
+        get: {
+            parameters: {
+                query: {
+                    date_from: string;
+                    date_to: string;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Aggregated daily and monthly production rows */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            data?: {
+                                /** Format: date */
+                                date_from: string;
+                                /** Format: date */
+                                date_to: string;
+                                can_view_pay: boolean;
+                                a_coefficient: number;
+                                difficulty_classes: string[];
+                                daily: {
+                                    /** @description YYYY-MM-DD for daily rows or YYYY-MM for monthly rows. */
+                                    period: string;
+                                    /** Format: int64 */
+                                    payee_user_id: number;
+                                    name: string;
+                                    /** @description Employee number or the maintained personnel number or user ID. */
+                                    employee_no: string;
+                                    worker_type: string;
+                                    job_grade: string;
+                                    item_count: number;
+                                    page_count: number;
+                                    /** @description Sum of difficulty coefficients across counted works. */
+                                    work_index: number;
+                                    /** @description Sum for works at or above the current A coefficient. */
+                                    advanced_index: number;
+                                    /** @description Matched quality errors for the settlement month. Zero on daily rows. */
+                                    error_count: number;
+                                    gross_amount?: number;
+                                    category_amount?: {
+                                        [key: string]: number;
+                                    };
+                                }[];
+                                monthly: {
+                                    /** @description YYYY-MM-DD for daily rows or YYYY-MM for monthly rows. */
+                                    period: string;
+                                    /** Format: int64 */
+                                    payee_user_id: number;
+                                    name: string;
+                                    /** @description Employee number or the maintained personnel number or user ID. */
+                                    employee_no: string;
+                                    worker_type: string;
+                                    job_grade: string;
+                                    item_count: number;
+                                    page_count: number;
+                                    /** @description Sum of difficulty coefficients across counted works. */
+                                    work_index: number;
+                                    /** @description Sum for works at or above the current A coefficient. */
+                                    advanced_index: number;
+                                    /** @description Matched quality errors for the settlement month. Zero on daily rows. */
+                                    error_count: number;
+                                    gross_amount?: number;
+                                    category_amount?: {
+                                        [key: string]: number;
+                                    };
+                                }[];
+                            };
+                        };
+                    };
+                };
+                /** @description Invalid or future date range */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Unauthenticated */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Forbidden */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/asset-workbench/settlement/report": {
         parameters: {
             query?: never;
@@ -23770,7 +24030,7 @@ export interface components {
             failure_count: number;
             results: components["schemas"]["BatchAuditHandoverResultItem"][];
         };
-        /** @description General task event stream. Payloads may include action-specific before/after task status, handler, and result context for business audit and troubleshooting. */
+        /** @description General task event stream. Order events on one task by sequence. Payloads may include action-specific before/after task status, handler, and result context. For task.cancelled the payload records reason, force, confirmed_started, workflow_revision, the previous status and handler, and cancelled_at as a UTC date-time. */
         TaskEvent: {
             /** Format: uuid */
             id?: string;
@@ -24375,6 +24635,8 @@ export interface components {
             last_used_at?: string | null;
         };
         TaskFilterOptions: {
+            /** @description People linked to visible tasks by current fields or recorded business history. */
+            participants: components["schemas"]["TaskFilterActorOption"][];
             creators: components["schemas"]["TaskFilterActorOption"][];
             designers: components["schemas"]["TaskFilterActorOption"][];
             /** @description Current handlers of visible PendingAudit tasks, grouped by user ID. */
@@ -24382,8 +24644,15 @@ export interface components {
             owner_departments: components["schemas"]["TaskFilterOrgOption"][];
             owner_teams: components["schemas"]["TaskFilterOrgOption"][];
         };
+        TaskPersonMatch: {
+            /** Format: int64 */
+            person_id: number;
+            reasons: ("creator" | "requester" | "designer" | "handler" | "auditor" | "past_handler" | "handover_from" | "handover_to" | "custom_review" | "approved" | "returned" | "submitted" | "post_close" | "uploaded" | "delivery" | "source" | "reference" | "style" | "product_image" | "reopened" | "restored" | "cancelled" | "released" | "taken_over" | "audit_transfer" | "assigned_audit" | "assigned" | "retouched" | "planned" | "warehouse" | "procurement" | "updated" | "changed_reference" | "cost_updated" | "deleted_asset" | "past_designer" | "claimed" | "audit_history")[];
+        };
         /** @description Task list projection. Organization names are display-only; stable IDs drive authorization. The retired owner_team compatibility field is intentionally absent. */
         TaskListItem: {
+            /** @description Matching actions for explicitly selected people on this visible task. Omitted without a person filter. One entry per selected user, with no event payload or other users' history. */
+            person_matches?: components["schemas"]["TaskPersonMatch"][];
             /** Format: int64 */
             id: number;
             task_no: string;
@@ -29354,8 +29623,19 @@ export interface operations {
     listTasksV8: {
         parameters: {
             query?: {
+                person_id?: number;
+                /** @description Requires person_id. Defaults to related, the union of current links and recorded business actions. Audit history includes legacy customization decisions. Submitted and uploaded use recorded actions, not current assignment. Automatic previews, maintenance, synchronization, and abandoned uploads do not count. Post_close includes recorded file changes after completion. Handler is active responsibility with designer fallback. On pending takeover tasks the handover roles refer to the outstanding transfer. Independent creator, designer and auditor constraints intersect with this filter. */
+                person_role?: "related" | "handler" | "creator" | "designer" | "auditor" | "audit_history" | "approved" | "returned" | "released" | "handover_from" | "handover_to" | "custom_review" | "submitted" | "uploaded" | "post_close" | "reopened" | "assigned" | "updated" | "warehouse" | "procurement" | "cancelled" | "restored";
+                /** @description Union of exact workflow nodes. Other covers remaining legacy states. Mutually exclusive with status, audit_state and auditor_id. */
+                nodes?: ("Draft" | "PendingAssign" | "Assigned" | "design" | "retouch" | "unclaimed" | "claimed" | "handover" | "Completed" | "Archived" | "Cancelled" | "Blocked" | "other")[];
+                business_lane?: "normal" | "customization";
+                designer_empty?: boolean;
+                /** @description Legacy name filter. Prefer owner_department_id. */
+                owner_department?: string;
+                /** @description Legacy name filter. Prefer owner_team_id. */
+                owner_org_team?: string;
                 status?: ("Draft" | "PendingAssign" | "Assigned" | "InProgress" | "PendingAudit" | "Completed" | "Archived" | "Cancelled" | "Blocked")[];
-                task_type?: ("original_product_development" | "new_product_development" | "retouch_task" | "sku_planning")[];
+                task_type?: ("original_product_development" | "new_product_development" | "retouch_task" | "sku_planning" | "customer_customization" | "regular_customization" | "purchase_task")[];
                 creator_id?: number;
                 /** @description Restrict to PendingAudit tasks without a reviewer or pending handover (unclaimed), with a current reviewer (claimed), or awaiting takeover (handover). */
                 audit_state?: "unclaimed" | "claimed" | "handover";
@@ -29396,6 +29676,66 @@ export interface operations {
                     "application/json": components["schemas"]["TaskListResponse"];
                 };
             };
+            403: components["responses"]["V8Forbidden"];
+        };
+    };
+    taskNodeCounts: {
+        parameters: {
+            query?: {
+                person_id?: number;
+                /** @description Requires person_id. Defaults to related, the union of current links and recorded business actions. Audit history includes legacy customization decisions. Submitted and uploaded use recorded actions, not current assignment. Automatic previews, maintenance, synchronization, and abandoned uploads do not count. Post_close includes recorded file changes after completion. Handler is active responsibility with designer fallback. On pending takeover tasks the handover roles refer to the outstanding transfer. Independent creator, designer and auditor constraints intersect with this filter. */
+                person_role?: "related" | "handler" | "creator" | "designer" | "auditor" | "audit_history" | "approved" | "returned" | "released" | "handover_from" | "handover_to" | "custom_review" | "submitted" | "uploaded" | "post_close" | "reopened" | "assigned" | "updated" | "warehouse" | "procurement" | "cancelled" | "restored";
+                /** @description Union of exact workflow nodes. Other covers remaining legacy states. Mutually exclusive with status, audit_state and auditor_id. */
+                nodes?: ("Draft" | "PendingAssign" | "Assigned" | "design" | "retouch" | "unclaimed" | "claimed" | "handover" | "Completed" | "Archived" | "Cancelled" | "Blocked" | "other")[];
+                business_lane?: "normal" | "customization";
+                designer_empty?: boolean;
+                /** @description Legacy name filter. Prefer owner_department_id. */
+                owner_department?: string;
+                /** @description Legacy name filter. Prefer owner_team_id. */
+                owner_org_team?: string;
+                status?: ("Draft" | "PendingAssign" | "Assigned" | "InProgress" | "PendingAudit" | "Completed" | "Archived" | "Cancelled" | "Blocked")[];
+                task_type?: ("original_product_development" | "new_product_development" | "retouch_task" | "sku_planning" | "customer_customization" | "regular_customization" | "purchase_task")[];
+                creator_id?: number;
+                /** @description Restrict to PendingAudit tasks without a reviewer or pending handover (unclaimed), with a current reviewer (claimed), or awaiting takeover (handover). */
+                audit_state?: "unclaimed" | "claimed" | "handover";
+                /** @description Current reviewer user ID. Implies PendingAudit and claimed. Incompatible with unclaimed, handover or a status filter excluding PendingAudit. */
+                auditor_id?: number;
+                designer_id?: number;
+                owner_department_id?: number;
+                owner_team_id?: number;
+                priority?: "normal" | "high" | "drawing";
+                /** @description `mine` returns non-terminal work created by the actor or currently requiring the actor as handler/designer. The active queue starts at the 2026-06-30 business cutover so pre-cutover legacy backlog remains available through advanced filters without polluting personal work. Historical designer participation and terminal records remain searchable from the full or archived task lists. */
+                filter?: "mine";
+                overdue?: boolean;
+                /** @description Applies the exact task predicate used by the matching operations-dashboard count. Date buckets use Asia/Shanghai day boundaries and still respect the caller's task data scope. */
+                operational_bucket?: "active_tasks" | "design_pending" | "pending_audit" | "handover" | "customization_in_progress" | "overdue" | "due_today" | "today_created";
+                date_from?: string;
+                date_to?: string;
+                /** @description Searches task number, task title, every child SKU code/name, task participants and indexed resource text. Multiple task/SKU codes separated by whitespace (including newlines), commas (English or Chinese), semicolons (English or Chinese), or Chinese enumeration commas match any listed code exactly, including child SKUs; duplicate codes and matching tasks are deduplicated, and data scope, filters and pagination still apply. List mode requires every token to contain ASCII letters and digits with optional hyphens, underscores or dots; other input retains phrase search. Single full child codes use indexed exact/prefix recall; numeric fragments of at least two characters are constrained to child SKU codes, while text fragments, including Chinese product names containing digits, use the ngram search document. */
+                keyword?: string;
+                /** @description Restrict keyword to the task product name or any one child SKU full or short name. All whitespace-separated terms must occur literally in the same name in any order. With no keyword this filter has no effect. */
+                name_only?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Counts keyed by node and total */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: {
+                            [key: string]: number;
+                        };
+                    };
+                };
+            };
+            400: components["responses"]["V8BadRequest"];
             403: components["responses"]["V8Forbidden"];
         };
     };
