@@ -11,6 +11,8 @@ import (
 
 // Use a single read snapshot for both calendars. An approved supplement may be
 // credited to a different settlement month than its original work date.
+// Materialize the supplement join so MySQL can index the batch/source pair.
+// Inlining it scans all supplement ledger lines for every approved work.
 func (r *assetWorkbenchRepo) ReadPerformanceFacts(ctx context.Context, from, until time.Time, firstMonth, lastMonth string) ([]repo.AssetWorkbenchPerformanceFact, error) {
 	rows, err := r.db.db.QueryContext(ctx, `
 		WITH booked AS (
@@ -32,7 +34,7 @@ func (r *assetWorkbenchRepo) ReadPerformanceFacts(ctx context.Context, from, unt
 				SELECT id FROM asset_workbench_settlement_batches WHERE status IN (?, ?)))
 			  AND (i.business_month BETWEEN ? AND ? OR (i.submitted_at >= ? AND i.submitted_at < ?))
 			UNION ALL
-			SELECT s.payee_user_id, s.business_month, s.created_at, COALESCE(CAST(s.supplement_date AS CHAR), ''),
+			SELECT /*+ NO_MERGE(g) */ s.payee_user_id, s.business_month, s.created_at, COALESCE(CAST(s.supplement_date AS CHAR), ''),
 				s.difficulty_class, s.page_count, COALESCE(g.amount, s.gross_amount), 0
 			FROM asset_workbench_settlement_supplements s
 			LEFT JOIN booked g ON g.batch_id = s.linked_batch_id AND g.item_type = ? AND g.source_ref_id = s.id
