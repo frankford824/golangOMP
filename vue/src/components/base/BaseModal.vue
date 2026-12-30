@@ -1,7 +1,7 @@
 <template>
   <!-- v4.2 修复：老板要求 + 弹窗统一脱离页面 stacking context，避免被内容层或滚动容器干扰 -->
   <Teleport to="body">
-    <transition name="fade-scale">
+    <transition name="modal">
       <div
         v-if="modelValue"
         class="fixed inset-0 z-[7100] flex items-center justify-center bg-[rgb(var(--yb-shadow)_/_0.18)] p-3 sm:p-4"
@@ -10,6 +10,7 @@
       >
         <div
           ref="panelRef"
+          data-modal-panel
           tabindex="-1"
           :class="[
             'w-full max-w-[calc(100vw-1.5rem)] sm:max-w-[calc(100vw-2rem)] max-h-[88dvh] rounded-2xl border border-[rgb(var(--yb-border))] bg-[rgb(var(--yb-surface))] text-[rgb(var(--yb-text-body))] shadow-float overflow-hidden flex flex-col focus:outline-none',
@@ -106,15 +107,16 @@ function confirm() {
 </script>
 
 <style scoped>
-.fade-scale-enter-active,
-.fade-scale-leave-active {
-  transition: opacity 150ms ease-out, transform 150ms ease-out;
-}
-
-.fade-scale-enter-from,
-.fade-scale-leave-to {
-  opacity: 0;
-  transform: scale(0.95);
+.modal-leave-active { pointer-events: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .modal-enter-active { transition: opacity 160ms ease-out; }
+  .modal-leave-active { transition: opacity 110ms ease-in; }
+  .modal-enter-from, .modal-leave-to { opacity: 0; }
+  .modal-enter-active [data-modal-panel], .modal-leave-active [data-modal-panel] {
+    transition: transform 150ms cubic-bezier(.2, 0, 0, 1);
+  }
+  .modal-enter-from [data-modal-panel] { transform: translateY(6px) scale(.985); }
+  .modal-leave-to [data-modal-panel] { transform: translateY(3px) scale(.995); }
 }
 
 button {

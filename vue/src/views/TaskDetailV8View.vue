@@ -1,9 +1,21 @@
 <template>
-  <main class="task-page task-detail-view" :class="{ 'oa-task-detail': oaEnabled }">
+  <main ref="detailPage" class="task-page task-detail-view" :aria-busy="loading && !task" :class="{ 'oa-task-detail': oaEnabled }">
     <DetailBreadcrumb v-if="oaEnabled" module="任务中心" :identifier="task?.task_no">
       <OAPageReturn inline :to="returnTarget">{{ backButtonLabel }}</OAPageReturn>
     </DetailBreadcrumb>
-    <div v-if="loading && !task" class="state">正在打开任务…</div>
+    <div v-if="loading && !task" role="status" class="detail-placeholder">
+      <span class="sr-only">正在打开任务…</span>
+      <div class="task-hero" aria-hidden="true">
+        <BaseSkeleton width="28%" height="14px" />
+        <BaseSkeleton width="55%" height="28px" />
+        <BaseSkeleton width="80%" height="12px" />
+      </div>
+      <div class="detail-placeholder-body" aria-hidden="true">
+        <BaseSkeleton width="32%" height="18px" />
+        <BaseSkeleton width="75%" height="13px" />
+        <BaseSkeleton width="58%" height="13px" />
+      </div>
+    </div>
     <div v-else-if="error && !task" class="state error" role="alert">
       {{ error }}
     </div>
@@ -459,6 +471,8 @@
 </template>
 
 <script setup lang="ts">
+import BaseSkeleton from '@/components/base/BaseSkeleton.vue'
+import { useContentReveal } from '@/shared/motion/useContentReveal'
 import DetailBreadcrumb from '@/oa/components/DetailBreadcrumb.vue'
 import { detailReturnTarget, workspaceOrigin } from '@/oa/returnNavigation'
 import { oaReturnLabel } from '@/oa/pageTitle'
@@ -568,6 +582,8 @@ const { loading: cancelLoading, cancel } = useTaskCancel()
 const terminateStep = ref<'creator' | 'admin' | null>(null)
 const terminationSnapshot = ref<{ id: number; status: string; handler: number; revision: number } | null>(null)
 const task = ref<V8Task | null>(null)
+const detailPage = ref<HTMLElement | null>(null)
+useContentReveal(detailPage, () => !oaEnabled && !!task.value)
 const isCustomization = computed(() => task.value?.business_lane === 'customization' || ['regular_customization', 'customer_customization'].includes(task.value?.task_type || ''))
 const aggregate = ref<Record<string, unknown>>({})
 const bundle = ref<ResourceBundle | null>(null)
@@ -1590,6 +1606,23 @@ onBeforeUnmount(()=>{window.removeEventListener('beforeunload',warnBeforeUnload)
 </style>
 
 <style scoped>
+.detail-placeholder { display: grid; gap: 14px; }
+.detail-placeholder .task-hero, .detail-placeholder-body {
+  display: grid;
+  align-content: center;
+  gap: 18px;
+  padding: 24px;
+}
+.detail-placeholder .task-hero :deep(.base-skeleton) {
+  background: rgb(var(--yb-text-inverse) / .14);
+  opacity: .65;
+}
+.detail-placeholder-body {
+  border-radius: 16px;
+  border: 1px solid rgb(var(--yb-border));
+  background: rgb(var(--yb-surface));
+}
+
 /* Premium task workstation visual system — restrained, legible and state-led. */
 .task-page{max-width:none;margin:0;padding:0 0 30px;gap:14px}
 .task-hero{min-height:184px;border:1px solid rgb(var(--yb-text-inverse)/.12);border-radius:18px;background:color-mix(in srgb,rgb(var(--yb-text-navy)) 80%,rgb(var(--yb-brand-accent)) 20%);box-shadow:0 12px 30px rgb(var(--yb-shadow)/.14),inset 0 1px rgb(var(--yb-text-inverse)/.045)}

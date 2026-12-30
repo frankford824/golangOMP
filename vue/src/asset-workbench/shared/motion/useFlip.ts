@@ -1,39 +1,30 @@
 import { readAssetMotionTokens } from './tokens'
 
-export interface FlipOptions {
-  duration: number
-  easing: string
-  reverse?: boolean
+// Keep text at its real aspect ratio. A short shift towards the source cell
+// gives the panel an origin without resizing a whole spreadsheet to a chip.
+function ledgerMotion(surface: HTMLElement, origin: HTMLElement, backdrop: HTMLElement | null, reverse: boolean) {
+  const from = origin.getBoundingClientRect()
+  const to = surface.getBoundingClientRect()
+  const offset = (delta: number) => Math.max(-14, Math.min(14, delta * 0.06))
+  const x = offset(from.left + from.width / 2 - to.left - to.width / 2)
+  const y = offset(from.top + from.height / 2 - to.top - to.height / 2)
+  const tokens = readAssetMotionTokens(surface)
+  const options: KeyframeAnimationOptions = {
+    duration: reverse ? tokens.exit : tokens.enter,
+    easing: reverse ? tokens.easeExit : tokens.easeEnter,
+    fill: reverse ? 'forwards' : 'backwards',
+  }
+  const start = { opacity: 0, transform: `translate(${x}px, ${y}px) scale(.975)` }
+  const end = { opacity: 1, transform: 'none' }
+  const animations = [surface.animate(reverse ? [end, start] : [start, end], options)]
+  if (backdrop) animations.push(backdrop.animate({ opacity: reverse ? [1, 0] : [0, 1] }, options))
+  return animations
 }
 
-export function animateOpacity(element: Element, from: number, to: number, duration: number, easing: string) {
-  return element.animate([{ opacity: from }, { opacity: to }], { duration, easing, fill: 'both' })
+export function ledgerOpenMotion(surface: HTMLElement, origin: HTMLElement, backdrop: HTMLElement | null) {
+  return ledgerMotion(surface, origin, backdrop, false)
 }
 
-export function animateFlip(target: HTMLElement, origin: HTMLElement, options: FlipOptions) {
-  const originBox = origin.getBoundingClientRect()
-  const targetBox = target.getBoundingClientRect()
-  const dx = originBox.left - targetBox.left
-  const dy = originBox.top - targetBox.top
-  const sx = Math.max(0.0001, originBox.width / targetBox.width)
-  const sy = Math.max(0.0001, originBox.height / targetBox.height)
-  const collapsed = { transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})` }
-  const expanded = { transform: 'translate(0, 0) scale(1, 1)' }
-
-  target.style.transformOrigin = 'top left'
-  return target.animate(options.reverse ? [expanded, collapsed] : [collapsed, expanded], {
-    duration: options.duration,
-    easing: options.easing,
-    fill: 'both',
-  })
-}
-
-export function ledgerOpenMotion(target: HTMLElement, origin: HTMLElement) {
-  const tokens = readAssetMotionTokens(target)
-  return animateFlip(target, origin, { duration: tokens.enter, easing: tokens.easeEnter })
-}
-
-export function ledgerCloseMotion(target: HTMLElement, origin: HTMLElement) {
-  const tokens = readAssetMotionTokens(target)
-  return animateFlip(target, origin, { duration: tokens.exit, easing: tokens.easeExit, reverse: true })
+export function ledgerCloseMotion(surface: HTMLElement, origin: HTMLElement, backdrop: HTMLElement | null) {
+  return ledgerMotion(surface, origin, backdrop, true)
 }

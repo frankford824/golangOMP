@@ -27,7 +27,7 @@ withDefaults(
   height: 1rem;
   background: linear-gradient(90deg, rgb(var(--yb-surface-slate)) 25%, rgb(var(--yb-border-slate)) 50%, rgb(var(--yb-surface-slate)) 75%);
   background-size: 200% 100%;
-  animation: shimmer 1.2s ease-in-out infinite;
+  animation: shimmer 1.5s ease-in-out 180ms infinite;
   border-radius: 4px;
   margin-bottom: 0.5rem;
 }
@@ -41,5 +41,8 @@ withDefaults(
   100% {
     background-position: -200% 0;
   }
+}
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-line { animation: none; background: rgb(var(--yb-border-quiet)); }
 }
 </style>

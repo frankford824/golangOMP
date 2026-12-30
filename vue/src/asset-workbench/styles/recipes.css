@@ -370,7 +370,7 @@
   text-decoration: none;
   padding: 0 var(--aw-space-3);
   border-radius: var(--aw-radius-sm);
-  transition: background var(--aw-motion-fast) var(--aw-ease-standard), color var(--aw-motion-fast) var(--aw-ease-standard);
+  transition: background-color var(--aw-motion-fast) var(--aw-ease-standard), color var(--aw-motion-fast) var(--aw-ease-standard);
 }
 
 .aw-nav-item svg {
@@ -2441,7 +2441,6 @@ body.aw-submission-dialog-locked {
   overflow: auto;
   padding: var(--aw-space-5) var(--aw-space-6) var(--aw-space-6);
   background: var(--aw-surface);
-  animation: aw-sheet-content-in var(--aw-motion-slow) var(--aw-ease-standard) var(--aw-motion-stagger) both;
 }
 
 @keyframes aw-sheet-content-in {
@@ -2453,12 +2452,6 @@ body.aw-submission-dialog-locked {
   to {
     opacity: 1;
     transform: translateY(0);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .aw-ledger-sheet__body {
-    animation: none;
   }
 }
 
@@ -5731,35 +5724,73 @@ body.aw-submission-dialog-locked {
   box-shadow: var(--aw-shadow-soft);
 }
 
+.aw-root .aw-metric-placeholder {
+  display: inline-block;
+  width: min(6ch, 80%);
+  height: .8em;
+  background: color-mix(in srgb, var(--aw-on-console) 18%, transparent);
+  border-radius: var(--aw-radius-sm);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .aw-root .aw-metric-placeholder { animation: aw-drive-shimmer 1.15s ease-in-out 180ms infinite alternate; }
+  .aw-root .aw-dashboard-page > .aw-console-hero:not(.aw-metric-loading),
+  .aw-root .aw-submission-tasks__list { animation: aw-data-ready 140ms var(--aw-ease-enter); }
+  .aw-root .aw-async-state--loading::after {
+    content: '';
+    width: min(32%, 8rem);
+    height: .6rem;
+    border-radius: var(--aw-radius-md);
+    background: var(--aw-hairline);
+    animation: aw-drive-shimmer 1.15s ease-in-out 180ms infinite alternate;
+  }
+}
+
+@keyframes aw-data-ready { from { opacity: .64; } }
+
 .aw-async-state--error {
   border-color: color-mix(in srgb, var(--aw-danger) 38%, var(--aw-hairline));
   color: var(--aw-danger);
 }
 
-.aw-route-view,
-.aw-motion-reveal {
+.aw-root .aw-route-view {
   min-width: 0;
 }
 
-.aw-motion-reveal {
-  opacity: 0;
-  transform: translateY(var(--aw-motion-shift-distance, 8px));
-  transition:
-    opacity var(--aw-motion-enter) var(--aw-ease-enter),
-    transform var(--aw-motion-enter) var(--aw-ease-enter);
+.aw-route-progress {
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 100;
+  height: 3px;
+  overflow: hidden;
+  pointer-events: none;
+  background: var(--aw-surface-muted);
 }
 
-.aw-motion-reveal.aw-motion-revealed {
-  opacity: 1;
-  transform: none;
+.aw-route-progress::after {
+  content: '';
+  display: block;
+  width: 40%;
+  height: 100%;
+  background: var(--aw-accent);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .aw-motion-reveal {
-    opacity: 1;
-    transform: none;
-    transition: none;
+@media (prefers-reduced-motion: no-preference) {
+  .aw-route-progress::after { animation: aw-navigating 1s ease-in-out infinite; }
+  .aw-root .aw-command-enter-active { transition: opacity 160ms var(--aw-ease-enter); }
+  .aw-root .aw-command-leave-active { transition: opacity 110ms var(--aw-ease-exit); }
+  .aw-root .aw-command-enter-from, .aw-root .aw-command-leave-to { opacity: 0; }
+  .aw-root :is(.aw-command-enter-active, .aw-command-leave-active) .aw-command__panel {
+    transition: transform 150ms var(--aw-ease-enter);
+    transform-origin: top;
   }
+  .aw-root .aw-command-enter-from .aw-command__panel { transform: translateY(-6px) scale(.992); }
+  .aw-root .aw-command-leave-to .aw-command__panel { transform: translateY(-3px); }
+}
+
+@keyframes aw-navigating {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(250%); }
 }
 
 .aw-command {
@@ -7713,17 +7744,31 @@ a.aw-submission-tasks__row:hover {
   font-size: var(--aw-font-size-sm);
 }
 
-.aw-upload-ledger__table tr.aw-upload-ledger__row-skeleton td {
-  padding-top: 13px;
-  padding-bottom: 13px;
+.aw-root .aw-upload-ledger__row-skeleton td {
+  height: 62px;
+}
+
+.aw-root .aw-upload-ledger__row-skeleton :is(td:first-child, td:nth-child(2)) {
+  padding-inline: 4px;
+}
+
+.aw-root .aw-upload-ledger__row-skeleton td:nth-child(3n) .aw-upload-ledger__skeleton { width: 72%; }
+.aw-root .aw-upload-ledger__row-skeleton:nth-child(even) td:nth-child(3n+4) .aw-upload-ledger__skeleton { width: 82%; }
+.aw-root .aw-upload-ledger__row-skeleton .aw-upload-ledger__skeleton--sub {
+  max-width: 58%;
+  margin-top: 6px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .aw-root .aw-upload-ledger__row-skeleton .aw-upload-ledger__skeleton--thumb {
+    animation: aw-drive-shimmer 1.15s ease-in-out 180ms infinite alternate;
+  }
 }
 
 .aw-upload-ledger__skeleton {
   display: block;
-  height: 12px;
+  height: 10px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--aw-ink) 9%, transparent);
-  animation: aw-drive-shimmer 1.2s ease-in-out infinite alternate;
 }
 
 .aw-upload-ledger__skeleton--dot {
@@ -7734,7 +7779,8 @@ a.aw-submission-tasks__row:hover {
 }
 
 .aw-upload-ledger__skeleton--thumb {
-  width: 38px;
+  margin: auto;
+  width: min(38px, 100%);
   height: 38px;
   border-radius: var(--aw-radius-sm);
 }
@@ -11311,7 +11357,7 @@ a.aw-submission-tasks__row:hover {
   width: min(100%, 1800px);
 }
 
-.aw-upload-ledger__table :is(th, td):last-child {
+.aw-upload-ledger__table :is(th, td):last-child:not([colspan]) {
   position: sticky;
   right: 0;
   background: var(--aw-paper);
@@ -11611,5 +11657,20 @@ a.aw-submission-tasks__row:hover {
 
   .aw-form-action {
     flex-wrap: wrap;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .aw-root :is(.aw-nav-item, .aw-simple-nav__item) svg { transition: transform var(--aw-motion-fast) var(--aw-ease-enter); }
+  .aw-root :is(.aw-nav-item, .aw-simple-nav__item):active svg { transform: scale(.92); }
+  .aw-root :is(.aw-primary-button, .aw-secondary-button, .aw-command-button, .aw-grid-button) {
+    transition: background-color var(--aw-motion-fast), border-color var(--aw-motion-fast), color var(--aw-motion-fast), scale 120ms var(--aw-ease-enter);
+  }
+  .aw-root :is(.aw-primary-button, .aw-secondary-button, .aw-command-button, .aw-grid-button):enabled:active {
+    scale: .975;
+    transition-duration: 70ms;
+  }
+  .aw-root .aw-upload-ledger__table tbody tr:not(.aw-upload-ledger__row-skeleton) {
+    transition: background-color var(--aw-motion-fast) var(--aw-ease-standard);
   }
 }

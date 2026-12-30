@@ -86,6 +86,10 @@ const pages = [
     path: '/users',
     ready: '.user-management-view',
     prepare: async (page) => {
+      const orgToggle = page.getByRole('button', { name: '组织筛选', exact: true })
+      if (await orgToggle.isVisible() && await orgToggle.getAttribute('aria-expanded') === 'false') {
+        await orgToggle.click()
+      }
       await page.getByRole('button', { name: '设置部门默认角色' }).first().click()
       await page.waitForSelector('.org-policy-modal .role-check', { state: 'visible' })
       await page.waitForTimeout(200)
@@ -253,6 +257,23 @@ async function runVisualPass() {
             await entry.prepare(page)
           }
 
+          // A mounted route can still contain a failed or not-yet-ready sheet.
+          if (await page.locator('.compose-grid__canvas-shell').isVisible()) {
+            await page.waitForFunction(() => {
+              // Univer creates a zero-size document canvas before the sheet.
+              // Wait for ink in the sheet header, not just a mounted canvas.
+              const canvases = document.querySelectorAll('.compose-grid__canvas.is-ready canvas')
+              return Array.from(canvases).some(canvas => {
+                if (!canvas.width || !canvas.height) return false
+                const pixels = canvas.getContext('2d')?.getImageData(0, 0, 256, 96).data
+                if (!pixels) return false
+                for (let i = 0; i < pixels.length; i += 4) {
+                  if (pixels[i + 3] && pixels[i] < 160) return true
+                }
+                return false
+              })
+            })
+          }
           const fileName = screenshotFileName(viewport, entry)
           const outputPath = path.join(targetDir, fileName)
           await page.screenshot({

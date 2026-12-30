@@ -1,9 +1,10 @@
 <template>
   <button
     :type="type"
-    class="inline-flex items-center justify-center rounded-xl text-sm font-medium font-headline transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--yb-brand-accent)_/_0.45)] focus-visible:ring-offset-2 active:scale-[0.98] disabled:cursor-not-allowed disabled:border-[rgb(var(--yb-border))] disabled:bg-[rgb(var(--yb-surface-muted))] disabled:text-[rgb(var(--yb-text-faint))] disabled:shadow-none disabled:hover:border-[rgb(var(--yb-border))] disabled:hover:bg-[rgb(var(--yb-surface-muted))] disabled:hover:text-[rgb(var(--yb-text-faint))]"
+    class="inline-flex items-center justify-center rounded-xl text-sm font-medium font-headline base-action focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--yb-brand-accent)_/_0.45)] focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:border-[rgb(var(--yb-border))] disabled:bg-[rgb(var(--yb-surface-muted))] disabled:text-[rgb(var(--yb-text-faint))] disabled:shadow-none disabled:hover:border-[rgb(var(--yb-border))] disabled:hover:bg-[rgb(var(--yb-surface-muted))] disabled:hover:text-[rgb(var(--yb-text-faint))]"
     :class="buttonClass"
     :disabled="disabled || loading"
+    :aria-busy="loading"
     @click="onClick"
   >
     <BaseSpinner
@@ -71,3 +72,15 @@ function onClick(e: MouseEvent) {
   emit('click', e)
 }
 </script>
+
+<style scoped>
+@media (prefers-reduced-motion: no-preference) {
+  .base-action {
+    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, scale 120ms ease-out;
+  }
+  .base-action:enabled:active {
+    scale: .975;
+    transition-duration: 70ms;
+  }
+}
+</style>

@@ -20,14 +20,18 @@ import WorkbenchHeaderActions from './WorkbenchHeaderActions.vue'
 import GlobalDownloadCenter from '../shared/download/GlobalDownloadCenter.vue'
 import GlobalUploadCenter from '../shared/drive/GlobalUploadCenter.vue'
 import IconfontActionIcon from '../shared/icons/IconfontActionIcon.vue'
-import MotionReveal from '../shared/ui/MotionReveal.vue'
+import { useSearchTransition } from '@/shared/motion/useSearchTransition'
+import { useContentReveal } from '@/shared/motion/useContentReveal'
 import { V1SocketClient } from '@/services/ws/v1Socket'
 import { lanMediaEnabled, lanMediaBusy, lanMediaNotice, toggleLANMedia } from '@/services/mediaDelivery'
 
 const SETTLEMENT_HUB_TAB_KEY = 'aw-settlement-hub-tab'
 
 const route = useRoute()
+const routeContent = ref<HTMLElement | null>(null)
+useContentReveal(routeContent, () => route.path)
 const router = useRouter()
+const commandTransition = useSearchTransition()
 const commandOpen = ref(false)
 const commandListRef = ref<HTMLElement | null>(null)
 const commandQuery = ref('')
@@ -132,12 +136,10 @@ function startNotificationRealtime() {
   notificationSocket.connect()
 }
 
-async function openCommand() {
+function openCommand() {
   commandOpen.value = true
   commandIndex.value = 0
   commandNotice.value = ''
-  await nextTick()
-  commandInputRef.value?.focus()
 }
 
 function toggleCommand() {
@@ -145,7 +147,7 @@ function toggleCommand() {
     closeCommand()
     return
   }
-  void openCommand()
+  openCommand()
 }
 
 function closeCommand() {
@@ -282,16 +284,16 @@ watch(commandQuery, () => {
         </div>
       </header>
 
-      <main class="aw-shell__content" :class="{ 'aw-shell__content--wide': ['/drive', '/upload-overview', '/settlement', '/reports', '/performance'].includes(route.path) }">
+      <main ref="routeContent" class="aw-shell__content" :class="{ 'aw-shell__content--wide': ['/drive', '/upload-overview', '/settlement', '/reports', '/performance'].includes(route.path) }">
         <div v-if="error" class="aw-inline-alert">{{ error }}</div>
         <div v-else-if="loading && !bootstrap" class="aw-inline-alert">正在进入工作台</div>
         <RouterView v-slot="{ Component, route: activeRoute }">
           <KeepAlive>
             <component v-if="activeRoute.meta.keepAlive" :is="Component" class="aw-route-view" />
           </KeepAlive>
-          <MotionReveal v-if="!activeRoute.meta.keepAlive" :key="activeRoute.path" class="aw-route-view">
+          <div v-if="!activeRoute.meta.keepAlive" :key="activeRoute.path" class="aw-route-view">
             <component :is="Component" />
-          </MotionReveal>
+          </div>
         </RouterView>
       </main>
     </section>
@@ -299,6 +301,7 @@ watch(commandQuery, () => {
     <GlobalUploadCenter />
     <GlobalDownloadCenter />
 
+    <Transition name="aw-command" v-bind="commandTransition">
     <div v-if="commandOpen" class="aw-command" role="dialog" aria-modal="true" aria-label="命令面板" @keydown="handleCommandKeydown">
       <div class="aw-command__panel">
         <div class="aw-command__input">
@@ -339,5 +342,6 @@ watch(commandQuery, () => {
       </div>
       <button class="aw-command__scrim" type="button" aria-label="关闭命令面板" @click="closeCommand" />
     </div>
+    </Transition>
   </div>
 </template>

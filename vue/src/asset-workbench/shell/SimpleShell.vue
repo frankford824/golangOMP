@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { RouterLink, RouterView, useRoute } from 'vue-router'
 import { HandCoins, HardDrive, ImagePlus, LayoutDashboard, Table2 } from 'lucide-vue-next'
 
@@ -8,7 +8,7 @@ import { canAccessPath } from '@aw/app/access'
 import { workbenchProfileStatusMeta } from '@aw/shared/format/status'
 import GlobalDownloadCenter from '../shared/download/GlobalDownloadCenter.vue'
 import GlobalUploadCenter from '../shared/drive/GlobalUploadCenter.vue'
-import MotionReveal from '../shared/ui/MotionReveal.vue'
+import { useContentReveal } from '@/shared/motion/useContentReveal'
 import WorkbenchHeaderActions from './WorkbenchHeaderActions.vue'
 
 const props = defineProps<{
@@ -16,6 +16,8 @@ const props = defineProps<{
 }>()
 
 const route = useRoute()
+const routeContent = ref<HTMLElement | null>(null)
+useContentReveal(routeContent, () => route.path)
 
 const displayName = computed(() => props.bootstrap?.profile?.real_name || props.bootstrap?.user?.name || props.bootstrap?.user?.username || '我的账号')
 const profileHint = computed(() => workbenchProfileStatusMeta(props.bootstrap?.profile).label)
@@ -60,14 +62,14 @@ const visibleNavItems = computed(() => {
       <WorkbenchHeaderActions class="aw-simple-account-actions" :display-name="displayName" :profile-hint="profileHint" />
     </header>
 
-    <main class="aw-simple">
+    <main ref="routeContent" class="aw-simple">
       <RouterView v-slot="{ Component, route: activeRoute }">
         <KeepAlive>
           <component v-if="activeRoute.meta.keepAlive" :is="Component" class="aw-route-view" />
         </KeepAlive>
-        <MotionReveal v-if="!activeRoute.meta.keepAlive" :key="activeRoute.path" class="aw-route-view">
+        <div v-if="!activeRoute.meta.keepAlive" :key="activeRoute.path" class="aw-route-view">
           <component :is="Component" />
-        </MotionReveal>
+        </div>
       </RouterView>
     </main>
 

@@ -210,7 +210,7 @@
 
     <!-- 主内容区（三态统一包裹） -->
     <div class="task-workspace" :class="{ 'has-inspector': peekTask, 'task-workspace--oa': oaEnabled }">
-    <div ref="taskCardsViewport" class="task-results" :class="{ 'desktop-region-scroll': !oaEnabled }" role="region" aria-label="任务列表" tabindex="0">
+    <div ref="taskCardsViewport" class="task-results" :class="{ 'desktop-region-scroll': !oaEnabled }" role="region" :aria-busy="tasksStore.loading" aria-label="任务列表" tabindex="0">
       <AsyncStateWrapper
         :loading="tasksStore.loading"
         :error="tasksStore.loadError"
@@ -220,6 +220,25 @@
         :skeleton-rows="6"
         @retry="refreshList(true)"
       >
+        <template v-if="!oaEnabled" #skeleton>
+          <div class="task-cards" aria-hidden="true">
+            <div v-for="i in 3" :key="i" class="task-placeholder">
+              <div class="placeholder-line">
+                <BaseSkeleton :animated="false" width="15px" height="15px" />
+                <BaseSkeleton :animated="false" width="32%" height="11px" />
+                <BaseSkeleton :animated="false" class="ml-auto" width="21%" height="18px" />
+              </div>
+              <BaseSkeleton :animated="false" :width="i === 2 ? '46%' : '60%'" height="15px" />
+              <div class="placeholder-line"><BaseSkeleton :animated="false" width="14%" height="11px" /><BaseSkeleton :animated="false" width="21%" height="11px" /></div>
+              <BaseSkeleton :animated="false" width="30%" height="11px" />
+              <BaseSkeleton :animated="false" width="22%" height="11px" />
+              <div class="placeholder-line"><BaseSkeleton :animated="false" width="27%" height="11px" /><BaseSkeleton :animated="false" class="ml-auto" width="38%" height="11px" /></div>
+              <div class="placeholder-line placeholder-dates">
+                <BaseSkeleton :animated="false" v-for="n in 3" :key="n" width="23%" height="23px" />
+              </div>
+            </div>
+          </div>
+        </template>
         <template #empty-action>
           <BaseButton
             v-if="can('task.create')"
@@ -720,6 +739,8 @@ import TaskParticipation from '@/components/task/TaskParticipation.vue'
 import TaskCard from '@/components/task/TaskCard.vue'
 import { useModalA11y } from '@/composables/useModalA11y'
 import AsyncStateWrapper from '@/components/base/AsyncStateWrapper.vue'
+import BaseSkeleton from '@/components/base/BaseSkeleton.vue'
+import { useContentReveal } from '@/shared/motion/useContentReveal'
 import BaseButton from '@/components/base/BaseButton.vue'
 import BaseInput from '@/components/base/BaseInput.vue'
 import BaseModal from '@/components/base/BaseModal.vue'
@@ -844,6 +865,7 @@ function queryPageSize(value: unknown) {
 let restoringListQuery = false
 const page = ref(queryPage(route.query.page))
 const taskCardsViewport = ref<HTMLElement | null>(null)
+useContentReveal(taskCardsViewport, () => !oaEnabled && !tasksStore.loading)
 const pageSize = ref(queryPageSize(route.query.page_size))
 const showBatchAssign = ref(false)
 const showBatchAuditHandover = ref(false)
@@ -2539,6 +2561,38 @@ watch(totalPages, (value) => {
 </script>
 
 <style scoped>
+.task-placeholder {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  height: 220px;
+  background: rgb(var(--yb-surface));
+  border: 1px solid rgb(var(--yb-border));
+  border-radius: 13px;
+  padding: 10px 13px 12px 15px;
+}
+.task-placeholder::before {
+  content: '';
+  position: absolute;
+  inset: 10px auto 10px 0;
+  width: 3px;
+  background: rgb(var(--yb-border));
+  border-radius: 3px;
+}
+.placeholder-line { display: flex; gap: 10px; align-items: center; }
+.placeholder-dates {
+  justify-content: space-between;
+  border-top: 1px solid rgb(var(--yb-border));
+  padding-top: 10px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .task-placeholder {
+    animation: task-placeholder-pulse 1.1s ease-in-out 180ms infinite alternate;
+  }
+}
+@keyframes task-placeholder-pulse { to { opacity: .68; } }
+
 .task-list-view {
   display: flex;
   flex-direction: column;

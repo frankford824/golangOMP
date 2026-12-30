@@ -223,15 +223,19 @@ const emit = defineEmits<{
   width: 3px;
   border-radius: 3px;
   background: var(--tc-rail);
-  transition: inset 0.18s ease;
+  transition: inset 160ms ease-out;
 }
+.tc:focus-within,
 .tc:hover {
-  transform: translateY(-2px);
   border-color: rgb(var(--yb-brand) / 0.45);
   box-shadow: 0 14px 30px -16px rgb(var(--yb-shadow-stone) / 0.22);
 }
-.tc:hover::before {
+.tc:is(:hover, :focus-within, .tc--selected)::before {
   inset: 0 auto 0 0;
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .tc:hover { transform: translateY(-2px); }
+  .tc:hover:active { transform: none; transition-duration: 75ms; }
 }
 .tc--customization {
   --tc-rail: rgb(var(--yb-purple-text));

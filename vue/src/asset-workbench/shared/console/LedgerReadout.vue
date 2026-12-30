@@ -4,8 +4,8 @@ import { Maximize2 } from 'lucide-vue-next'
 import { DialogClose, DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui'
 
 import IconfontActionIcon from '@aw/shared/icons/IconfontActionIcon.vue'
-import { animateOpacity, ledgerCloseMotion, ledgerOpenMotion } from '@aw/shared/motion/useFlip'
-import { prefersReducedMotion, readAssetMotionTokens } from '@aw/shared/motion/tokens'
+import { ledgerOpenMotion, ledgerCloseMotion } from '@aw/shared/motion/useFlip'
+import { prefersReducedMotion } from '@aw/shared/motion/tokens'
 import { useScrollLock } from '@aw/shared/motion/useScrollLock'
 
 interface LedgerSegment {
@@ -25,123 +25,80 @@ defineProps<{
 }>()
 
 const activeSegment = ref<LedgerSegment | null>(null)
-const backdropRef = ref<HTMLElement | null>(null)
-const surfaceRef = ref<HTMLElement | null>(null)
-const contentRef = ref<HTMLElement | null>(null)
-const closeBtnRef = ref<HTMLButtonElement | null>(null)
+const layerRef = ref<HTMLElement | null>(null)
+function panelElements() {
+  return {
+    surface: layerRef.value?.querySelector<HTMLElement>('.aw-ledger-sheet'),
+    backdrop: layerRef.value?.querySelector<HTMLElement>('.aw-ledger-sheet__backdrop') ?? null,
+  }
+}
 const { lock, unlock } = useScrollLock('aw-ledger-locked')
 
 let originEl: HTMLElement | null = null
-let lastFocused: HTMLElement | null = null
 let closing = false
-let openingMotion: Animation[] = []
+let animations: Animation[] = []
 
 function segmentId(segment: LedgerSegment, index: number) {
   return segment.key || `seg-${index}`
 }
 
-async function openSegment(segment: LedgerSegment, event: MouseEvent) {
+function openSegment(segment: LedgerSegment, event: MouseEvent) {
   if (activeSegment.value || closing) return
   originEl = event.currentTarget as HTMLElement
-  lastFocused = originEl
   activeSegment.value = segment
   lock()
-
-  await nextTick()
-  if (activeSegment.value !== segment || closing || prefersReducedMotion()) return
-  const surface = surfaceRef.value
-  const backdrop = backdropRef.value
-  const motion = readAssetMotionTokens(surface)
-
-  if (backdrop) openingMotion.push(animateOpacity(backdrop, 0, 1, motion.standard, 'ease'))
-  if (surface && originEl) openingMotion.push(ledgerOpenMotion(surface, originEl))
 }
+
+// The portal mounts after the state change. Measure the actual panel only
+// once its DOM ref exists, including when the dialog is opened by keyboard.
+watch(layerRef, () => {
+  const { surface, backdrop } = panelElements()
+  if (!surface || !originEl || closing || prefersReducedMotion() || !surface.animate) return
+  animations = ledgerOpenMotion(surface, originEl, backdrop)
+}, { flush: 'post' })
 
 function onDialogOpenChange(open: boolean) {
   if (!open) void closeSegment()
 }
 
-async function focusCloseButton() {
-  await nextTick()
-  const focus = () => {
-    if (!activeSegment.value || closing) return
-    const closeButton =
-      (closeBtnRef.value instanceof HTMLButtonElement ? closeBtnRef.value : null) ??
-      document.querySelector<HTMLButtonElement>('.aw-ledger-sheet__close')
-    closeButton?.focus()
-  }
-  window.requestAnimationFrame(focus)
-  window.setTimeout(focus, readAssetMotionTokens().fast)
+function focusCloseButton() {
+  layerRef.value?.querySelector<HTMLButtonElement>('.aw-ledger-sheet__close')?.focus({ preventScroll: true })
+}
+
+function cancelMotion() {
+  for (const animation of animations) animation.cancel()
+  animations = []
 }
 
 async function closeSegment() {
   if (!activeSegment.value || closing) return
   closing = true
-  const interruptedEntry = openingMotion.some((animation) => animation.pending || animation.playState === 'running')
-  cancelOpeningMotion()
-  if (interruptedEntry) {
-    teardown()
-    return
-  }
-
-  const surface = surfaceRef.value
-  const backdrop = backdropRef.value
-  const tasks: Promise<unknown>[] = []
-  const motion = readAssetMotionTokens(surface)
-
-  if (backdrop && !prefersReducedMotion()) {
-    tasks.push(animateOpacity(backdrop, 1, 0, motion.exit, 'ease').finished.catch(() => {}))
-  }
-
-  if (surface && originEl && !prefersReducedMotion()) {
-    if (contentRef.value) {
-      animateOpacity(contentRef.value, 1, 0, motion.shift, motion.easeExit)
+  const { surface, backdrop } = panelElements()
+  const origin = originEl
+  if (surface?.animate && origin?.isConnected && !prefersReducedMotion()) {
+    if (animations.some(a => a.playState === 'running')) {
+      // Continue from the visible frame on an early Escape.
+      for (const animation of animations) animation.reverse()
+    } else {
+      cancelMotion()
+      animations = ledgerCloseMotion(surface, origin, backdrop)
     }
-    tasks.push(ledgerCloseMotion(surface, originEl).finished.catch(() => {}))
+    await Promise.allSettled(animations.map(a => a.finished))
   }
-
-  await Promise.all(tasks)
-  teardown()
-}
-
-function teardown() {
-  const focusTarget = lastFocused
+  if (!closing) return
   activeSegment.value = null
-  originEl = null
   unlock()
-  lastFocused = null
+  await nextTick()
+  cancelMotion()
+  originEl = null
   closing = false
-  restoreFocus(focusTarget)
-}
-
-function restoreFocus(target: HTMLElement | null) {
-  if (!target?.isConnected) return
-  const focus = () => target.focus({ preventScroll: true })
-  void nextTick(() => {
-    window.requestAnimationFrame(focus)
-    window.setTimeout(focus, 0)
-  })
-}
-
-function cancelOpeningMotion() {
-  for (const animation of openingMotion) animation.cancel()
-  openingMotion = []
+  if (origin?.isConnected) origin.focus({ preventScroll: true })
 }
 
 onBeforeUnmount(() => {
-  cancelOpeningMotion()
-  unlock()
+  closing = false
+  cancelMotion()
 })
-
-watch(
-  activeSegment,
-  (segment) => {
-    if (segment) {
-      void focusCloseButton()
-    }
-  },
-  { flush: 'post' },
-)
 </script>
 
 <template>
@@ -184,9 +141,9 @@ watch(
   <Teleport to="body">
     <DialogRoot :open="Boolean(activeSegment)" @update:open="onDialogOpenChange">
       <DialogPortal>
-        <div v-if="activeSegment" class="aw-token-scope aw-ledger-sheet-layer">
+        <div v-if="activeSegment" ref="layerRef" class="aw-token-scope aw-ledger-sheet-layer">
           <DialogOverlay as-child>
-            <div ref="backdropRef" class="aw-ledger-sheet__backdrop" @click="closeSegment" />
+            <div class="aw-ledger-sheet__backdrop" @click="closeSegment" />
           </DialogOverlay>
           <DialogContent
             as-child
@@ -194,7 +151,7 @@ watch(
             @open-auto-focus.prevent="focusCloseButton"
             @close-auto-focus.prevent
           >
-            <div ref="surfaceRef" class="aw-ledger-sheet">
+            <div class="aw-ledger-sheet">
               <header class="aw-ledger-sheet__head">
                 <div class="aw-ledger-sheet__head-copy">
                   <DialogTitle as-child>
@@ -209,12 +166,12 @@ watch(
                   </DialogDescription>
                 </div>
                 <DialogClose as-child>
-                  <button ref="closeBtnRef" class="aw-ledger-sheet__close" type="button" aria-label="收起明细" autofocus>
+                  <button class="aw-ledger-sheet__close" type="button" aria-label="收起明细" autofocus>
                     <IconfontActionIcon name="close" :size="18" />
                   </button>
                 </DialogClose>
               </header>
-              <div ref="contentRef" class="aw-ledger-sheet__body">
+              <div class="aw-ledger-sheet__body">
                 <slot name="detail" :segment="activeSegment">
                   <p class="aw-copy">这一项暂无展开明细。</p>
                 </slot>

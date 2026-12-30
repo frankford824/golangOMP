@@ -98,6 +98,24 @@ onMounted(() => {
       loading-label="正在读取月度指标"
       @retry="settlementRequest.run"
     >
+      <template #loading>
+        <section class="aw-console-hero aw-metric-loading" role="status">
+          <div class="aw-console-hero__head">
+            <div>
+              <p class="aw-eyebrow">{{ month }}</p>
+              <h2 class="aw-console-hero__title">月度指标</h2>
+            </div>
+            <span class="aw-visually-hidden">正在读取月度指标</span>
+          </div>
+          <div class="aw-ledger" aria-hidden="true">
+            <div v-for="segment in ledgerSegments" :key="segment.key" class="aw-ledger__cell">
+              <span class="aw-ledger__label">{{ segment.label }}</span>
+              <span class="aw-ledger__value"><span class="aw-metric-placeholder" /></span>
+              <span class="aw-ledger__hint">{{ segment.hint }}</span>
+            </div>
+          </div>
+        </section>
+      </template>
       <LedgerReadout v-if="settlement" :eyebrow="month" title="月度指标" :segments="ledgerSegments">
         <template #detail>
           <div class="aw-sheet-detail">

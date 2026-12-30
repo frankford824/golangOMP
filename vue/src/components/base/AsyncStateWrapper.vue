@@ -1,18 +1,12 @@
 <template>
-  <template v-if="loading">
-    <div class="bg-[rgb(var(--yb-surface))] rounded-2xl border border-[rgb(var(--yb-border))] shadow-sm p-6">
-      <slot name="skeleton">
-        <div class="space-y-2">
-          <BaseSkeleton
-            v-for="i in skeletonRows"
-            :key="i"
-            width="100%"
-            height="2.5rem"
-          />
-        </div>
-      </slot>
-    </div>
-  </template>
+  <div v-if="loading" role="status">
+    <span class="sr-only">正在加载</span>
+    <slot name="skeleton">
+      <div class="space-y-2 bg-[rgb(var(--yb-surface))] rounded-2xl border border-[rgb(var(--yb-border))] shadow-sm p-6">
+        <BaseSkeleton v-for="i in skeletonRows" :key="i" width="100%" height="2.5rem" />
+      </div>
+    </slot>
+  </div>
   <template v-else-if="error">
     <div class="bg-[rgb(var(--yb-surface))] rounded-2xl border border-[rgb(var(--yb-border))] shadow-sm p-6">
       <BaseErrorState :title="errorTitle ?? '加载失败'" :description="error" @retry="$emit('retry')" />

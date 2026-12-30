@@ -54,7 +54,7 @@ withDefaults(
     rgb(var(--yb-surface) / 0.72) 46%,
     transparent 100%
   );
-  animation: base-skeleton-shimmer 1.4s ease-in-out infinite;
+  animation: base-skeleton-shimmer 1.5s ease-in-out 180ms infinite;
 }
 
 @keyframes base-skeleton-shimmer {

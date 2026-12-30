@@ -1,4 +1,5 @@
 <template>
+  <Transition name="search-panel" v-bind="searchTransition">
   <div v-if="open" class="global-search-overlay fixed inset-0 z-50 bg-[rgb(var(--yb-shadow)/0.4)] p-6" @click.self="close">
     <div
       class="global-search-panel mx-auto max-w-4xl rounded-xl border border-[var(--v1-border)] bg-[rgb(var(--yb-surface))] p-4 shadow-2xl"
@@ -126,10 +127,12 @@
       </div>
     </div>
   </div>
+  </Transition>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useSearchTransition } from '@/shared/motion/useSearchTransition'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   emptyGlobalSearchBundle,
@@ -514,11 +517,7 @@ function onKeydown(event: KeyboardEvent): void {
   }
 }
 
-watch(open, async (value) => {
-  if (!value) return
-  await nextTick()
-  inputRef.value?.focus()
-})
+const searchTransition = useSearchTransition()
 
 function onOnlineStateChange(): void {
   const wasOffline = !online.value
@@ -546,6 +545,19 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+@media (prefers-reduced-motion: no-preference) {
+  .search-panel-enter-active { transition: opacity 160ms ease-out; }
+  .search-panel-leave-active { transition: opacity 110ms ease-in; }
+  .search-panel-enter-from, .search-panel-leave-to { opacity: 0; }
+  .search-panel-enter-active .global-search-panel,
+  .search-panel-leave-active .global-search-panel {
+    transition: transform 150ms cubic-bezier(.2, 0, 0, 1);
+    transform-origin: top;
+  }
+  .search-panel-enter-from .global-search-panel { transform: translateY(-6px) scale(.992); }
+  .search-panel-leave-to .global-search-panel { transform: translateY(-3px); }
+}
+
 .global-search-overlay.fixed.inset-0 {
   z-index: 7000;
   background: rgb(var(--yb-shadow) / 0.16);

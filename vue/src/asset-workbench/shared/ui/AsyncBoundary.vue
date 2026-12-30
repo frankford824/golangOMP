@@ -14,9 +14,11 @@ defineEmits<{
 </script>
 
 <template>
-  <div v-if="loading" class="aw-async-state" role="status">
-    {{ loadingLabel || '正在加载' }}
-  </div>
+  <slot v-if="loading" name="loading">
+    <div class="aw-async-state aw-async-state--loading" role="status">
+      {{ loadingLabel || '正在加载' }}
+    </div>
+  </slot>
   <div v-else-if="error" class="aw-async-state aw-async-state--error" role="alert">
     <span>{{ error }}</span>
     <button class="aw-secondary-button" type="button" @click="$emit('retry')">

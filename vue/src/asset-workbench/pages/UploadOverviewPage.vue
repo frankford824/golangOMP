@@ -3,6 +3,7 @@ import { archiveFormatOf, canOpenArchive } from '@aw/shared/drive/archiveFormat'
 import ArchiveBrowserDialog from '@aw/shared/drive/ArchiveBrowserDialog.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
+import { useContentReveal } from '@/shared/motion/useContentReveal'
 import { ArrowDownAZ, ArrowUpAZ, Download, Eye, FileArchive, FileDown, Inbox, Pencil, RefreshCw, Save, Trash2, X } from 'lucide-vue-next'
 
 import { buildTimestampedZipFilename, downloadBatchAsZip } from '@/utils/batchZipDownload'
@@ -67,7 +68,9 @@ const selectedIds = ref<Set<number>>(new Set())
 const selectionRows = ref<Map<number, WorkSelectionFile>>(new Map())
 const selectionLoading = ref(false)
 const pendingDeletion = ref<PendingWorkDeletion | null>(null)
-const loading = ref(false)
+const loading = ref(true)
+const ledgerBody = ref<HTMLElement | null>(null)
+useContentReveal(ledgerBody, () => !loading.value)
 const actionLoading = ref(false)
 const exporting = ref(false)
 const error = ref('')
@@ -1035,7 +1038,7 @@ onBeforeUnmount(() => {
 
       <section class="aw-upload-ledger__content" :class="{ 'has-detail': Boolean(selectedFile) }">
         <div class="aw-upload-ledger__table-wrap">
-          <table class="aw-upload-ledger__table">
+          <table class="aw-upload-ledger__table" :aria-busy="loading">
             <colgroup>
               <col class="aw-upload-ledger__col-check" />
               <col class="aw-upload-ledger__col-thumb" />
@@ -1099,12 +1102,15 @@ onBeforeUnmount(() => {
                 <th class="aw-upload-ledger__center">操作</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody ref="ledgerBody">
               <template v-if="loading">
                 <tr v-for="i in skeletonRowCount" :key="`skeleton-${i}`" class="aw-upload-ledger__row-skeleton" aria-hidden="true">
                   <td class="aw-upload-ledger__check"><span class="aw-upload-ledger__skeleton aw-upload-ledger__skeleton--dot" /></td>
                   <td><span class="aw-upload-ledger__skeleton aw-upload-ledger__skeleton--thumb" /></td>
-                  <td :colspan="canViewAmounts ? 13 : 12"><span class="aw-upload-ledger__skeleton" :style="{ width: `${92 - (i % 4) * 14}%` }" /></td>
+                  <td v-for="column in (canViewAmounts ? 13 : 12)" :key="column">
+                    <span class="aw-upload-ledger__skeleton" />
+                    <span v-if="column === 4 || column === 7" class="aw-upload-ledger__skeleton aw-upload-ledger__skeleton--sub" />
+                  </td>
                 </tr>
               </template>
               <tr v-else-if="listError">

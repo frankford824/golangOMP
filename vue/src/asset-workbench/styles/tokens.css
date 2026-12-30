@@ -107,8 +107,8 @@
   --aw-motion-standard: 200ms;
   --aw-motion-slow: 320ms;
   --aw-motion-deliberate: 400ms;
-  --aw-motion-enter: var(--aw-motion-deliberate);
-  --aw-motion-exit: 300ms;
+  --aw-motion-enter: 190ms;
+  --aw-motion-exit: 140ms;
   --aw-motion-stagger: var(--aw-motion-fast);
   --aw-motion-shift: 130ms;
   --aw-motion-shift-distance: 8px;

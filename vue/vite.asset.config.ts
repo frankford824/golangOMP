@@ -60,6 +60,9 @@ function stripVueUseInvalidPureAnnotations(): Plugin {
 }
 
 export default defineConfig({
+  // The two dev servers optimize different Univer graphs. Sharing .vite can
+  // load two copies of the dependency injector in an already-open main tab.
+  cacheDir: 'node_modules/.vite-asset',
   plugins: [assetWorkbenchDevFallback(), stripVueUseInvalidPureAnnotations(), ...sharedPlugins()],
   resolve: {
     alias: sharedAlias,

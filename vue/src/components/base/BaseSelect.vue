@@ -402,13 +402,14 @@ watch(filterQuery, () => {
 </style>
 
 <style scoped>
-.fade-scale-enter-active,
-.fade-scale-leave-active {
-  transition: opacity 0.12s ease-out, transform 0.12s ease-out;
-}
-.fade-scale-enter-from,
-.fade-scale-leave-to {
-  opacity: 0;
-  transform: translateY(-2px) scale(0.98);
+.fade-scale-leave-active { pointer-events: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .fade-scale-enter-active, .fade-scale-leave-active {
+    transition: opacity 110ms ease-out, transform 130ms cubic-bezier(.2, 0, 0, 1);
+  }
+  .fade-scale-enter-from, .fade-scale-leave-to {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
 }
 </style>

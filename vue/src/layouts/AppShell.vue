@@ -141,7 +141,7 @@
       <TaskCenterTabs v-if="oaEnabled && !desktop && taskCenterSubpage" />
       <div v-if="oaEnabled" ref="desktopStatus" class="oa-page-status" />
       <div ref="contentScroller" :class="{ 'oa-dashboard-viewport': oaEnabled && ($route.path === '/operations' || $route.path.startsWith('/operations/') || $route.path === '/me/performance' || $route.name === 'Dashboard') }" class="app-page-scroll flex-1 overflow-auto custom-scrollbar isolate" :data-workspace="desktopWorkspace">
-        <main class="content">
+        <main ref="routeContent" class="content">
           <div v-if="oaEnabled && (oaAccessState === 'unavailable' || feeAccessBlocked)" class="oa-access-status">
             <span role="status">{{ oaAccessMessage }}</span>
             <button v-if="oaAccessState === 'unavailable'" type="button" :disabled="oaAccessChecking" @click="retryOAAccess">
@@ -215,7 +215,9 @@
 
 <script setup lang="ts">
 import { ref, computed, provide, watch, nextTick, onMounted, onUnmounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { isNavigationFailure, NavigationFailureType, useRouter } from 'vue-router'
+import { useRouteProgress } from '@/shared/motion/useRouteProgress'
+import { useContentReveal } from '@/shared/motion/useContentReveal'
 import { Menu, Search, PanelLeftOpen, PanelLeftClose } from 'lucide-vue-next'
 import { usePermissionsStore } from '@/stores/permissions'
 import { resolveFirstAccessibleHomeRoute } from '@/router/home-fallback'
@@ -371,11 +373,12 @@ watch(pageTitle, title => {
 const searchOpen = ref(false)
 const notificationOpen = ref(false)
 const mobileSidebarOpen = ref(false)
-const routeLoading = ref(false)
+const routeContent = ref<HTMLElement | null>(null)
+useContentReveal(routeContent, () => !oaEnabled && router.currentRoute.value.path)
+const routeLoading = useRouteProgress(router)
 const contentScroller = ref<HTMLElement | null>(null)
 const routeScrollPositions = new Map<string, number>()
 const oaScroll = oaEnabled ? createReturnScroll() : undefined
-let routeLoadingTimer: ReturnType<typeof setTimeout> | null = null
 let removeRouteBeforeGuard: (() => void) | null = null
 let removeRouteAfterHook: (() => void) | null = null
 let removeRouteErrorHook: (() => void) | null = null
@@ -499,33 +502,9 @@ function closeMobileSidebar() {
   mobileSidebarOpen.value = false
 }
 
-function startRouteLoading() {
-  if (routeLoadingTimer) clearTimeout(routeLoadingTimer)
-  routeLoadingTimer = setTimeout(() => {
-    routeLoading.value = true
-  }, 140)
-}
-
-function stopRouteLoading() {
-  if (routeLoadingTimer) {
-    clearTimeout(routeLoadingTimer)
-    routeLoadingTimer = null
-  }
-  routeLoading.value = false
-  closeMobileSidebar()
-}
-
-function onGlobalKeydown(event: KeyboardEvent) {
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
-    event.preventDefault()
-    searchOpen.value = true
-  }
-}
-
 onMounted(() => {
   deskQuery?.addEventListener('change', syncDesktop)
   wideSidebar?.addEventListener('change', syncDesktop)
-  window.addEventListener('keydown', onGlobalKeydown)
   if (oaEnabled) {
     window.addEventListener('focus', refreshVisibleOAAccess)
     document.addEventListener('visibilitychange', refreshVisibleOAAccess)
@@ -547,11 +526,11 @@ onMounted(() => {
       if (oaScroll) oaScroll.capture(contentScroller.value, from.fullPath, String(permissionsStore.currentUser?.id ?? ''))
       else routeScrollPositions.set(from.fullPath, contentScroller.value.scrollTop)
     }
-    startRouteLoading()
     next()
   })
   removeRouteAfterHook = router.afterEach((to, _from, failure) => {
-    stopRouteLoading()
+    if (failure && isNavigationFailure(failure, NavigationFailureType.cancelled)) return
+    closeMobileSidebar()
     void nextTick(() => {
       if (failure || !contentScroller.value || router.currentRoute.value.fullPath !== to.fullPath) return
       if (oaScroll) oaScroll.restore(contentScroller.value, to.fullPath, String(permissionsStore.currentUser?.id ?? ''))
@@ -559,20 +538,18 @@ onMounted(() => {
     })
   })
   removeRouteErrorHook = router.onError(() => {
-    stopRouteLoading()
+    closeMobileSidebar()
   })
 })
 
 onUnmounted(() => {
   deskQuery?.removeEventListener('change', syncDesktop)
   wideSidebar?.removeEventListener('change', syncDesktop)
-  window.removeEventListener('keydown', onGlobalKeydown)
   if (oaEnabled) {
     window.removeEventListener('focus', refreshVisibleOAAccess)
     document.removeEventListener('visibilitychange', refreshVisibleOAAccess)
     clearInterval(feeAccessRefresh)
   }
-  stopRouteLoading()
   oaScroll?.dispose()
   removeRouteBeforeGuard?.()
   removeRouteAfterHook?.()
@@ -631,9 +608,18 @@ function onSidebarTransitionEnd(e: TransitionEvent) {
   color: rgb(var(--yb-text-secondary));
 }
 
-.sidebar-item-hover:hover .material-symbols-outlined {
-  transform: scale(1.1) rotate(-5deg);
-  transition: all 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+@media (prefers-reduced-motion: no-preference) {
+  .nav-item .material-symbols-outlined {
+    transition: transform 140ms ease-out;
+  }
+  .nav-item:active .material-symbols-outlined {
+    transform: scale(.94);
+  }
+  @media (hover: hover) {
+    .nav-item:hover:not(:active) .material-symbols-outlined {
+      transform: translateY(-1px) scale(1.06);
+    }
+  }
 }
 
 .role-tag {

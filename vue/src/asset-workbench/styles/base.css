@@ -131,6 +131,16 @@ body {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .aw-root, .aw-token-scope {
+    --aw-motion-fast: 0ms;
+    --aw-motion-standard: 0ms;
+    --aw-motion-slow: 0ms;
+    --aw-motion-enter: 0ms;
+    --aw-motion-exit: 0ms;
+    --aw-motion-shift: 0ms;
+    --aw-motion-stagger: 0ms;
+  }
+
   .aw-root *,
   .aw-root *::before,
   .aw-root *::after {

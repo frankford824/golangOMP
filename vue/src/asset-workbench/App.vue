@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { RouterView, useRoute } from 'vue-router'
+import { RouterView, useRoute, useRouter } from 'vue-router'
 import { NConfigProvider, NDialogProvider, NMessageProvider, type GlobalThemeOverrides } from 'naive-ui'
 
-import MotionReveal from './shared/ui/MotionReveal.vue'
+import { useRouteProgress } from '@/shared/motion/useRouteProgress'
 import ShellGate from './shell/ShellGate.vue'
 
 const route = useRoute()
+const navigating = useRouteProgress(useRouter())
 const isPublicRoute = computed(() => route.meta.public === true)
 
 const themeOverrides: GlobalThemeOverrides = {
@@ -42,12 +43,15 @@ const themeOverrides: GlobalThemeOverrides = {
       <NDialogProvider>
         <div v-if="isPublicRoute" class="aw-root aw-root--auth">
           <RouterView v-slot="{ Component, route: activeRoute }">
-            <MotionReveal :key="activeRoute.path" class="aw-route-view">
+            <div :key="activeRoute.path" class="aw-route-view">
               <component :is="Component" />
-            </MotionReveal>
+            </div>
           </RouterView>
         </div>
         <ShellGate v-else />
+        <div v-if="navigating" class="aw-token-scope aw-route-progress" role="status">
+          <span class="aw-visually-hidden">正在切换页面</span>
+        </div>
       </NDialogProvider>
     </NMessageProvider>
   </NConfigProvider>

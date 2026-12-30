@@ -4,6 +4,8 @@
  */
 <template>
   <div
+    ref="dashboard"
+    :aria-busy="loading"
     :class="{ 'oa-task-board': oaEnabled }"
     class="dashboard-shell w-full min-w-0 max-w-full bg-[rgb(var(--yb-bg-page))] text-[rgb(var(--yb-text))]"
   >
@@ -135,8 +137,13 @@
         </section>
 
         <!-- KPI 四卡 -->
-        <div v-if="loading" class="kpi-skeleton">
-          <StatusSkeleton :loading="true" :lines="2" class="!py-0" />
+        <div v-if="loading" class="kpi-skeleton kpi kpi--queues grid grid-cols-1 gap-3 min-[360px]:grid-cols-2 lg:grid-cols-4 lg:gap-4" role="status">
+          <span class="sr-only">正在加载任务指标</span>
+          <div v-for="i in 4" :key="i" class="kpi-placeholder" aria-hidden="true">
+            <BaseSkeleton width="42%" height="13px" />
+            <BaseSkeleton width="26%" height="24px" />
+            <BaseSkeleton width="68%" height="10px" />
+          </div>
         </div>
         <section
           v-else
@@ -364,6 +371,8 @@ import type {
   TaskOperationalOverview,
 } from '@/types/dashboard'
 import { tasksApi } from '@/services/api/tasksApi'
+import BaseSkeleton from '@/components/base/BaseSkeleton.vue'
+import { useContentReveal } from '@/shared/motion/useContentReveal'
 import StatusSkeleton from '@/components/common/StatusSkeleton.vue'
 import DashboardKpiCard from '@/components/dashboard/DashboardKpiCard.vue'
 import DashboardTaskSnapshotTable from '@/components/dashboard/DashboardTaskSnapshotTable.vue'
@@ -405,6 +414,8 @@ async function scrollBoard(key: typeof currentSection.value, section?: HTMLEleme
 }
 const { can, hasRole } = usePermission()
 const loading = ref(true)
+const dashboard = ref<HTMLElement | null>(null)
+useContentReveal(dashboard, () => !oaEnabled && !loading.value)
 const refreshing = ref(false)
 const error = ref('')
 const refreshWarning = ref('')
@@ -638,6 +649,15 @@ onBeforeUnmount(stopRefreshLoop)
   background: rgb(var(--yb-warning-soft));
   color: rgb(var(--yb-warning-text));
   font-size: 0.8rem;
+}
+.kpi-placeholder {
+  display: grid;
+  align-content: center;
+  gap: 12px;
+  padding: 16px;
+  background: rgb(var(--yb-surface));
+  border: 1px solid rgb(var(--yb-border));
+  border-radius: 14px;
 }
 .kpi-skeleton {
   min-height: 5.5rem;
