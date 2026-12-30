@@ -136,7 +136,8 @@ if [ "$MODE" = "candidate" ]; then
 fi
 
 step "deploying production $VERSION"
-bash "$SCRIPT_DIR/backup-production-db.sh" --base-dir "$BASE_DIR" --version "$VERSION"
+# remote-deploy owns the backup under the same lock as the cutover.
+[ -f "$PACKAGE_ROOT/deploy/retention-lock.sh" ] || die "repackage with the current retention guard"
 bash "$PACKAGE_ROOT/deploy/remote-deploy.sh" \
   --package-root "$PACKAGE_ROOT" \
   --version "$VERSION" \

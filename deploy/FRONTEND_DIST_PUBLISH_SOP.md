@@ -113,9 +113,9 @@ bash ./deploy/publish-front.sh --dry-run
 The script performs:
 
 1. local `dist/front` manifest and main-ops entry checks.
-2. remote backup of `/var/www/yongbo.cloud`.
-3. upload to a timestamped staging directory.
-4. remote staging manifest and main-ops entry checks.
+2. upload to a timestamped staging directory.
+3. remote staging manifest and main-ops entry checks.
+4. locked backup of `/var/www/yongbo.cloud` via the [installed server publisher](RETENTION.md).
 5. `rsync -a --delete` into `/var/www/yongbo.cloud`.
 6. permission normalization.
 7. `nginx -t`.
@@ -123,7 +123,7 @@ The script performs:
 9. HTTP probes for `/`, `/login`, `/health`, and `/v1/auth/login`.
 10. WebSocket handshake probe for `/ws/v1` when notification or realtime pages are affected.
 
-The main-ops and asset-workbench publish scripts both stop before upload when the local artifact commit differs from `HEAD`. A remote backup failure is fatal and must not be bypassed.
+Install the shared host scripts before using the workstation publishers. After successful probes, the server keeps five standard rollback copies per site. The main-ops and asset-workbench publish scripts both stop before upload when the local artifact commit differs from `HEAD`. A remote backup failure is fatal and must not be bypassed.
 
 After publish, use a browser and a real account to smoke test the affected workflow.
 

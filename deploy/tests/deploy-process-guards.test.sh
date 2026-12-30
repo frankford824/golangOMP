@@ -196,7 +196,7 @@ write_shared_envs() {
 test_remote_deploy_stops_exact_candidate() {
   local base="$TMP_ROOT/remote"
   local package_root="$TMP_ROOT/package"
-  local version="vtest"
+  local version="v999.1"
   local release="$base/releases/$version"
   local candidate_port
   local candidate_pid
@@ -226,7 +226,7 @@ test_remote_deploy_stops_exact_candidate() {
     --remote-base-dir "$base" \
     --runtime-env-path "$base/shared/main.env" \
     --bridge-env-path "$base/shared/bridge.env" \
-    --keep-releases 0 >/dev/null
+    --keep-releases 5 >/dev/null
 
   wait_for_port "$candidate_port" free
   kill -0 "$candidate_pid" >/dev/null 2>&1 && fail_test "same-version candidate was not stopped"
@@ -244,7 +244,7 @@ test_remote_deploy_stops_exact_candidate() {
 test_remote_deploy_rejects_foreign_pidfile() {
   local base="$TMP_ROOT/foreign"
   local package_root="$TMP_ROOT/foreign-package"
-  local version="vforeign"
+  local version="v999.2"
   local release="$base/releases/$version"
   local foreign_pid
   local output
@@ -261,13 +261,13 @@ test_remote_deploy_rejects_foreign_pidfile() {
   TRACKED_PIDS+=("$foreign_pid")
   printf '%s\n' "$foreign_pid" >"$base/run/ecommerce-api-${version}-parallel.pid"
 
-  if output="$(bash "$ROOT/deploy/remote-deploy.sh" \
+  if output="$(bash "$package_root/deploy/remote-deploy.sh" \
     --package-root "$package_root" \
     --version "$version" \
     --remote-base-dir "$base" \
     --runtime-env-path "$base/shared/main.env" \
     --bridge-env-path "$base/shared/bridge.env" \
-    --keep-releases 0 2>&1)"; then
+    --keep-releases 5 2>&1)"; then
     fail_test "remote-deploy accepted a foreign pid in the parallel pidfile"
   fi
   assert_contains "$output" "not"
@@ -278,7 +278,7 @@ test_remote_deploy_rejects_foreign_pidfile() {
 test_remote_deploy_validation_failure_preserves_live_links() {
   local base="$TMP_ROOT/validation-order"
   local package_root="$TMP_ROOT/validation-package"
-  local version="vvalidation"
+  local version="v999.3"
   local old_release="$base/releases/vold"
   local output
 
@@ -290,22 +290,29 @@ test_remote_deploy_validation_failure_preserves_live_links() {
   ln -s "$old_release" "$base/current"
   ln -s "$old_release/ecommerce-api" "$base/ecommerce-api"
   ln -s "$old_release/erp_bridge" "$base/erp_bridge"
+  # Isolate the cutover from the real backup tool; exercise the failed migration.
+  cat >"$package_root/deploy/backup-production-db.sh" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
   cat >"$package_root/deploy/run-pending-migrations.sh" <<'SH'
 #!/usr/bin/env bash
+echo "fixture migration failed" >&2
 exit 42
 SH
   chmod +x "$package_root/deploy/run-pending-migrations.sh"
 
-  if output="$(bash "$ROOT/deploy/remote-deploy.sh" \
+  if output="$(bash "$package_root/deploy/remote-deploy.sh" \
     --package-root "$package_root" \
     --version "$version" \
     --remote-base-dir "$base" \
     --runtime-env-path "$base/shared/main.env" \
     --bridge-env-path "$base/shared/bridge.env" \
-    --keep-releases 0 \
+    --keep-releases 5 \
     --start-services 2>&1)"; then
     fail_test "remote-deploy accepted a failed pre-cutover migration"
   fi
+  grep -q 'fixture migration failed' <<<"$output" || fail_test "did not reach migration: $output"
   [ "$(readlink -f "$base/current")" = "$(readlink -f "$old_release")" ] ||
     fail_test "current changed before migration/readiness validation passed"
   [ "$(readlink -f "$base/ecommerce-api")" = "$(readlink -f "$old_release/ecommerce-api")" ] ||

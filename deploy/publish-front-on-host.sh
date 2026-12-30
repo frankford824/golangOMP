@@ -10,7 +10,7 @@ ASSET_DIST="$ROOT/vue/dist-asset"
 MAIN_WEB_ROOT="/var/www/yongbo.cloud"
 ASSET_WEB_ROOT="/var/www/assets.yongbo.cloud"
 BACKUP_PARENT="/var/www/backups"
-EXPECTED_COMMIT="$(git -C "$ROOT" rev-parse HEAD)"
+EXPECTED_COMMIT=""
 PUBLISH_MAIN="true"
 PUBLISH_ASSET="true"
 RELOAD_NGINX="true"
@@ -54,6 +54,7 @@ done
 die() { echo "[publish-on-host] ERROR: $*" >&2; exit 1; }
 step() { echo "[publish-on-host] $*"; }
 
+if [ -z "$EXPECTED_COMMIT" ]; then EXPECTED_COMMIT="$(git -C "$ROOT" rev-parse HEAD)"; fi
 command -v node >/dev/null 2>&1 || die "node is required"
 command -v rsync >/dev/null 2>&1 || die "rsync is required"
 command -v curl >/dev/null 2>&1 || die "curl is required"
@@ -79,6 +80,11 @@ if [ "$DRY_RUN" = "true" ]; then
   exit 0
 fi
 
+if [[ "$BACKUP_PARENT" == /var/www/backups ]]; then
+  . "$SCRIPT_DIR/retention-lock.sh"
+  retention_lock /root/ecommerce_ai "$SCRIPT_DIR"
+  python3 -B "$RETENTION_POLICY" --scope preflight-web --apply
+fi
 timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
 work_root="$(mktemp -d "${TMPDIR:-/tmp}/yongbo-front-publish-${timestamp}-XXXXXX")"
 main_backup="$BACKUP_PARENT/yongbo.cloud_${timestamp}"
@@ -111,22 +117,22 @@ mkdir -p "$BACKUP_PARENT" "$MAIN_WEB_ROOT" "$ASSET_WEB_ROOT"
 
 if [ "$PUBLISH_MAIN" = "true" ]; then
   step "backing up main-ops to $main_backup"
-  mkdir -p "$main_backup" "$work_root/main"
+  mkdir "$main_backup" "$work_root/main"
   cp -a "$MAIN_WEB_ROOT/." "$main_backup/"
   rsync -a --delete "$MAIN_DIST/" "$work_root/main/"
+  main_changed="true"
   rsync -a --delete "$work_root/main/" "$MAIN_WEB_ROOT/"
   chmod -R a+rX "$MAIN_WEB_ROOT"
-  main_changed="true"
 fi
 
 if [ "$PUBLISH_ASSET" = "true" ]; then
   step "backing up asset-workbench to $asset_backup"
-  mkdir -p "$asset_backup" "$work_root/asset"
+  mkdir "$asset_backup" "$work_root/asset"
   cp -a "$ASSET_WEB_ROOT/." "$asset_backup/"
   rsync -a --delete "$ASSET_DIST/" "$work_root/asset/"
+  asset_changed="true"
   rsync -a --delete "$work_root/asset/" "$ASSET_WEB_ROOT/"
   chmod -R a+rX "$ASSET_WEB_ROOT"
-  asset_changed="true"
 fi
 
 if [ "$RELOAD_NGINX" = "true" ]; then
@@ -146,5 +152,8 @@ fi
 
 completed="true"
 step "publication complete commit=$EXPECTED_COMMIT"
-step "main backup: $main_backup"
-step "asset backup: $asset_backup"
+if [[ "$PUBLISH_MAIN" == true ]]; then step "main backup: $main_backup"; fi
+if [[ "$PUBLISH_ASSET" == true ]]; then step "asset backup: $asset_backup"; fi
+if [[ "$BACKUP_PARENT" == /var/www/backups ]]; then
+  python3 -B "$RETENTION_POLICY" --scope web --apply
+fi

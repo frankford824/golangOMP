@@ -10,7 +10,6 @@ FRONT="$ROOT/vue/dist-asset"
 VERIFY_STATIC_ARTIFACT="$ROOT/deploy/verify-static-artifact.mjs"
 SSH_HOST="${SSH_HOST:-jst_ecs}"
 REMOTE_WEB="/var/www/assets.yongbo.cloud"
-REMOTE_BACKUP_PARENT="/var/www/backups"
 EXPECTED_COMMIT="$(git -C "$ROOT" rev-parse HEAD)"
 
 SKIP_CHECKS=false
@@ -77,11 +76,9 @@ command -v scp >/dev/null || die "scp is required"
 TS="$(ssh "$SSH_HOST" 'date -u +%Y%m%dT%H%M%SZ' | tr -d '\r\n')"
 [[ -n "$TS" ]] || die "Could not read remote timestamp"
 
-BACKUP="$REMOTE_BACKUP_PARENT/assets.yongbo.cloud_${TS}"
+[[ "$TS" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || die "Invalid staging timestamp"
 STAGING="/tmp/assets.yongbo.cloud_dist_${TS}"
-
-step "Remote backup: $BACKUP"
-ssh "$SSH_HOST" "mkdir -p \"$BACKUP\" \"$REMOTE_WEB\" \"$STAGING\" && cp -a \"$REMOTE_WEB\"/. \"$BACKUP\"/"
+ssh "$SSH_HOST" "umask 077; mkdir '$STAGING'"
 
 step "Upload to staging: $STAGING"
 if command -v rsync >/dev/null 2>&1; then
@@ -94,10 +91,8 @@ step "Remote artifact guard: asset-workbench staging ..."
 ssh "$SSH_HOST" "test -f \"$STAGING/asset.html\" && test -d \"$STAGING/assets\" && test -f \"$STAGING/static-artifact-manifest.json\" && test ! -f \"$STAGING/index.html\" && grep -q 'asset-workbench-app' \"$STAGING/asset.html\" && grep -Eq 'src=\"/assets/asset-[^\"]+\\.js\"' \"$STAGING/asset.html\" && ! grep -q 'id=\"app\"' \"$STAGING/asset.html\" && grep -Eq '\"app\"[[:space:]]*:[[:space:]]*\"asset-workbench\"' \"$STAGING/static-artifact-manifest.json\" && grep -Eq '\"entry\"[[:space:]]*:[[:space:]]*\"asset.html\"' \"$STAGING/static-artifact-manifest.json\" && grep -Eq '\"targetHost\"[[:space:]]*:[[:space:]]*\"assets.yongbo.cloud\"' \"$STAGING/static-artifact-manifest.json\" && grep -Eq '\"targetWebRoot\"[[:space:]]*:[[:space:]]*\"/var/www/assets.yongbo.cloud\"' \"$STAGING/static-artifact-manifest.json\" && grep -Eq '\"gitCommit\"[[:space:]]*:[[:space:]]*\"$EXPECTED_COMMIT\"' \"$STAGING/static-artifact-manifest.json\"" \
   || die "staged artifact failed the asset-workbench identity guard"
 
-step "Sync to web root, chmod, nginx reload"
-ssh "$SSH_HOST" "rsync -a --delete \"$STAGING\"/ \"$REMOTE_WEB\"/ && chmod -R a+rX \"$REMOTE_WEB\" && nginx -t && systemctl reload nginx"
-
-step "Done. Backup kept at: $BACKUP"
+step "Publish under the server retention lock"
+ssh "$SSH_HOST" "bash /root/ecommerce_ai/ops/retention/publish-front-on-host.sh --asset-only --asset-dist '$STAGING' --expected-commit '$EXPECTED_COMMIT'"
 
 if [[ "$SKIP_VERIFY" != "true" ]] && command -v curl >/dev/null 2>&1; then
   step "HTTP probe: assets.yongbo.cloud ..."

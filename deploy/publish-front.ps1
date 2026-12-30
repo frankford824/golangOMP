@@ -49,7 +49,6 @@ if ([string]::IsNullOrWhiteSpace($RepoRoot)) {
 }
 $FrontDir = Join-Path $RepoRoot "dist\front"
 $RemoteWebRoot = "/var/www/yongbo.cloud"
-$RemoteBackupParent = "/var/www/backups"
 
 function Write-Step { param([string]$Msg) Write-Host "[publish-front] $Msg" -ForegroundColor Cyan }
 
@@ -170,21 +169,16 @@ if ([string]::IsNullOrWhiteSpace($remoteTs)) {
     throw "Could not read remote timestamp; check: ssh $SshHost"
 }
 
-$backupPath = "${RemoteBackupParent}/yongbo.cloud_${remoteTs}"
+if ($remoteTs -notmatch '^[0-9]{8}T[0-9]{6}Z$') { throw "Invalid staging timestamp" }
 $stagingPath = "/tmp/yongbo.cloud_dist_${remoteTs}"
-
-Write-Step "Remote backup: $backupPath"
-$backupCmd = "mkdir -p `"$backupPath`" && cp -a `"$RemoteWebRoot`"/. `"$backupPath`"/ && mkdir -p `"$stagingPath`""
-ssh $SshHost $backupCmd
-if ($LASTEXITCODE -ne 0) {
-    throw "Remote backup failed"
-}
+ssh $SshHost "umask 077; mkdir '$stagingPath'"
+if ($LASTEXITCODE -ne 0) { throw "Could not create staging directory" }
 
 Write-Step "Upload to staging (scp): $stagingPath"
 $scpTarget = "${SshHost}:${stagingPath}/"
 & scp -r "$FrontDir\*" $scpTarget
 if ($LASTEXITCODE -ne 0) {
-    throw "scp failed. Rollback: ssh $SshHost 'rsync -a --delete $backupPath/ $RemoteWebRoot/ && chmod -R a+rX $RemoteWebRoot && nginx -t && systemctl reload nginx'"
+    throw "scp failed before publication"
 }
 
 Write-Step "Remote artifact guard: main-ops staging ..."
@@ -226,14 +220,9 @@ if ($LASTEXITCODE -ne 0) {
     throw "staged artifact failed the main-ops identity guard"
 }
 
-Write-Step "Rsync to webroot, chmod, nginx reload ..."
-$deployCmd = "rsync -a --delete `"$stagingPath`"/ `"$RemoteWebRoot`"/ && chmod -R a+rX `"$RemoteWebRoot`" && nginx -t && systemctl reload nginx"
-ssh $SshHost $deployCmd
-if ($LASTEXITCODE -ne 0) {
-    throw "Deploy failed (nginx -t may have failed). Rollback: ssh $SshHost 'rsync -a --delete $backupPath/ $RemoteWebRoot/ && chmod -R a+rX $RemoteWebRoot && nginx -t && systemctl reload nginx'"
-}
-
-Write-Step "Done. Backup kept at: $backupPath"
+Write-Step "Publish under the server retention lock"
+ssh $SshHost "bash /root/ecommerce_ai/ops/retention/publish-front-on-host.sh --main-only --main-dist '$stagingPath' --expected-commit '$expectedCommit'"
+if ($LASTEXITCODE -ne 0) { throw "Server publication failed; check the deployment receipt" }
 
 if (-not $SkipVerify) {
     if (-not (Test-CommandExists "curl.exe")) {

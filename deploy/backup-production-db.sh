@@ -5,20 +5,22 @@ set -euo pipefail
 
 BASE_DIR="/root/ecommerce_ai"
 VERSION=""
-KEEP_BACKUPS="3"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+. "$SCRIPT_DIR/retention-lock.sh"
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --base-dir) BASE_DIR="$2"; shift 2 ;;
     --version) VERSION="$2"; shift 2 ;;
-    --keep) KEEP_BACKUPS="$2"; shift 2 ;;
+    --keep) [[ "$2" == 3 ]] || { echo "Backup retention is fixed at 3" >&2; exit 1; }; shift 2 ;;
     *) echo "Unknown argument: $1" >&2; exit 1 ;;
   esac
 done
 
 [ -n "$VERSION" ] || { echo "--version is required" >&2; exit 1; }
 [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+$ ]] || { echo "invalid version: $VERSION" >&2; exit 1; }
-[[ "$KEEP_BACKUPS" =~ ^[1-9][0-9]*$ ]] || { echo "--keep must be a positive integer" >&2; exit 1; }
+retention_lock "$BASE_DIR" "$SCRIPT_DIR"
+python3 -B "$RETENTION_POLICY" --base-dir "$BASE_DIR" --scope preflight --apply
 
 ENV_FILE="$BASE_DIR/shared/main.env"
 [ -f "$ENV_FILE" ] || { echo "missing env: $ENV_FILE" >&2; exit 1; }
@@ -34,20 +36,27 @@ set +a
 : "${DB_USER:?DB_USER is required}"
 : "${DB_NAME:?DB_NAME is required}"
 DB_PORT="${DB_PORT:-3306}"
+[[ "$DB_NAME" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "Invalid database name" >&2; exit 1; }
 
 umask 077
 timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
 backup_root="$BASE_DIR/backups/production-release"
 final_path="$backup_root/${timestamp}_${VERSION}_${DB_NAME}.sql.gz"
 tmp_path="${final_path}.partial"
+[[ "$(realpath -m "$backup_root")" == "$backup_root" ]] || exit 1
 mkdir -p "$backup_root"
+for path in "$tmp_path" "$final_path" "$final_path.sha256"; do
+  [[ ! -e "$path" && ! -L "$path" ]] || { echo "Backup already exists" >&2; exit 1; }
+done
 
 cleanup() {
   if [ -f "$tmp_path" ]; then
     rm -f -- "$tmp_path"
   fi
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+set -o noclobber
 
 export MYSQL_PWD="${DB_PASS:-}"
 mysqldump \
@@ -65,16 +74,7 @@ mysqldump \
 unset MYSQL_PWD
 
 [ -s "$tmp_path" ] || { echo "backup is empty" >&2; exit 1; }
-gzip -t "$tmp_path"
-mv "$tmp_path" "$final_path"
-sha256sum "$final_path" >"${final_path}.sha256"
-
-mapfile -t backups < <(find "$backup_root" -maxdepth 1 -type f -name '*_v*_*.sql.gz' -printf '%T@ %p\n' | sort -nr | awk '{print $2}')
-if [ "${#backups[@]}" -gt "$KEEP_BACKUPS" ]; then
-  for old in "${backups[@]:$KEEP_BACKUPS}"; do
-    rm -f -- "$old" "${old}.sha256"
-  done
-fi
+python3 -B "$RETENTION_POLICY" --base-dir "$BASE_DIR" --scope backups --apply --seal "$(basename "$final_path")"
 
 printf 'BACKUP_PATH=%s\n' "$final_path"
 printf 'BACKUP_SHA256=%s\n' "$(awk '{print $1}' "${final_path}.sha256")"

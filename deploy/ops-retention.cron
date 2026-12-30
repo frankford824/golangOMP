@@ -1,0 +1,4 @@
+# The backend and both frontends share this policy and lock.
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+35 2 * * * root /root/ecommerce_ai/ops/retention/ops-retention-cleanup.sh --apply >> /root/ecommerce_ai/logs/ops-retention-cleanup.log 2>&1

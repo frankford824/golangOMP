@@ -63,6 +63,15 @@ done
 [ -n "$VERSION" ] || fail "--version is required."
 [ -d "$PACKAGE_ROOT" ] || fail "Package root not found: $PACKAGE_ROOT"
 
+[[ "$VERSION" =~ ^v[0-9]+\.[0-9]+$ ]] || fail "Invalid release version"
+[[ "$KEEP_RELEASES" == 5 && "${DEPLOY_KEEP_RELEASES:-5}" == 5 ]] || fail "Release retention is fixed at 5"
+. "$DEPLOY_SCRIPT_DIR/retention-lock.sh"
+retention_lock "$REMOTE_BASE_DIR" "$DEPLOY_SCRIPT_DIR"
+[[ ! -L "$REMOTE_BASE_DIR/releases" && ! -L "$REMOTE_BASE_DIR/releases/$VERSION" ]] || fail "Unsafe release target"
+if [[ "$START_SERVICES" == true && "$PARALLEL" == true ]]; then
+  python3 -B "$RETENTION_POLICY" --base-dir "$REMOTE_BASE_DIR" --scope preflight --apply
+fi
+
 RUNTIME_ENV_PATH="${RUNTIME_ENV_PATH:-$REMOTE_BASE_DIR/shared/main.env}"
 BRIDGE_ENV_PATH="${BRIDGE_ENV_PATH:-$REMOTE_BASE_DIR/shared/bridge.env}"
 RELEASE_DIR="$REMOTE_BASE_DIR/releases/$VERSION"
@@ -166,11 +175,11 @@ restart_previous_release() {
   [ -x "$PREVIOUS_CURRENT_TARGET/deploy/start-main.sh" ] || return 1
   [ -x "$PREVIOUS_CURRENT_TARGET/deploy/start-bridge.sh" ] || return 1
 
-  "$PREVIOUS_CURRENT_TARGET/deploy/start-main.sh" \
+  "$PREVIOUS_CURRENT_TARGET/deploy/start-main.sh" 9>&- \
     --base-dir "$REMOTE_BASE_DIR" \
     --env-file "$RUNTIME_ENV_PATH" \
     --binary-path "$PREVIOUS_CURRENT_TARGET/ecommerce-api" >/dev/null
-  "$PREVIOUS_CURRENT_TARGET/deploy/start-bridge.sh" \
+  "$PREVIOUS_CURRENT_TARGET/deploy/start-bridge.sh" 9>&- \
     --base-dir "$REMOTE_BASE_DIR" \
     --env-file "$BRIDGE_ENV_PATH" >/dev/null
 }
@@ -241,6 +250,11 @@ mkdir -p \
   "$REMOTE_BASE_DIR/run" \
   "$REMOTE_BASE_DIR/scripts"
 
+# Refuse collisions with known complete releases. Only the same-version
+# parallel candidate is eligible for replacement.
+if [[ -f "$RELEASE_DIR/PACKAGE_INFO.json" && ! -f "$RELEASE_DIR/runtime/main.parallel.env" ]]; then
+  fail "Release already exists: $RELEASE_DIR"
+fi
 stop_existing_parallel_candidate
 rm -rf "$RELEASE_DIR"
 mkdir -p "$RELEASE_DIR"
@@ -248,7 +262,7 @@ cp -R "$PACKAGE_ROOT"/. "$RELEASE_DIR/"
 chmod +x "$RELEASE_DIR"/deploy/*.sh "$RELEASE_DIR/ecommerce-api" "$RELEASE_DIR/erp_bridge"
 
 if [ "$PARALLEL" != "true" ]; then
-  cp "$RELEASE_DIR"/deploy/*.sh "$REMOTE_BASE_DIR/scripts/"
+  cp "$RELEASE_DIR"/deploy/*.sh "$RELEASE_DIR/deploy/retention.py" "$REMOTE_BASE_DIR/scripts/"
   chmod +x "$REMOTE_BASE_DIR/scripts/"*.sh
 fi
 
@@ -298,7 +312,7 @@ if [ "$PARALLEL" = "true" ]; then
     if [ "$MAIN_ENV_CREATED" = "true" ]; then
       RESULT_STATUS="deployed_parallel_waiting_for_env"
     else
-      "$RELEASE_DIR/deploy/start-main.sh" \
+      "$RELEASE_DIR/deploy/start-main.sh" 9>&- \
         --base-dir "$REMOTE_BASE_DIR" \
         --env-file "$CANDIDATE_ENV_PATH" \
         --binary-path "$RELEASE_DIR/ecommerce-api" \
@@ -330,6 +344,8 @@ else
     if [ "$MAIN_ENV_CREATED" = "true" ] || [ "$BRIDGE_ENV_CREATED" = "true" ]; then
       RESULT_STATUS="deployed_waiting_for_env"
     else
+      # Both workstation and runner releases pass this point, before any DB changes.
+      bash "$DEPLOY_SCRIPT_DIR/backup-production-db.sh" --base-dir "$REMOTE_BASE_DIR" --version "$VERSION"
       "$RELEASE_DIR/deploy/run-pending-migrations.sh" --base-dir "$REMOTE_BASE_DIR"
       PACKAGE_COMMIT="$(
         python3 - "$RELEASE_DIR/PACKAGE_INFO.json" <<'PY'
@@ -363,12 +379,12 @@ PY
         fail "Product search index readiness failed before live symlink cutover."
       fi
       activate_release_links
-      if ! "$RELEASE_DIR/deploy/start-main.sh" --base-dir "$REMOTE_BASE_DIR" --env-file "$RUNTIME_ENV_PATH" >/dev/null; then
+      if ! "$RELEASE_DIR/deploy/start-main.sh" 9>&- --base-dir "$REMOTE_BASE_DIR" --env-file "$RUNTIME_ENV_PATH" >/dev/null; then
         rollback_failed_cutover ||
           fail "New MAIN failed readiness and automatic rollback restart also failed."
         fail "New MAIN failed readiness; previous release links and services were restored."
       fi
-      if ! "$RELEASE_DIR/deploy/start-bridge.sh" --base-dir "$REMOTE_BASE_DIR" --env-file "$BRIDGE_ENV_PATH" >/dev/null; then
+      if ! "$RELEASE_DIR/deploy/start-bridge.sh" 9>&- --base-dir "$REMOTE_BASE_DIR" --env-file "$BRIDGE_ENV_PATH" >/dev/null; then
         rollback_failed_cutover ||
           fail "New Bridge failed readiness and automatic rollback restart also failed."
         fail "New Bridge failed readiness; previous release links and services were restored."
@@ -379,21 +395,9 @@ PY
   fi
 fi
 
-if [ "${KEEP_RELEASES:-0}" -gt 0 ] 2>/dev/null; then
-  mapfile -t RELEASE_DIRS < <(find "$REMOTE_BASE_DIR/releases" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -V)
-  if [ "${#RELEASE_DIRS[@]}" -gt "$KEEP_RELEASES" ]; then
-    REMOVE_COUNT=$((${#RELEASE_DIRS[@]} - KEEP_RELEASES))
-    for old_version in "${RELEASE_DIRS[@]:0:$REMOVE_COUNT}"; do
-      if [ "$old_version" != "$VERSION" ]; then
-        old_release_target="$(readlink -f "$REMOTE_BASE_DIR/releases/$old_version" 2>/dev/null || true)"
-        current_release_target="$(readlink -f "$REMOTE_BASE_DIR/current" 2>/dev/null || true)"
-        if [ -n "$old_release_target" ] && [ "$old_release_target" = "$current_release_target" ]; then
-          continue
-        fi
-        rm -rf "$REMOTE_BASE_DIR/releases/$old_version"
-      fi
-    done
-  fi
+if [[ "$PARALLEL" == false && "$START_SERVICES" == true && "$RESULT_STATUS" == deployed ]]; then
+  python3 -B "$RETENTION_POLICY" --base-dir "$REMOTE_BASE_DIR" --scope releases --apply \
+    --previous "$PREVIOUS_CURRENT_TARGET"
 fi
 
 STATE_PATH="$REMOTE_BASE_DIR/deploy-state.env"

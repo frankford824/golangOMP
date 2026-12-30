@@ -77,4 +77,6 @@ expect_failure \
     --package-root "$TMP_ROOT/package-root" \
     --base-dir "$TMP_ROOT/runtime"
 
+python3 -B "$ROOT/deploy/tests/retention.test.py"
+
 echo "[self-hosted-release-test] PASS"

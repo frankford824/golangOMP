@@ -106,11 +106,13 @@ elif [ "$LOCAL_ONLY" = "true" ]; then
 else
   fail "Remote deploy requires explicit --version to prevent unintended managed release drift."
 fi
+[[ "$VERSION" =~ ^v[0-9]+\.[0-9]+$ ]] || fail "Invalid release version"
 CREATED_AT="$(utc_now)"
 DEPLOY_HOST_VALUE="local-only"
 DEPLOY_BASE_DIR_VALUE="/root/ecommerce_ai"
 
 if [ "$LOCAL_ONLY" != "true" ]; then
+  [[ "${DEPLOY_KEEP_RELEASES:-5}" == 5 ]] || fail "Release retention is fixed at 5"
   : "${DEPLOY_HOST:?DEPLOY_HOST is required for remote deployment.}"
   : "${DEPLOY_USER:?DEPLOY_USER is required for remote deployment.}"
   : "${DEPLOY_PORT:?DEPLOY_PORT is required for remote deployment.}"
@@ -136,7 +138,26 @@ append_release_record \
   "$CREATED_AT" \
   "$CREATED_AT"
 
-if ! {
+record_failure() {
+  local code=$?
+  trap - EXIT
+  if (( code == 0 )); then return; fi
+  append_release_record \
+    "$HISTORY_PATH" \
+    "$VERSION" \
+    "failed" \
+    "$RELEASE_NOTE" \
+    "${PACKAGE_ARTIFACT_NAME:-}" \
+    "${PACKAGE_ARTIFACT_SHA256:-}" \
+    "$DEPLOY_HOST_VALUE" \
+    "$DEPLOY_BASE_DIR_VALUE" \
+    "command_failed" \
+    "$CREATED_AT" \
+    "$(utc_now)"
+  exit "$code"
+}
+trap record_failure EXIT
+{
   require_cmd tar
   go_cmd >/dev/null
   package_release "$ROOT" "$VERSION" "$OUTPUT_ROOT" "$SKIP_TESTS" "$ARTIFACT_PREFIX" "${DEPLOY_BRIDGE_BASE_URL:-$BRIDGE_BASE_URL_DEFAULT}"
@@ -162,6 +183,8 @@ if ! {
   require_cmd ssh scp bash
 
   SSH_TARGET="${DEPLOY_USER}@${DEPLOY_HOST}"
+  UPLOAD_ID="$(date -u +%s)-$$-$RANDOM"
+  UPLOAD="$DEPLOY_BASE_DIR/incoming/.$PACKAGE_ARTIFACT_NAME.$UPLOAD_ID"
   REMOTE_MAIN_ENV="${DEPLOY_BASE_DIR}/shared/main.env"
   REMOTE_BRIDGE_ENV="${DEPLOY_BASE_DIR}/shared/bridge.env"
   REMOTE_PARALLEL_MAIN_ENV="${DEPLOY_BASE_DIR}/incoming/${PACKAGE_ARTIFACT_DIR_NAME}.main.parallel.env"
@@ -176,16 +199,18 @@ mkdir -p \
   "$DEPLOY_BASE_DIR/logs" \
   "$DEPLOY_BASE_DIR/run" \
   "$DEPLOY_BASE_DIR/scripts"
+if [[ -f "$DEPLOY_BASE_DIR/ops/retention/retention.py" ]]; then
+  python3 -B "$DEPLOY_BASE_DIR/ops/retention/retention.py" --base-dir "$DEPLOY_BASE_DIR" --scope preflight --apply
+fi
 REMOTE_PREP
 
-  scp_runner "$PACKAGE_ARTIFACT_PATH" "$SSH_TARGET:$DEPLOY_BASE_DIR/incoming/$PACKAGE_ARTIFACT_NAME"
-  if [ "$PARALLEL_DEPLOY" = "true" ] && [ -n "$RUNTIME_ENV_FILE" ]; then
-    scp_runner "$(resolve_path "$ROOT" "$RUNTIME_ENV_FILE")" "$SSH_TARGET:$REMOTE_PARALLEL_MAIN_ENV"
-  elif [ -n "$RUNTIME_ENV_FILE" ]; then
-    scp_runner "$(resolve_path "$ROOT" "$RUNTIME_ENV_FILE")" "$SSH_TARGET:$REMOTE_MAIN_ENV"
+  # Only expose a complete archive to the retention job.
+  scp_runner "$PACKAGE_ARTIFACT_PATH" "$SSH_TARGET:$UPLOAD.partial"
+  if [ -n "$RUNTIME_ENV_FILE" ]; then
+    scp_runner "$(resolve_path "$ROOT" "$RUNTIME_ENV_FILE")" "$SSH_TARGET:$UPLOAD.main.env"
   fi
   if [ "$PARALLEL_DEPLOY" != "true" ] && [ -n "$BRIDGE_ENV_FILE" ]; then
-    scp_runner "$(resolve_path "$ROOT" "$BRIDGE_ENV_FILE")" "$SSH_TARGET:$REMOTE_BRIDGE_ENV"
+    scp_runner "$(resolve_path "$ROOT" "$BRIDGE_ENV_FILE")" "$SSH_TARGET:$UPLOAD.bridge.env"
   fi
 
   append_release_record \
@@ -203,8 +228,14 @@ REMOTE_PREP
 
   REMOTE_OUTPUT="$(
     ssh_runner "$SSH_TARGET" \
-      "DEPLOY_BASE_DIR=$(printf '%q' "$DEPLOY_BASE_DIR") ARTIFACT_NAME=$(printf '%q' "$PACKAGE_ARTIFACT_NAME") ARTIFACT_DIR_NAME=$(printf '%q' "$PACKAGE_ARTIFACT_DIR_NAME") VERSION=$(printf '%q' "$VERSION") KEEP_RELEASES=$(printf '%q' "${DEPLOY_KEEP_RELEASES:-5}") MAIN_ENV=$(printf '%q' "$([ "$PARALLEL_DEPLOY" = "true" ] && [ -n "$RUNTIME_ENV_FILE" ] && printf '%s' "$REMOTE_PARALLEL_MAIN_ENV" || printf '%s' "$REMOTE_MAIN_ENV")") BRIDGE_ENV=$(printf '%q' "$REMOTE_BRIDGE_ENV") PARALLEL_DEPLOY=$(printf '%q' "$PARALLEL_DEPLOY") PARALLEL_PORT=$(printf '%q' "$PARALLEL_PORT") bash -s" <<'REMOTE_DEPLOY'
+      "DEPLOY_BASE_DIR=$(printf '%q' "$DEPLOY_BASE_DIR") UPLOAD=$(printf '%q' "$UPLOAD") EXPECTED_SHA=$(printf '%q' "$PACKAGE_ARTIFACT_SHA256") ARTIFACT_NAME=$(printf '%q' "$PACKAGE_ARTIFACT_NAME") ARTIFACT_DIR_NAME=$(printf '%q' "$PACKAGE_ARTIFACT_DIR_NAME") VERSION=$(printf '%q' "$VERSION") KEEP_RELEASES=$(printf '%q' "${DEPLOY_KEEP_RELEASES:-5}") MAIN_ENV=$(printf '%q' "$([ "$PARALLEL_DEPLOY" = "true" ] && [ -n "$RUNTIME_ENV_FILE" ] && printf '%s' "$REMOTE_PARALLEL_MAIN_ENV" || printf '%s' "$REMOTE_MAIN_ENV")") BRIDGE_ENV=$(printf '%q' "$REMOTE_BRIDGE_ENV") PARALLEL_DEPLOY=$(printf '%q' "$PARALLEL_DEPLOY") PARALLEL_PORT=$(printf '%q' "$PARALLEL_PORT") bash -s" <<'REMOTE_DEPLOY'
 set -euo pipefail
+exec 9>>"$DEPLOY_BASE_DIR/run/ops-retention.lock"
+flock -n 9 || { echo "Release or cleanup already active" >&2; exit 1; }
+[[ "$(sha256sum "$UPLOAD.partial" | cut -d' ' -f1)" == "$EXPECTED_SHA" ]] || exit 1
+mv -T "$UPLOAD.partial" "$DEPLOY_BASE_DIR/incoming/$ARTIFACT_NAME"
+if [[ -f "$UPLOAD.main.env" ]]; then install -m 600 "$UPLOAD.main.env" "$MAIN_ENV"; rm -f "$UPLOAD.main.env"; fi
+if [[ -f "$UPLOAD.bridge.env" ]]; then install -m 600 "$UPLOAD.bridge.env" "$BRIDGE_ENV"; rm -f "$UPLOAD.bridge.env"; fi
 # Local and remote clocks can differ by a few seconds during WSL/SSH deploys.
 # Suppress GNU tar's non-fatal future timestamp noise while preserving errors.
 tar --warning=no-timestamp -xzf "$DEPLOY_BASE_DIR/incoming/$ARTIFACT_NAME" -C "$DEPLOY_BASE_DIR/incoming"
@@ -233,9 +264,9 @@ REMOTE_DEPLOY
   )"
 
   REMOTE_STATUS="$(printf '%s\n' "$REMOTE_OUTPUT" | awk -F= '/^RESULT_STATUS=/{print $2; exit}')"
-  [ -n "$REMOTE_STATUS" ] || fail "Remote deploy did not return RESULT_STATUS."
   REMOTE_RELEASE_DIR="$(printf '%s\n' "$REMOTE_OUTPUT" | awk -F= '/^RESULT_RELEASE_DIR=/{print $2; exit}')"
 
+  [[ -n "$REMOTE_STATUS" && -n "$REMOTE_RELEASE_DIR" ]] || fail "Missing remote deployment receipt"
   append_release_record \
     "$HISTORY_PATH" \
     "$VERSION" \
@@ -259,19 +290,9 @@ else
   bash "$VERIFY_SCRIPT" --base-dir "$DEPLOY_BASE_DIR" --base-url "http://127.0.0.1:${MAIN_PORT}" --bridge-url "http://127.0.0.1:8081" --sync-url "http://127.0.0.1:8082" --auto-recover-8082
 fi
 REMOTE_VERIFY
+    if [[ "$REMOTE_STATUS" == deployed ]]; then
+      ssh_runner "$SSH_TARGET" \
+        "python3 -B $(printf '%q' "$DEPLOY_BASE_DIR/scripts/retention.py") --base-dir $(printf '%q' "$DEPLOY_BASE_DIR") --scope staging --finished-version $(printf '%q' "$VERSION") --apply"
+    fi
   fi
-}; then
-  append_release_record \
-    "$HISTORY_PATH" \
-    "$VERSION" \
-    "failed" \
-    "$RELEASE_NOTE" \
-    "${PACKAGE_ARTIFACT_NAME:-}" \
-    "${PACKAGE_ARTIFACT_SHA256:-}" \
-    "$DEPLOY_HOST_VALUE" \
-    "$DEPLOY_BASE_DIR_VALUE" \
-    "command_failed" \
-    "$CREATED_AT" \
-    "$(utc_now)"
-  exit 1
-fi
+}

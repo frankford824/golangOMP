@@ -113,10 +113,13 @@ source-bundle apply, workflow-groups dry-run/apply/rollback rehearsal,
 post-apply dry-run, and operator review are complete. A commit-only marker no
 longer authorizes production startup.
 
-Immediately before a production cutover, `deploy/backup-production-db.sh`
-creates and verifies a consistent compressed MySQL dump under
-`/root/ecommerce_ai/backups/production-release`. The three newest release
-backups are retained by default.
+Both the workstation and runner paths delegate backups to the same locked
+remote cutover, before migrations. Do not run a second dump manually.
+[Production retention](RETENTION.md) describes the server policy, deployment
+headroom, daily job, verification receipts, expiring holds and rollback.
+The normal protected set is three validated full dumps and five backend
+versions, plus five static backups per host. Overrides such as 0 or 10000
+fail before cutover.
 
 Frontend publication on the host uses
 `deploy/publish-front-on-host.sh`. It validates both static artifact manifests,
