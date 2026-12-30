@@ -61,6 +61,20 @@ class RetentionTests(unittest.TestCase):
         self.assertEqual(len(list(self.dumps.glob('*.sha256'))), 3)
         self.assertFalse(self.run_job().plan)
 
+    def test_large_dump_is_only_streamed_once_across_a_clock_tick(self):
+        name = '20261230T120000Z_v1.123_jst_erp.sql.gz'
+        (self.dumps/(name+'.partial')).write_bytes(gzip.compress(DUMP))
+        job = policy.Retention(self.base, True)
+        with contextlib.redirect_stdout(io.StringIO()), \
+                patch.object(policy.time, 'time', return_value=job.now+75), \
+                patch.object(policy, 'inspect_dump', wraps=policy.inspect_dump) as verify:
+            job.run('backups', None, name)
+            self.assertEqual(verify.call_count, 1)
+        with patch.object(policy.time, 'time', return_value=job.now+8*policy.DAY), \
+                patch.object(policy, 'inspect_dump', wraps=policy.inspect_dump) as verify:
+            self.run_job('backups')
+            self.assertEqual(verify.call_count, 1)
+
     def test_corrupt_retained_copy_stops_pruning_even_with_cached_receipt(self):
         files = [self.backup(i) for i in range(1,4)]
         self.run_job()

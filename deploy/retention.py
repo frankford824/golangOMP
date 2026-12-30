@@ -245,8 +245,10 @@ class Retention:
         stamp = identity(path)
         if plain(cache):
             record = json.loads(cache.read_text())
+            # The stream check may have finished minutes after this run started.
+            age = int(time.time()) - record['verified']
             if (all(record.get(k) == v for k, v in stamp.items()) and record.get('sha256') == digest
-                    and 0 <= self.now - record['verified'] < 7 * DAY):
+                    and 0 <= age < 7 * DAY):
                 return
         checked = inspect_dump(path)
         require(checked['sha256'] == digest, f'checksum mismatch: {path}')
